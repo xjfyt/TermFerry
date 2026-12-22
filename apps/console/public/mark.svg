@@ -1,0 +1,15 @@
+<svg viewBox="0 0 1024 1024" xmlns="http://www.w3.org/2000/svg" width="1024" height="1024">
+  <defs>
+    <linearGradient id="sea" x2="0.75" y2="1">
+      <stop stop-color="#354361"/><stop offset="1" stop-color="#10162c"/>
+    </linearGradient>
+    <linearGradient id="bow" x1="0" y1=".2" x2="1" y2=".7">
+      <stop stop-color="#47e3dc"/><stop offset="1" stop-color="#3989ff"/>
+    </linearGradient>
+  </defs>
+  <rect x="56" y="56" width="912" height="912" rx="215" fill="url(#sea)"/>
+  <rect x="60" y="60" width="904" height="904" rx="211" fill="none" stroke="#98b8ee" stroke-width="8" opacity=".16"/>
+  <path fill="#f3f8ff" d="M280 294q-25-24-1-51l18-20q23-25 50-3l219 183q29 26-1 53L346 637q-27 23-52-4l-16-18q-24-29 2-51l161-135z"/>
+  <path fill="url(#bow)" d="M180 708h281l160-132h210l-116 163q-39 55-98 55H306q-48 0-80-38z"/>
+  <path fill="#79fff2" d="M623 575h207L463 708z"/>
+</svg>
