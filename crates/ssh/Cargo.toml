@@ -1,0 +1,17 @@
+[package]
+repository.workspace = true
+rust-version.workspace = true
+name = "termferry-ssh"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+anyhow = "1"
+russh = { version = "=0.66.2", default-features = false, features = ["ring", "cipher-aes-ctr", "cipher-aes-gcm", "kex-dh", "kex-ecdh", "kex-mlkem", "key-ecdsa", "key-rsa", "key-encryption"] }
+russh-sftp = "=4.0.0"
+tokio = { version = "1", features = ["io-util", "macros", "net", "rt", "sync", "time"] }
+zeroize = "1"
+
+[dev-dependencies]
+getrandom = "0.4"

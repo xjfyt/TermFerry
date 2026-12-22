@@ -1,0 +1,12 @@
+//! Authenticated SSH transports shared by desktop channels. Web gateways use
+//! `connect_stream` on a pre-authorized socket and do not share desktop leases.
+
+mod channels;
+mod forward;
+mod transport;
+
+pub use channels::Pty;
+pub use forward::{Forward, Tunnel};
+pub use transport::{
+    Auth, Challenge, Config, PromptHandler, Session, SessionPool, connect, connect_stream, probe,
+};
