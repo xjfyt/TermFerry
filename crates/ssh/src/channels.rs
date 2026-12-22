@@ -6,6 +6,7 @@ use std::{
         atomic::{AtomicBool, Ordering},
     },
     task::{Context as TaskContext, Poll},
+    time::Duration,
 };
 
 use anyhow::{Context, Result, bail, ensure};
@@ -41,6 +42,49 @@ fn dimensions(cols: u32, rows: u32) -> Result<()> {
 }
 
 impl Session {
+    /// Bounded, one-shot probes only. Never build a command from user input.
+    pub(crate) async fn probe_output(
+        &self,
+        command: &'static str,
+        limit: usize,
+        deadline: Duration,
+    ) -> Result<Vec<u8>> {
+        timeout(deadline, async {
+            let mut pending = PendingChannel(Some(self.0.transport.channel_open_session().await?));
+            let ch = pending.0.as_mut().expect("pending channel");
+            ch.exec(true, command.as_bytes()).await?;
+            let mut output = Vec::new();
+            let mut seen = 0;
+            let mut accepted = false;
+            // Also bound empty packets and discarded stderr.
+            for _ in 0..64 {
+                match ch.wait().await.context("SSH probe disconnected")? {
+                    ChannelMsg::Success => accepted = true,
+                    ChannelMsg::Data { data } => {
+                        seen += data.len();
+                        ensure!(seen <= limit, "SSH probe output too large");
+                        output.extend_from_slice(&data);
+                    }
+                    ChannelMsg::ExtendedData { data, .. } => {
+                        seen += data.len();
+                        ensure!(seen <= limit, "SSH probe output too large");
+                    }
+                    ChannelMsg::Failure | ChannelMsg::ExitSignal { .. } => {
+                        bail!("SSH probe failed")
+                    }
+                    ChannelMsg::Eof | ChannelMsg::Close => {
+                        ensure!(accepted, "SSH probe rejected");
+                        return Ok(output);
+                    }
+                    _ => {}
+                }
+            }
+            bail!("Too many SSH probe packets")
+        })
+        .await
+        .context("SSH probe timed out")?
+    }
+
     pub async fn pty(&self, cols: u32, rows: u32) -> Result<Pty> {
         self.pty_with_term(cols, rows, "xterm-256color").await
     }
@@ -198,9 +242,9 @@ impl Drop for Pty {
     }
 }
 
-// Raw russh channels do not send close on Drop. Protect canceled subsystem
-// negotiations until the channel has been moved into a close-on-drop stream.
-pub(crate) struct PendingChannel(pub(crate) Option<Channel<Msg>>);
+// Raw russh channels do not send close on Drop. Guard probes and canceled
+// subsystem negotiations until a close-on-drop stream takes ownership.
+struct PendingChannel(Option<Channel<Msg>>);
 impl Drop for PendingChannel {
     fn drop(&mut self) {
         if let (Some(ch), Ok(runtime)) = (self.0.take(), Handle::try_current()) {

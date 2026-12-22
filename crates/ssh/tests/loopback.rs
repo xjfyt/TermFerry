@@ -142,11 +142,16 @@ impl server::Handler for Echo {
         s: &mut Session,
     ) -> Result<(), Self::Error> {
         self.channels.remove(&ch);
-        self.detection_count.fetch_add(1, Ordering::SeqCst);
-        assert!(command.starts_with(b"uname -s;"));
         s.channel_success(ch)?;
-        s.data(ch, b"Linux\nID=al".to_vec())?;
-        s.data(ch, b"pine\n".to_vec())?;
+        if command.starts_with(b"uname -s;") {
+            self.detection_count.fetch_add(1, Ordering::SeqCst);
+            s.data(ch, b"Linux\nID=al".to_vec())?;
+            s.data(ch, b"pine\n".to_vec())?;
+        } else {
+            assert!(command.starts_with(b"sh -c 'export LC_ALL=C"));
+            s.data(ch, b"tf-linux\nup 1".to_vec())?;
+            s.data(ch, b"2.25\nload 1 2 3\ntf-end\n".to_vec())?;
+        }
         s.exit_status_request(ch, 0)?;
         s.eof(ch)?;
         s.close(ch)
@@ -442,6 +447,20 @@ async fn os_detection_is_cached_and_uses_a_separate_non_pty_channel() {
     assert_eq!(fixture.detection_count.load(Ordering::SeqCst), 1);
     pty.write(b"ok").await.unwrap();
     assert_eq!(pty.recv().await.unwrap().unwrap(), b"ok");
+}
+
+#[tokio::test]
+async fn resource_sampling_keeps_pty_output_separate() {
+    let (_fixture, config) = fixture().await;
+    let session = connect(&config).await.unwrap();
+    let mut pty = session.pty(80, 24).await.unwrap();
+    assert_eq!(pty.recv().await.unwrap().unwrap(), b"ready");
+    let (sample, echoed) = tokio::join!(session.resource_sample(), pty.write(b"ok"));
+    echoed.unwrap();
+    assert_eq!(sample.unwrap().metrics(None).uptime_secs, Some(12));
+    assert_eq!(pty.recv().await.unwrap().unwrap(), b"ok");
+    pty.write(b"still live").await.unwrap();
+    assert_eq!(pty.recv().await.unwrap().unwrap(), b"still live");
 }
 
 #[tokio::test]

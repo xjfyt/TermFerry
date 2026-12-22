@@ -2,10 +2,7 @@
 //! Never interpret a peer-controlled string as a command, path or resource ID.
 use std::time::Duration;
 
-use russh::ChannelMsg;
-use tokio::time::timeout;
-
-use crate::{Session, channels::PendingChannel};
+use crate::Session;
 
 const LIMIT: usize = 1024;
 const DEADLINE: Duration = Duration::from_secs(3);
@@ -78,44 +75,11 @@ impl Session {
                 if let Some(os) = self.0.os_hint {
                     return Some(os);
                 }
-                timeout(DEADLINE, self.read_os()).await.ok().flatten()
+                let bytes = self.probe_output(COMMAND, LIMIT, DEADLINE).await.ok()?;
+                parse(&bytes)
             })
             .await;
         (*os).map(str::to_owned)
-    }
-
-    async fn read_os(&self) -> Option<&'static str> {
-        let mut pending = PendingChannel(Some(self.0.transport.channel_open_session().await.ok()?));
-        let ch = pending.0.as_mut()?;
-        ch.exec(true, COMMAND.as_bytes()).await.ok()?;
-        let mut output = Vec::with_capacity(128);
-        let mut seen = 0;
-        let mut accepted = false;
-        // Also bound empty and control packets from a misbehaving peer.
-        for _ in 0..64 {
-            match ch.wait().await? {
-                ChannelMsg::Success => accepted = true,
-                ChannelMsg::Data { data } => {
-                    seen += data.len();
-                    if seen > LIMIT {
-                        return None;
-                    }
-                    output.extend_from_slice(&data);
-                }
-                ChannelMsg::ExtendedData { data, .. } => {
-                    seen += data.len();
-                    if seen > LIMIT {
-                        return None;
-                    }
-                }
-                ChannelMsg::Failure | ChannelMsg::ExitSignal { .. } => return None,
-                ChannelMsg::Eof | ChannelMsg::Close => {
-                    return if accepted { parse(&output) } else { None };
-                }
-                _ => {}
-            }
-        }
-        None
     }
 }
 
