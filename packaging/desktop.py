@@ -40,6 +40,7 @@ def package_macos(src, work, destination, name, version):
     resources.mkdir()
     shutil.copy2(src, exe)
     shutil.copy2(ROOT / "assets/LICENSE-LUCIDE", resources / "LICENSE-LUCIDE.txt")
+    shutil.copy2(ROOT / "assets/LICENSE-SourceCodePro", resources / "LICENSE-SourceCodePro.txt")
     shutil.copy2(ROOT / "LICENSE", resources / "LICENSE.txt")
     iconset = work / "TermFerry.iconset"
     iconset.mkdir()
@@ -83,6 +84,7 @@ def package_windows(src, work, destination, name, arch):
     with zipfile.ZipFile(archive, "w", compression=zipfile.ZIP_DEFLATED) as z:
         z.write(src, "TermFerry/TermFerry.exe")
         z.write(ROOT / "assets/LICENSE-LUCIDE", "TermFerry/LICENSE-LUCIDE.txt")
+        z.write(ROOT / "assets/LICENSE-SourceCodePro", "TermFerry/LICENSE-SourceCodePro.txt")
         z.write(ROOT / "LICENSE", "TermFerry/LICENSE.txt")
         z.write(ROOT / "assets/TermFerry.ico", "TermFerry/TermFerry.ico")
     with zipfile.ZipFile(archive) as z:
@@ -104,6 +106,7 @@ def package_linux(src, work, destination, name, version):
         "usr/share/applications/io.github.xjfyt.TermFerry.desktop": ROOT / "packaging/TermFerry.desktop",
         "usr/share/icons/hicolor/1024x1024/apps/termferry.png": ROOT / "assets/TermFerry.png",
         "usr/share/doc/termferry/LICENSE-LUCIDE": ROOT / "assets/LICENSE-LUCIDE",
+        "usr/share/doc/termferry/LICENSE-SourceCodePro": ROOT / "assets/LICENSE-SourceCodePro",
         "usr/share/doc/termferry/copyright": ROOT / "LICENSE",
     }
     for target, source in files.items():

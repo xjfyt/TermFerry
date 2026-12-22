@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="white">
+  <path d="M11 9Q4.6 6 8.5 1.7Q15.6 -1 14 6Z"/>
+  <path d="M11 9Q4.6 6 8.5 1.7Q15.6 -1 14 6Z" transform="rotate(60 12 12)"/>
+  <path d="M11 9Q4.6 6 8.5 1.7Q15.6 -1 14 6Z" transform="rotate(120 12 12)"/>
+  <path d="M11 9Q4.6 6 8.5 1.7Q15.6 -1 14 6Z" transform="rotate(180 12 12)"/>
+  <path d="M11 9Q4.6 6 8.5 1.7Q15.6 -1 14 6Z" transform="rotate(240 12 12)"/>
+  <path d="M11 9Q4.6 6 8.5 1.7Q15.6 -1 14 6Z" transform="rotate(300 12 12)"/>
+</svg>
