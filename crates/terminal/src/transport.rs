@@ -58,12 +58,14 @@ impl Connection {
         )
     }
 
-    pub fn local() -> (Self, Receiver<Output>) {
+    pub fn local(shell: &str, term: &str) -> (Self, Receiver<Output>) {
+        let shell = shell.trim().to_owned();
+        let term = term.trim().to_owned();
         let (input, commands) = async_channel::bounded(256);
         let (output, events) = async_channel::bounded(32);
         let (guard, cancel) = mpsc::channel();
         thread::spawn(move || {
-            if run_shell(commands, output.clone(), cancel).is_err() {
+            if run_shell(commands, output.clone(), cancel, &shell, &term).is_err() {
                 let _ = output.send_blocking(Output::Failure);
             }
         });
@@ -102,10 +104,22 @@ fn run_shell(
     commands: Receiver<Command>,
     output: Sender<Output>,
     cancel: mpsc::Receiver<()>,
+    shell: &str,
+    term: &str,
 ) -> anyhow::Result<()> {
     let pair = portable_pty::native_pty_system().openpty(PtySize::default())?;
-    let mut command = CommandBuilder::new_default_prog();
-    command.env("TERM", "xterm-256color");
+    // Interpret a configured shell as one executable path, including spaces.
+    let mut command = match shell {
+        "" | "default" => CommandBuilder::new_default_prog(),
+        name => CommandBuilder::new(name),
+    };
+    // A GUI application on macOS starts with a minimal PATH. Preserve login
+    // initialization for known shells without sending flags to custom programs.
+    #[cfg(target_os = "macos")]
+    if matches!(shell, "/bin/zsh" | "/bin/bash" | "/bin/sh") {
+        command.arg("-l");
+    }
+    command.env("TERM", terminal_type(term));
     command.env("COLORTERM", "truecolor");
     if let Some(home) = std::env::home_dir() {
         command.cwd(home);
@@ -172,4 +186,28 @@ fn run_shell(
     }
     commands.close();
     Ok(())
+}
+
+fn terminal_type(term: &str) -> &str {
+    if (1..=64).contains(&term.len())
+        && term
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"-._+".contains(&b))
+    {
+        term
+    } else {
+        "xterm-256color"
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn terminal_type_falls_back_on_invalid_values() {
+        assert_eq!(terminal_type("screen-256color"), "screen-256color");
+        for value in ["", "xterm\0bad", "foo/bar", "xterm\n"] {
+            assert_eq!(terminal_type(value), "xterm-256color");
+        }
+    }
 }

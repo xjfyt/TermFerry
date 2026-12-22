@@ -4,7 +4,7 @@ use alacritty_terminal::index::Line;
 use std::ops::Range;
 use unicode_width::UnicodeWidthStr;
 
-fn key_sequence(key: &str, m: Modifiers, app: bool) -> Option<Vec<u8>> {
+fn key_sequence(key: &str, m: Modifiers, app: bool, backspace: Option<u8>) -> Option<Vec<u8>> {
     if m.platform {
         return None;
     }
@@ -14,8 +14,10 @@ fn key_sequence(key: &str, m: Modifiers, app: bool) -> Option<Vec<u8>> {
         "escape" => "\x1b",
         "tab" if m.shift => "\x1b[Z",
         "tab" => "\t",
-        "backspace" if m.control => "\x08",
-        "backspace" => "\x7f",
+        "backspace" => {
+            let byte = backspace.unwrap_or(if m.control { 8 } else { 127 });
+            return Some(if m.alt { vec![27, byte] } else { vec![byte] });
+        }
         "up" | "down" | "right" | "left" | "home" | "end" | "f1" | "f2" | "f3" | "f4" => {
             let letter = match key {
                 "up" => 'A',
@@ -81,6 +83,10 @@ fn key_sequence(key: &str, m: Modifiers, app: bool) -> Option<Vec<u8>> {
             };
             return Some(if m.alt { vec![27, byte] } else { vec![byte] });
         }
+        "space" if m.alt => " ",
+        _ if m.alt && key.len() == 1 && m.shift => {
+            return Some(vec![27, key.as_bytes()[0].to_ascii_uppercase()]);
+        }
         _ if m.alt && key.len() == 1 => key,
         _ => return None,
     };
@@ -93,8 +99,20 @@ fn key_sequence(key: &str, m: Modifiers, app: bool) -> Option<Vec<u8>> {
 }
 
 impl Terminal {
-    fn copy_selection(&self, cx: &mut Context<Self>) {
-        if let Some(text) = self.term.selection_to_string() {
+    pub fn select_all(&mut self, cx: &mut Context<Self>) {
+        let start = GridPoint::new(self.term.topmost_line(), Column(0));
+        let end = GridPoint::new(self.term.bottommost_line(), self.term.last_column());
+        let mut selection = Selection::new(SelectionType::Simple, start, Side::Left);
+        selection.update(end, Side::Right);
+        self.term.selection = Some(selection);
+        cx.notify();
+        if self.copy_on_select {
+            self.copy_selection(cx);
+        }
+    }
+
+    pub fn copy_selection(&self, cx: &mut Context<Self>) {
+        if let Some(text) = self.term.selection_to_string().filter(|s| !s.is_empty()) {
             cx.write_to_clipboard(ClipboardItem::new_string(text));
         }
     }
@@ -118,21 +136,27 @@ impl Terminal {
             return;
         }
         // Only the native input handler commits composed or printable text.
-        if e.prefer_character_input || !self.marked.is_empty() {
+        let option_text = m.alt
+            && !m.control
+            && !m.platform
+            && (key.len() == 1
+                || key == "space"
+                || e.keystroke
+                    .key_char
+                    .as_ref()
+                    .is_some_and(|s| s.chars().any(|c| !c.is_control())));
+        if !self.marked.is_empty()
+            || (option_text && !self.option_as_meta)
+            || (e.prefer_character_input && !option_text)
+        {
             return;
         }
         let shortcut = (m.platform || (m.control && m.shift)) && !m.alt;
         match key.as_str() {
             "c" if shortcut => self.copy_selection(cx),
             "v" if shortcut => self.read_paste(cx),
-            "a" if shortcut => {
-                let start = GridPoint::new(self.term.topmost_line(), Column(0));
-                let end = GridPoint::new(self.term.bottommost_line(), self.term.last_column());
-                let mut selection = Selection::new(SelectionType::Simple, start, Side::Left);
-                selection.update(end, Side::Right);
-                self.term.selection = Some(selection);
-                cx.notify();
-            }
+            "a" if shortcut => self.select_all(cx),
+            "k" if shortcut => self.clear_buffer(cx),
             "pageup" | "pagedown" if m.shift => {
                 self.term.scroll_display(if key == "pageup" {
                     Scroll::PageUp
@@ -142,9 +166,12 @@ impl Terminal {
                 cx.notify();
             }
             _ => {
-                let Some(bytes) =
-                    key_sequence(&key, m, self.term.mode().contains(TermMode::APP_CURSOR))
-                else {
+                let Some(bytes) = key_sequence(
+                    &key,
+                    m,
+                    self.term.mode().contains(TermMode::APP_CURSOR),
+                    self.backspace,
+                ) else {
                     return;
                 };
                 self.type_bytes(bytes, cx)
@@ -234,22 +261,16 @@ impl Terminal {
                 _ => SelectionType::Simple,
             };
             self.term.selection = Some(Selection::new(kind, point, side));
-        } else if e.button == MouseButton::Right {
-            if self
-                .term
-                .selection_to_string()
-                .is_some_and(|s| !s.is_empty())
-            {
-                self.copy_selection(cx);
-                self.term.selection = None;
-            } else {
-                self.read_paste(cx);
-            }
+        } else if e.button == MouseButton::Right && self.copy_on_select {
+            self.read_paste(cx);
         }
         cx.notify();
     }
 
     pub(super) fn release(&mut self, e: &MouseUpEvent, _: &mut Window, cx: &mut Context<Self>) {
+        if self.selecting && self.copy_on_select && e.button == MouseButton::Left {
+            self.copy_selection(cx);
+        }
         self.selecting = false;
         if let Some(button) = self.mouse_button.take() {
             self.report_mouse(button, e.position, e.modifiers, true);
@@ -307,6 +328,7 @@ impl Terminal {
                 key,
                 Modifiers::default(),
                 self.term.mode().contains(TermMode::APP_CURSOR),
+                self.backspace,
             ) {
                 self.send(bytes.repeat(delta.unsigned_abs() as usize));
             }
@@ -447,13 +469,37 @@ mod tests {
             control: true,
             ..Default::default()
         };
-        assert_eq!(key_sequence("c", ctrl, false).unwrap(), vec![3]);
+        assert_eq!(key_sequence("c", ctrl, false, None).unwrap(), vec![3]);
         assert_eq!(
-            key_sequence("up", Modifiers::default(), true).unwrap(),
+            key_sequence("up", Modifiers::default(), true, None).unwrap(),
             b"\x1bOA"
         );
-        assert_eq!(key_sequence("left", ctrl, false).unwrap(), b"\x1b[1;5D");
-        assert_eq!(key_sequence("a", Modifiers::default(), false), None);
+        assert_eq!(
+            key_sequence("left", ctrl, false, None).unwrap(),
+            b"\x1b[1;5D"
+        );
+        assert_eq!(key_sequence("a", Modifiers::default(), false, None), None);
+    }
+    #[::core::prelude::v1::test]
+    fn option_and_host_backspace_modes() {
+        let alt = Modifiers {
+            alt: true,
+            ..Default::default()
+        };
+        assert_eq!(key_sequence("b", alt, false, None).unwrap(), b"\x1bb");
+        assert_eq!(
+            key_sequence("backspace", alt, false, Some(8)).unwrap(),
+            [27, 8]
+        );
+        let ctrl = Modifiers {
+            control: true,
+            ..Default::default()
+        };
+        assert_eq!(key_sequence("backspace", ctrl, false, None).unwrap(), [8]);
+        assert_eq!(
+            key_sequence("backspace", ctrl, false, Some(127)).unwrap(),
+            [127]
+        );
     }
     #[::core::prelude::v1::test]
     fn cannot_inject_paste_terminator() {

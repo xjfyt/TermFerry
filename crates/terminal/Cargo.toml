@@ -10,6 +10,7 @@ license.workspace = true
 gpui-kit = "=1.1.0"
 alacritty_terminal = "=0.26.0"
 portable-pty = "0.9"
+termferry-model = { path = "../model" }
 termferry-ssh = { path = "../ssh" }
 tokio = { version = "1", features = ["rt", "macros", "sync", "time"] }
 async-channel = "2"

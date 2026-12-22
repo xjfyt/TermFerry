@@ -5,6 +5,7 @@ use alacritty_terminal::term::{cell::Flags, color::Colors};
 use ansi::{Color, CursorShape, Rgb};
 use unicode_width::UnicodeWidthStr;
 
+#[derive(Clone, Copy)]
 pub(super) struct Theme {
     pub background: u32,
     foreground: u32,
@@ -40,11 +41,23 @@ static PAPER: Theme = Theme {
     ],
 };
 
-pub(super) fn theme(name: &str) -> &'static Theme {
-    match name {
-        "forest" => &FOREST,
-        "paper" => &PAPER,
-        _ => &DARK,
+pub(super) fn theme(name: &str) -> Theme {
+    let (background, foreground, cursor) = termferry_model::terminal_palette(name);
+    let ansi = match name {
+        "forest" => FOREST.ansi,
+        "paper" | "light" | "tokyo-day" | "solarized-light" | "nord-light" | "gruvbox-light"
+        | "latte" => PAPER.ansi,
+        "homebrew" | "Homebrew" => [
+            0x000000, 0xbb0000, 0x00bb00, 0xbbbb00, 0x0000bb, 0xbb00bb, 0x00bbbb, 0xbbbbbb,
+            0x555555, 0xff5555, 0x55ff55, 0xffff55, 0x5555ff, 0xff55ff, 0x55ffff, 0xffffff,
+        ],
+        _ => DARK.ansi,
+    };
+    Theme {
+        background,
+        foreground,
+        cursor,
+        ansi,
     }
 }
 
@@ -87,6 +100,82 @@ fn resolve(theme: &Theme, colors: &Colors, color: Color) -> u32 {
         Color::Spec(c) => c,
     };
     u32::from_be_bytes([0, c.r, c.g, c.b])
+}
+
+fn bright(color: Color) -> Color {
+    match color {
+        Color::Named(c) if (c as usize) < 8 => Color::Indexed(c as u8 + 8),
+        Color::Indexed(i @ 0..=7) => Color::Indexed(i + 8),
+        other => other,
+    }
+}
+
+// One ASCII byte per *physical* cell keeps matching independent of UTF-8 length,
+// combining marks and wide glyphs. Soft-wrapped rows form one logical line.
+// The resulting color slots are a paint overlay; selection still reads the grid.
+fn overlay(term: &Term<Responses>) -> Vec<u8> {
+    let mut slots = vec![0; term.columns() * term.screen_lines()];
+    let mut line = String::with_capacity(term.columns());
+    let mut offset = 0;
+    for cell in term.grid().display_iter() {
+        let c = cell.cell.c;
+        line.push(if c.is_ascii() { c } else { ' ' });
+        if cell.point.column == term.last_column() && !cell.cell.flags.contains(Flags::WRAPLINE) {
+            highlight(&line, &mut slots[offset..]);
+            offset += line.len();
+            line.clear();
+        }
+    }
+    if !line.is_empty() {
+        highlight(&line, &mut slots[offset..]);
+    }
+    slots
+}
+
+fn highlight(line: &str, slots: &mut [u8]) {
+    use std::sync::LazyLock;
+    static WORDS: LazyLock<regex::Regex> = LazyLock::new(|| {
+        regex::Regex::new(concat!(
+            r"(?i-u)\b(?:(error|err)|(warning|warn)|(ok)|(info)|(debug)|",
+            r"((?:[0-9a-f]{2}:){5}[0-9a-f]{2}|(?:[0-9a-f]{2}-){5}[0-9a-f]{2})|",
+            r"((?:[0-9]{1,3}\.){3}[0-9]{1,3}))\b"
+        ))
+        .expect("static highlight pattern")
+    });
+    for caps in WORDS.captures_iter(line) {
+        let word = caps.get(0).unwrap();
+        if caps.get(7).is_some() && word.as_str().parse::<std::net::Ipv4Addr>().is_err() {
+            continue;
+        }
+        let slot = (1..=5).find(|&i| caps.get(i).is_some()).unwrap_or(6);
+        slots[word.range()].fill(slot as u8);
+    }
+    if line.contains(':') {
+        static V6: LazyLock<regex::Regex> = LazyLock::new(|| {
+            regex::Regex::new(r"(?i-u)[0-9a-f:]*:[0-9a-f:]*:[0-9a-f:]+").expect("IPv6 candidate")
+        });
+        for candidate in V6.find_iter(line) {
+            if candidate.as_str().parse::<std::net::Ipv6Addr>().is_ok() {
+                slots[candidate.range()].fill(6);
+            }
+        }
+    }
+}
+
+fn overlay_color(
+    cell: &alacritty_terminal::term::cell::Cell,
+    slot: u8,
+    colors: &[u32; 6],
+) -> Option<u32> {
+    if slot != 0
+        && cell.fg == Color::Named(ansi::NamedColor::Foreground)
+        && cell.bg == Color::Named(ansi::NamedColor::Background)
+        && !cell.flags.intersects(Flags::INVERSE | Flags::HIDDEN)
+    {
+        Some(colors[slot as usize - 1])
+    } else {
+        None
+    }
 }
 
 struct Span {
@@ -181,6 +270,8 @@ impl Terminal {
     pub(super) fn paint(&self, window: &mut Window, cx: &mut App) {
         let theme = self.theme.get();
         let content = self.term.renderable_content();
+        let marks = self.keyword_highlight.then(|| overlay(&self.term));
+        let cols = self.term.columns();
         let mut spans: Vec<Span> = Vec::new();
         let mut backgrounds: Vec<(usize, usize, usize, u32)> = Vec::new();
         let mut lines = Vec::new();
@@ -194,8 +285,18 @@ impl Terminal {
             let x = item.point.column.0;
             let row = (item.point.line.0 + content.display_offset as i32) as usize;
             let width = if f.contains(Flags::WIDE_CHAR) { 2 } else { 1 };
-            let mut fg = resolve(theme, content.colors, item.cell.fg);
-            let mut bg = resolve(theme, content.colors, item.cell.bg);
+            let color = if self.bright_bold && f.contains(Flags::BOLD) {
+                bright(item.cell.fg)
+            } else {
+                item.cell.fg
+            };
+            let mut fg = marks
+                .as_ref()
+                .and_then(|marks| {
+                    overlay_color(item.cell, marks[row * cols + x], &self.highlight_colors)
+                })
+                .unwrap_or_else(|| resolve(&theme, content.colors, color));
+            let mut bg = resolve(&theme, content.colors, item.cell.bg);
             if f.contains(Flags::DIM) {
                 fg = dim(fg)
             }
@@ -367,8 +468,58 @@ mod tests {
         assert_eq!(palette(&PAPER, 196), palette(&DARK, 196));
         assert_ne!(palette(&PAPER, 257), palette(&DARK, 257));
         assert_ne!(palette(&FOREST, 2), palette(&DARK, 2));
-        assert_eq!(theme("unknown").background, DARK.background);
+        assert_eq!(
+            theme("unknown").background,
+            termferry_model::terminal_palette("unknown").0
+        );
     }
+    #[::core::prelude::v1::test]
+    fn highlight_levels_and_network_addresses() {
+        let line = "ERROR warning Ok info DEBUG 127.0.0.1:22 aa:bb:cc:dd:ee:ff [2001:db8::1] 999.1.2.3 book";
+        let mut slots = vec![0; line.len()];
+        highlight(line, &mut slots);
+        for (word, slot) in [
+            ("ERROR", 1),
+            ("warning", 2),
+            ("Ok", 3),
+            ("info", 4),
+            ("DEBUG", 5),
+            ("127.0.0.1", 6),
+            ("aa:bb:cc:dd:ee:ff", 6),
+            ("2001:db8::1", 6),
+            ("999.1.2.3", 0),
+            ("book", 0),
+            (":22", 0),
+        ] {
+            let start = line.find(word).unwrap();
+            assert!(
+                slots[start..start + word.len()].iter().all(|&s| s == slot),
+                "{word}"
+            );
+        }
+    }
+
+    #[::core::prelude::v1::test]
+    fn highlighting_preserves_ansi_and_grid_text() {
+        let (mut term, _) = super::super::grid_tests::replay("中ERROR \x1b[31mOK".as_bytes(), 6);
+        let slots = overlay(&term);
+        assert_eq!(&slots[0..10], &[0, 0, 1, 1, 1, 1, 1, 0, 3, 3]);
+        let ok = &term.grid()[alacritty_terminal::index::Line(1)][Column(2)];
+        assert_eq!(overlay_color(ok, slots[8], &[0; 6]), None);
+        assert_eq!(bright(ok.fg), Color::Indexed(9));
+        let mut selection = Selection::new(
+            SelectionType::Simple,
+            GridPoint::new(alacritty_terminal::index::Line(0), Column(0)),
+            Side::Left,
+        );
+        selection.update(
+            GridPoint::new(alacritty_terminal::index::Line(1), Column(3)),
+            Side::Right,
+        );
+        term.selection = Some(selection);
+        assert_eq!(term.selection_to_string().as_deref(), Some("中ERROR OK"));
+    }
+
     #[::core::prelude::v1::test]
     fn xterm_palette_boundaries() {
         assert_eq!(palette(&DARK, 16), Rgb { r: 0, g: 0, b: 0 });

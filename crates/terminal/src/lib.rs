@@ -22,15 +22,17 @@ use transport::{Command, Connection, Output};
 struct Responses {
     tx: Sender<Command>,
     area: Rc<Cell<WindowSize>>,
-    theme: Rc<Cell<&'static paint::Theme>>,
+    theme: Rc<Cell<paint::Theme>>,
+    bell_pending: Rc<Cell<bool>>,
 }
 
 impl EventListener for Responses {
     fn send_event(&self, event: Event) {
         let bytes = match event {
+            Event::Bell => return self.bell_pending.set(true),
             Event::PtyWrite(text) => text,
             Event::TextAreaSizeRequest(reply) => reply(self.area.get()),
-            Event::ColorRequest(index, reply) => reply(paint::palette(self.theme.get(), index)),
+            Event::ColorRequest(index, reply) => reply(paint::palette(&self.theme.get(), index)),
             _ => return,
         };
         let _ = self.tx.try_send(Command::Input(bytes.into_bytes()));
@@ -42,7 +44,8 @@ pub struct Terminal {
     parser: ansi::Processor,
     connection: Connection,
     area: Rc<Cell<WindowSize>>,
-    theme: Rc<Cell<&'static paint::Theme>>,
+    theme: Rc<Cell<paint::Theme>>,
+    bell_pending: Rc<Cell<bool>>,
     focus: FocusHandle,
     focus_subscriptions: Vec<Subscription>,
     family: SharedString,
@@ -61,11 +64,22 @@ pub struct Terminal {
     exited: bool,
     failed: bool,
     zh: bool,
+    copy_on_select: bool,
+    bell: bool,
+    option_as_meta: bool,
+    backspace: Option<u8>,
+    bright_bold: bool,
+    keyword_highlight: bool,
+    highlight_colors: [u32; 6],
 }
 
 impl Terminal {
     pub fn local(cx: &mut Context<Self>) -> Self {
-        Self::new(Connection::local(), cx)
+        Self::local_with_options("", "xterm-256color", cx)
+    }
+
+    pub fn local_with_options(shell: &str, term: &str, cx: &mut Context<Self>) -> Self {
+        Self::new(Connection::local(shell, term), cx)
     }
 
     /// Open the SSH channel using 80 columns, 24 rows before attaching it.
@@ -80,9 +94,12 @@ impl Terminal {
             cell_width: 8,
             cell_height: 20,
         }));
-        let theme = Rc::new(Cell::new(paint::theme("dark")));
+        let prefs = termferry_model::Preferences::default();
+        let theme = Rc::new(Cell::new(paint::theme(&prefs.theme)));
+        let bell_pending = Rc::new(Cell::new(false));
         let term = Term::new(
             Config {
+                scrolling_history: prefs.scrollback,
                 osc52: Osc52::Disabled,
                 ..Default::default()
             },
@@ -90,6 +107,7 @@ impl Terminal {
             Responses {
                 tx: connection.input.clone(),
                 theme: theme.clone(),
+                bell_pending: bell_pending.clone(),
                 area: area.clone(),
             },
         );
@@ -153,13 +171,6 @@ impl Terminal {
         })
         .detach();
 
-        let family = if cfg!(target_os = "macos") {
-            "Menlo"
-        } else if cfg!(windows) {
-            "Consolas"
-        } else {
-            "monospace"
-        };
         Self {
             term,
             parser: ansi::Processor::new(),
@@ -168,8 +179,8 @@ impl Terminal {
             theme,
             focus: cx.focus_handle(),
             focus_subscriptions: Vec::new(),
-            family: family.into(),
-            font_size: 14.,
+            family: prefs.font.into(),
+            font_size: f32::from(prefs.font_size),
             surface: Bounds::default(),
             cell_w: 8.,
             cell_h: 20.,
@@ -183,8 +194,49 @@ impl Terminal {
             busy: false,
             exited: false,
             failed: false,
-            zh: true,
+            zh: prefs.zh,
+            copy_on_select: prefs.copy_on_select,
+            option_as_meta: prefs.option_as_meta,
+            backspace: None,
+            bright_bold: prefs.bright_bold,
+            bell_pending,
+            bell: prefs.bell,
+            keyword_highlight: prefs.keyword_highlight,
+            highlight_colors: prefs.highlight_colors,
         }
+    }
+
+    pub fn apply_preferences(&mut self, p: &termferry_model::Preferences, cx: &mut Context<Self>) {
+        self.term.set_options(Config {
+            scrolling_history: p.scrollback.min(1_000_000),
+            osc52: Osc52::Disabled,
+            ..Default::default()
+        });
+        self.zh = p.zh;
+        self.copy_on_select = p.copy_on_select;
+        self.option_as_meta = p.option_as_meta;
+        self.bright_bold = p.bright_bold;
+        self.bell = p.bell;
+        self.keyword_highlight = p.keyword_highlight;
+        self.highlight_colors = p.highlight_colors;
+        self.theme.set(paint::theme(&p.theme));
+        self.set_font(&p.font, f32::from(p.font_size), cx);
+    }
+
+    pub fn set_backspace(&mut self, mode: &str) {
+        self.backspace = match mode {
+            "bs" => Some(8),
+            "del" => Some(127),
+            _ => None,
+        };
+    }
+
+    /// Local display operation only. Never send shell commands or keyboard input.
+    pub fn clear_buffer(&mut self, cx: &mut Context<Self>) {
+        clear_grid(&mut self.term);
+        self.selecting = false;
+        self.scroll_fraction = 0.;
+        cx.notify();
     }
 
     pub fn set_theme(&mut self, name: &str, cx: &mut Context<Self>) {
@@ -337,6 +389,15 @@ impl Terminal {
     }
 }
 
+fn clear_grid(t: &mut Term<Responses>) {
+    use ansi::Handler;
+    t.selection = None;
+    t.scroll_display(Scroll::Bottom);
+    t.clear_screen(ansi::ClearMode::All);
+    t.clear_screen(ansi::ClearMode::Saved);
+    t.goto(0, 0);
+}
+
 fn sanitize(text: &str) -> String {
     text.replace("\r\n", "\n")
         .replace('\r', "\n")
@@ -354,6 +415,9 @@ impl Focusable for Terminal {
 impl Render for Terminal {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.watch_focus(window, cx);
+        if self.bell_pending.replace(false) && self.bell {
+            window.play_system_bell();
+        }
         let entity = cx.entity();
         let viewer = entity.clone();
         let zh = self.zh;
@@ -475,7 +539,7 @@ mod grid_tests {
         vte::ansi::{Color, NamedColor},
     };
 
-    fn replay(bytes: &[u8], cols: usize) -> (Term<Responses>, Receiver<Command>) {
+    pub(super) fn replay(bytes: &[u8], cols: usize) -> (Term<Responses>, Receiver<Command>) {
         let (tx, rx) = async_channel::bounded(8);
         let mut t = Term::new(
             Config {
@@ -485,6 +549,7 @@ mod grid_tests {
             &TermSize::new(cols, 4),
             Responses {
                 tx,
+                bell_pending: Rc::new(Cell::new(false)),
                 theme: Rc::new(Cell::new(paint::theme("dark"))),
                 area: Rc::new(Cell::new(WindowSize {
                     num_cols: cols as u16,
@@ -533,6 +598,17 @@ mod grid_tests {
         assert_eq!(term.grid()[Line(0)][Column(0)].c, '主');
         assert_eq!(term.grid()[Line(0)][Column(2)].c, '屏');
         assert!(!term.mode().contains(TermMode::ALT_SCREEN));
+    }
+
+    #[::core::prelude::v1::test]
+    fn clear_erases_history_without_typing_into_the_pty() {
+        let (mut term, rx) = replay(b"1\r\n2\r\n3\r\n4\r\n5", 12);
+        assert!(term.history_size() > 0);
+        clear_grid(&mut term);
+        assert_eq!(term.history_size(), 0);
+        assert!(term.grid().display_iter().all(|item| item.cell.c == ' '));
+        assert_eq!(term.grid().cursor.point, GridPoint::new(Line(0), Column(0)));
+        assert!(rx.is_empty());
     }
 
     #[::core::prelude::v1::test]
