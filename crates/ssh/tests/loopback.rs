@@ -147,10 +147,13 @@ impl server::Handler for Echo {
             self.detection_count.fetch_add(1, Ordering::SeqCst);
             s.data(ch, b"Linux\nID=al".to_vec())?;
             s.data(ch, b"pine\n".to_vec())?;
+        } else if command.starts_with(b"sh -c 'export LC_ALL=C\nfor card") {
+            // An oversized response must discard only the optional GPU readings.
+            s.data(ch, b"75\n".repeat(350))?;
         } else {
             assert!(command.starts_with(b"sh -c 'export LC_ALL=C"));
             s.data(ch, b"tf-linux\nup 1".to_vec())?;
-            s.data(ch, b"2.25\nload 1 2 3\ntf-end\n".to_vec())?;
+            s.data(ch, b"2.25\nload 1 2 3\ngpu-ready\ntf-end\n".to_vec())?;
         }
         s.exit_status_request(ch, 0)?;
         s.eof(ch)?;
@@ -457,7 +460,9 @@ async fn resource_sampling_keeps_pty_output_separate() {
     assert_eq!(pty.recv().await.unwrap().unwrap(), b"ready");
     let (sample, echoed) = tokio::join!(session.resource_sample(), pty.write(b"ok"));
     echoed.unwrap();
-    assert_eq!(sample.unwrap().metrics(None).uptime_secs, Some(12));
+    let metrics = sample.unwrap().metrics(None);
+    assert_eq!(metrics.uptime_secs, Some(12));
+    assert_eq!(metrics.gpu_percent, None);
     assert_eq!(pty.recv().await.unwrap().unwrap(), b"ok");
     pty.write(b"still live").await.unwrap();
     assert_eq!(pty.recv().await.unwrap().unwrap(), b"still live");

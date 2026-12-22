@@ -9,7 +9,7 @@ mod transport;
 
 pub use channels::Pty;
 pub use forward::{Forward, Tunnel};
-pub use resources::{ResourceMetrics, ResourceSample, ResourceUnsupported};
+pub use resources::{ProcessUsage, ResourceMetrics, ResourceSample, ResourceUnsupported};
 pub use transport::{
     Auth, Challenge, Config, PromptHandler, Session, SessionPool, connect, connect_stream,
     connect_with_keepalive, probe,
