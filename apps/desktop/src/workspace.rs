@@ -27,6 +27,7 @@ impl Render for TabDrag {
 pub(super) struct Pane {
     pub term: Entity<Terminal>,
     pub(super) remote: Option<(String, Host, ssh::Session)>,
+    pub(super) override_theme: Option<String>,
     jump: Option<Host>,
     startup: Option<String>,
     opened_at: std::time::Instant,
@@ -34,7 +35,19 @@ pub(super) struct Pane {
     reconnect_attempted: bool,
 }
 impl Pane {
-    fn name(&self, zh: bool) -> &str {
+    pub(super) fn configured<'a>(&'a self, default: &'a str) -> &'a str {
+        self.remote
+            .as_ref()
+            .map(|(_, h, _)| h.theme.as_str())
+            .filter(|s| !s.is_empty())
+            .unwrap_or(default)
+    }
+    pub(super) fn scheme<'a>(&'a self, default: &'a str) -> &'a str {
+        self.override_theme
+            .as_deref()
+            .unwrap_or_else(|| self.configured(default))
+    }
+    pub(super) fn name(&self, zh: bool) -> &str {
         self.remote
             .as_ref()
             .map(|(_, h, _)| h.display_name())
@@ -46,11 +59,18 @@ pub(super) struct Workspace {
     pub panes: Vec<Pane>,
     pub active: usize,
     vertical: bool,
+    fraction: f32,
+    pub(super) alias: Option<String>,
 }
 
 impl Workspace {
+    pub fn base_label(&self, zh: bool) -> &str {
+        self.alias
+            .as_deref()
+            .unwrap_or_else(|| self.panes[self.active].name(zh))
+    }
     pub fn label(&self, zh: bool) -> String {
-        let name = self.panes[self.active].name(zh);
+        let name = self.base_label(zh);
         if self.panes.len() > 1 {
             format!("{name}  +{}", self.panes.len() - 1)
         } else {
@@ -107,6 +127,7 @@ impl Desktop {
             }
         }
         let mut pane = Pane {
+            override_theme: None,
             term,
             remote,
             jump,
@@ -135,6 +156,8 @@ impl Desktop {
                     panes: vec![pane],
                     active: 0,
                     vertical: false,
+                    fraction: 0.5,
+                    alias: None,
                 });
                 self.tabs.len() - 1
             }
@@ -144,6 +167,7 @@ impl Desktop {
 
     pub(super) fn restore_focus(&self, w: &mut Window, cx: &mut Cx) {
         let focus = match self.view {
+            View::Launcher => self.launch.focus_handle(cx),
             View::Terminal(i) if i < self.tabs.len() => {
                 let tab = &self.tabs[i];
                 tab.panes[tab.active].term.focus_handle(cx)
@@ -208,7 +232,14 @@ impl Desktop {
         }
     }
 
-    fn duplicate(&mut self, i: usize, k: usize, target: Placement, w: &mut Window, cx: &mut Cx) {
+    pub(super) fn duplicate(
+        &mut self,
+        i: usize,
+        k: usize,
+        target: Placement,
+        w: &mut Window,
+        cx: &mut Cx,
+    ) {
         let remote = self.tabs[i].panes[k].remote.clone();
         if let Some((id, host, _)) = remote {
             if id.is_empty() {
@@ -234,6 +265,12 @@ impl Desktop {
         w: &mut Window,
         cx: &mut Cx,
     ) {
+        if self.edit_guard(cx)
+            || i >= self.tabs.len()
+            || pane.is_some_and(|k| k >= self.tabs[i].panes.len())
+        {
+            return;
+        }
         if self.tabs[i]
             .panes
             .iter()
@@ -256,68 +293,137 @@ impl Desktop {
         cx: &mut Cx,
     ) {
         self.overlay = Overlay::None;
-        let tab = &mut self.tabs[i];
+        let was_active = self.view == View::Terminal(i);
+        let Some(tab) = self.tabs.get_mut(i) else {
+            return;
+        };
+        let Some(closing) = tab.panes.get(pane.unwrap_or(tab.active)) else {
+            return;
+        };
+        match &closing.remote {
+            None => self.closed.push(Closed::Local),
+            Some((id, _, _)) if !id.is_empty() => self.closed.push(Closed::Saved(id.clone())),
+            _ => {}
+        }
+        if self.closed.len() > 16 {
+            self.closed.remove(0);
+        }
         if let Some(k) = pane
             && tab.panes.len() > 1
         {
             tab.panes.remove(k);
-            tab.active = tab.active.min(tab.panes.len() - 1);
+            tab.active = after_removal(tab.active, k, tab.panes.len());
             self.select(View::Terminal(i), w, cx);
-        } else {
-            self.tabs.remove(i);
-            self.last_tab = self
-                .last_tab
-                .saturating_sub(usize::from(i < self.last_tab))
-                .min(self.tabs.len().saturating_sub(1));
-            let next = if let View::Terminal(active) = self.view {
-                if self.tabs.is_empty() {
+            return;
+        }
+        self.tabs.remove(i);
+        let n = self.tabs.len();
+        self.last_tab = after_removal(self.last_tab, i, n);
+        for view in [&mut self.view, &mut self.return_view] {
+            if let View::Terminal(active) = *view {
+                *view = if n == 0 {
                     View::Vault
                 } else {
-                    View::Terminal(
-                        active
-                            .saturating_sub(usize::from(i < active))
-                            .min(self.tabs.len() - 1),
-                    )
-                }
-            } else {
-                self.view
-            };
-            self.select(next, w, cx);
+                    View::Terminal(after_removal(active, i, n))
+                };
+            }
         }
+        if was_active {
+            self.zoomed = false;
+            self.pane_preview = None;
+            self.tool = None;
+        }
+        self.restore_focus(w, cx);
+        cx.notify();
     }
 
     pub(super) fn find_next(&mut self, backwards: bool, cx: &mut Cx) {
         if let View::Terminal(i) = self.view {
             let query = self.find.read(cx).value();
             let tab = &self.tabs[i];
-            self.no_match = !tab.panes[tab.active]
-                .term
-                .update(cx, |term, cx| term.search(&query, backwards, cx));
+            self.no_match = !query.is_empty()
+                && !tab.panes[tab.active]
+                    .term
+                    .update(cx, |term, cx| term.search(&query, backwards, cx));
             cx.notify();
         }
     }
 
-    pub(super) fn toggle_search(&mut self, w: &mut Window, cx: &mut Cx) {
+    pub(super) fn session_files(&mut self, i: usize, w: &mut Window, cx: &mut Cx) {
+        if self.edit_guard(cx) {
+            return;
+        }
+        let tab = &self.tabs[i];
+        let pane = &tab.panes[tab.active];
+        let Some((id, host, session)) = pane
+            .remote
+            .clone()
+            .filter(|(id, _, _)| !id.is_empty() && !self.files.read(cx).busy())
+        else {
+            return self.select(View::Files, w, cx);
+        };
+        if session.is_closed() || !unchanged(&self.records, &id, &host, pane.jump.as_ref()) {
+            self.connect_id(&id, Placement::Files, w, cx)
+        } else {
+            self.select(View::Files, w, cx);
+            self.files
+                .update(cx, |f, cx| f.connected(id, session, w, cx));
+        }
+    }
+
+    pub(super) fn preview(&mut self, vertical: bool, w: &mut Window, cx: &mut Cx) {
         if !matches!(self.view, View::Terminal(_)) {
             return;
         }
-        self.finding = !self.finding;
-        self.no_match = false;
-        if self.finding {
-            w.focus(&self.find.focus_handle(cx), cx)
-        } else {
-            self.restore_focus(w, cx)
+        self.pane_preview = (self.pane_preview != Some(vertical)).then_some(vertical);
+        self.tool = None;
+        self.zoomed = false;
+        self.restore_focus(w, cx);
+        cx.notify()
+    }
+
+    pub(super) fn zoom(&mut self, w: &mut Window, cx: &mut Cx) {
+        if let View::Terminal(i) = self.view
+            && self.tabs[i].panes.len() > 1
+        {
+            self.pane_preview = None;
+            self.zoomed = !self.zoomed;
+            self.restore_focus(w, cx);
+            cx.notify()
         }
-        cx.notify();
+    }
+
+    pub(super) fn separate(&mut self, i: usize, w: &mut Window, cx: &mut Cx) {
+        if self.edit_guard(cx) {
+            return;
+        }
+        let tab = &mut self.tabs[i];
+        if tab.panes.len() < 2 {
+            return;
+        }
+        let pane = tab.panes.remove(tab.active);
+        tab.active = tab.active.min(tab.panes.len() - 1);
+        self.tabs.push(Workspace {
+            panes: vec![pane],
+            active: 0,
+            alias: None,
+            vertical: false,
+            fraction: 0.5,
+        });
+        self.select(View::Terminal(self.tabs.len() - 1), w, cx);
     }
 
     fn merge_tabs(&mut self, from: usize, to: usize, w: &mut Window, cx: &mut Cx) {
-        if from == to || from >= self.tabs.len() {
+        if from == to || from >= self.tabs.len() || to >= self.tabs.len() || self.pending.is_some()
+        {
             return;
         }
         let removed = self.tabs.remove(from);
         let i = to - usize::from(from < to);
         let tab = &mut self.tabs[i];
+        if let Some(axis) = self.pane_preview {
+            tab.vertical = axis;
+        }
         tab.active = tab.panes.len() + removed.active;
         tab.panes.extend(removed.panes);
         self.select(View::Terminal(i), w, cx);
@@ -338,109 +444,118 @@ impl Desktop {
 
     pub(super) fn workspace(&self, i: usize, cx: &Cx) -> Div {
         let tab = &self.tabs[i];
-        let active = &tab.panes[tab.active];
-        let jump = active.jump.clone();
-        let file_id = active
-            .remote
-            .as_ref()
-            .filter(|(id, _, _)| !id.is_empty())
-            .cloned();
-        let bar = row()
-            .bg(rgb(SIDE))
-            .px_3()
-            .h(px(43.))
-            .flex_shrink_0()
-            .when_some(file_id, |el, (id, host, session)| {
-                el.child(
-                    button("remote-files", I::FolderOpen, "SFTP").on_click(cx.listener(
-                        move |this, _, w, cx| {
-                            if this.files.read(cx).busy() {
-                                this.select(View::Files, w, cx);
-                            } else if !session.is_closed()
-                                && unchanged(&this.records, &id, &host, jump.as_ref())
-                            {
-                                this.select(View::Files, w, cx);
-                                this.files.update(cx, |f, cx| {
-                                    f.connected(id.clone(), session.clone(), w, cx)
-                                });
-                            } else {
-                                this.connect_id(&id, Placement::Files, w, cx)
-                            }
-                        },
-                    )),
-                )
-            })
-            .child(
-                button("cmds", I::Braces, self.t("命令片段", "Snippets"))
-                    .on_click(cx.listener(|this, _, w, cx| this.open(Page::Snippets, w, cx))),
-            )
-            .child(div().flex_1())
-            .when(self.finding, |el| {
-                el.child(
-                    div()
-                        .w(px(226.))
-                        .child(Input::new(&self.find).cleanable(true)),
-                )
-                .when(self.no_match, |el| {
-                    el.child(
-                        div()
-                            .text_sm()
-                            .text_color(rgb(AMBER))
-                            .child(self.t("无匹配", "No match")),
-                    )
-                })
-                .child(
-                    button("prev", I::ChevronUp, "")
-                        .on_click(cx.listener(|this, _, _, cx| this.find_next(true, cx))),
-                )
-                .child(
-                    button("next", I::ChevronDown, "")
-                        .on_click(cx.listener(|this, _, _, cx| this.find_next(false, cx))),
-                )
-            })
-            .child(
-                button("find", if self.finding { I::X } else { I::Search }, "")
-                    .on_click(cx.listener(|this, _, w, cx| this.toggle_search(w, cx))),
-            )
-            .child(
-                button("cols", I::Columns2, "")
-                    .on_click(cx.listener(|this, _, w, cx| this.split(false, w, cx))),
-            )
-            .child(
-                button("rows", I::Rows2, "")
-                    .on_click(cx.listener(|this, _, w, cx| this.split(true, w, cx))),
-            );
+        let t = self.tone(i);
+        let divided = tab.panes.len() > 1 && !self.zoomed;
         let mut panes = div()
             .id("workspace")
             .size_full()
             .flex()
             .flex_1()
             .min_h_0()
-            .gap(px(2.))
-            .bg(rgb(SIDE))
+            .min_w_0()
+            .bg(t.bg)
+            .on_drag_move(cx.listener(move |this, e: &DragMoveEvent<Resize>, _, cx| {
+                let Some(tab) = this.tabs.get_mut(i) else {
+                    return;
+                };
+                if tab.panes.len() != 2 {
+                    return;
+                }
+                let pos = e.event.position - e.bounds.origin;
+                let f = if tab.vertical {
+                    pos.y / e.bounds.size.height
+                } else {
+                    pos.x / e.bounds.size.width
+                };
+                if f.is_finite() {
+                    tab.fraction = f.clamp(0.16, 0.84);
+                    cx.notify()
+                }
+            }))
             .when(tab.vertical, |el| el.flex_col())
             .on_drop(
                 cx.listener(move |this, drag: &TabDrag, w, cx| this.merge_tabs(drag.0, i, w, cx)),
             );
         for (k, pane) in tab.panes.iter().enumerate() {
+            if self.zoomed && k != tab.active {
+                continue;
+            }
+            if k > 0 && divided {
+                let divider = div()
+                    .id(("divider", k))
+                    .flex_shrink_0()
+                    .when(tab.vertical, |d| d.h(px(6.)).w_full())
+                    .when(!tab.vertical, |d| d.w(px(6.)).h_full())
+                    .when(tab.panes.len() == 2, |d| {
+                        d.rounded_full()
+                            .cursor(if tab.vertical {
+                                CursorStyle::ResizeUpDown
+                            } else {
+                                CursorStyle::ResizeLeftRight
+                            })
+                            .hover(move |s| s.bg(t.hover))
+                            .on_drag(Resize, |_, _, _, cx| cx.new(|_| Resize))
+                            .on_click(cx.listener(move |this, e: &ClickEvent, _, cx| {
+                                if e.click_count() == 2 {
+                                    this.tabs[i].fraction = 0.5;
+                                    cx.notify()
+                                }
+                            }))
+                    });
+                panes = panes.child(divider);
+            }
+            let tone = chrome::Tone::terminal(pane.scheme(&self.prefs.theme));
             let exited = pane.term.read(cx).exited();
             panes = panes.child(
                 col()
                     .id(("pane", k))
                     .flex_1()
                     .overflow_hidden()
-                    .bg(rgb(BG))
-                    .when(tab.panes.len() > 1 || exited, |el| {
+                    .bg(tone.bg)
+                    .when(divided, |el| {
+                        el.rounded(px(12.))
+                            .border_1()
+                            .border_color(if k == tab.active {
+                                tone.selected
+                            } else {
+                                tone.hover
+                            })
+                    })
+                    .when(divided && tab.panes.len() == 2, |mut el| {
+                        el.style().flex_grow = Some(if k == 0 {
+                            tab.fraction
+                        } else {
+                            1. - tab.fraction
+                        });
+                        el
+                    })
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, _, _, cx| {
+                            if this.tabs[i].active != k {
+                                this.tabs[i].active = k;
+                                this.no_match = false;
+                                cx.notify();
+                            }
+                        }),
+                    )
+                    .when(divided || exited, |el| {
                         el.child(
                             row()
                                 .id(("pane-head", k))
-                                .h(px(32.))
+                                .h(px(29.))
+                                .flex_shrink_0()
                                 .px_2()
-                                .bg(rgb(if k == tab.active { RAISED } else { SIDE }))
+                                .bg(tone.surface)
+                                .text_color(if k == tab.active { tone.fg } else { tone.muted })
                                 .text_sm()
                                 .cursor_pointer()
-                                .on_click(cx.listener(move |this, _, w, cx| {
+                                .on_click(cx.listener(move |this, ev: &ClickEvent, w, cx| {
                                     this.tabs[i].active = k;
+                                    if ev.click_count() == 2 {
+                                        this.zoom(w, cx);
+                                        return;
+                                    }
                                     this.restore_focus(w, cx);
                                     cx.notify()
                                 }))
@@ -527,7 +642,82 @@ impl Desktop {
                     ),
             );
         }
-        col().size_full().child(bar).child(panes)
+        let mut layout = div()
+            .flex()
+            .flex_1()
+            .min_h_0()
+            .min_w_0()
+            .when(self.pane_preview == Some(true), |el| el.flex_col())
+            .child(panes);
+        if let Some(vertical) = self.pane_preview {
+            layout = layout.child(
+                col()
+                    .id("drop-preview")
+                    .flex_1()
+                    .m_2()
+                    .gap_3()
+                    .items_center()
+                    .justify_center()
+                    .bg(t.surface)
+                    .text_color(t.muted)
+                    .rounded(px(15.))
+                    .border_1()
+                    .border_color(t.selected)
+                    .drag_over::<TabDrag>(move |el, _, _, _| el.bg(t.selected).border_color(t.fg))
+                    .on_drop(cx.listener(move |this, drag: &TabDrag, w, cx| {
+                        this.merge_tabs(drag.0, i, w, cx)
+                    }))
+                    .child(chrome::mark(
+                        if vertical { I::Rows2 } else { I::Columns2 },
+                        t.fg,
+                        28.,
+                    ))
+                    .child(self.t("拖动其他会话标签到这里", "Drop another session tab here"))
+                    .child(
+                        button(
+                            "duplicate",
+                            I::Plus,
+                            self.t("复制当前会话", "Duplicate session"),
+                        )
+                        .bg(t.selected)
+                        .text_color(t.fg)
+                        .on_click(cx.listener(move |this, _, w, cx| this.split(vertical, w, cx))),
+                    )
+                    .child(
+                        button("cancel-preview", I::X, self.t("取消", "Cancel"))
+                            .text_color(t.muted)
+                            .on_click(
+                                cx.listener(move |this, _, w, cx| this.preview(vertical, w, cx)),
+                            ),
+                    ),
+            );
+        }
+        let mut body = div().size_full().flex().bg(t.bg).child(layout);
+        if let Some(tool) = self.tool {
+            body = body
+                .pr_2()
+                .pb_2()
+                .child(self.tool_panel(i, tool, cx).with_animation(
+                    "session-tools",
+                    enter(165),
+                    |el, p| el.relative().left(px(12. * (1. - p))).opacity(p),
+                ));
+        }
+        body
+    }
+}
+
+fn after_removal(current: usize, removed: usize, len: usize) -> usize {
+    current
+        .saturating_sub(usize::from(removed < current))
+        .min(len.saturating_sub(1))
+}
+
+#[derive(Clone)]
+struct Resize;
+impl Render for Resize {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
     }
 }
 
@@ -564,6 +754,14 @@ fn startup_command(host: &Host, records: &[Record]) -> Option<String> {
 mod tests {
     use super::*;
     use termferry_model::Snippet;
+
+    #[::core::prelude::v1::test]
+    fn closing_a_preceding_pane_keeps_focus_on_the_same_terminal() {
+        assert_eq!(after_removal(2, 0, 2), 1);
+        assert_eq!(after_removal(1, 1, 2), 1);
+        assert_eq!(after_removal(2, 2, 2), 1);
+        assert_eq!(after_removal(0, 0, 0), 0);
+    }
 
     #[::core::prelude::v1::test]
     fn startup_drops_trailing_enter_and_refuses_control_bytes() {
