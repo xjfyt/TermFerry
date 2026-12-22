@@ -688,6 +688,8 @@ impl Settings {
             ("端口转发", "Port forwarding", "P"),
             ("设置", "Settings", ","),
             ("命令片段", "Snippets", "Shift + S"),
+            ("SSH 远端文件", "SSH remote files", "Shift + E"),
+            ("SSH 资源监控", "SSH resources", "Shift + M"),
             ("切换标签页", "Switch tab", "1–9"),
             ("上一标签页", "Previous tab", "Shift + ["),
             ("下一标签页", "Next tab", "Shift + ]"),

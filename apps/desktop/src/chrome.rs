@@ -88,8 +88,11 @@ pub(super) fn control(
     tone: Tone,
     selected: bool,
 ) -> Stateful<Div> {
+    let label = label.into();
     row()
         .id(id)
+        .role(Role::Button)
+        .aria_label(label.clone())
         .cursor_pointer()
         .justify_center()
         .size(px(31.))
@@ -99,7 +102,7 @@ pub(super) fn control(
         .hover(move |s| s.bg(tone.hover))
         .active(move |s| s.bg(tone.selected).relative().top(px(1.)).opacity(0.85))
         .child(mark(name, if selected { tone.fg } else { tone.muted }, 17.))
-        .tooltip(tip(label.into()))
+        .tooltip(tip(label))
 }
 
 fn moved(index: usize, from: usize, to: usize) -> usize {

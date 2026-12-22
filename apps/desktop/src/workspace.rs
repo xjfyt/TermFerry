@@ -35,6 +35,11 @@ pub(super) struct Pane {
     reconnect_attempted: bool,
 }
 impl Pane {
+    pub(super) fn matches_config(&self, records: &[Record]) -> bool {
+        self.remote.as_ref().is_some_and(|(id, host, _)| {
+            !id.is_empty() && unchanged(records, id, host, self.jump.as_ref())
+        })
+    }
     pub(super) fn configured<'a>(&'a self, default: &'a str) -> &'a str {
         self.remote
             .as_ref()
@@ -330,6 +335,7 @@ impl Desktop {
             self.zoomed = false;
             self.pane_preview = None;
             self.tool = None;
+            self.session_panel = None;
         }
         self.restore_focus(w, cx);
         cx.notify();
@@ -375,6 +381,7 @@ impl Desktop {
         }
         self.pane_preview = (self.pane_preview != Some(vertical)).then_some(vertical);
         self.tool = None;
+        self.session_panel = None;
         self.zoomed = false;
         self.restore_focus(w, cx);
         cx.notify()

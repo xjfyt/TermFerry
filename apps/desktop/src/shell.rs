@@ -118,6 +118,7 @@ impl Desktop {
         self.panel = None;
         self.side = Side::Hosts;
         self.tool = None;
+        self.session_panel = None;
         self.pane_preview = None;
         self.zoomed = false;
         self.renaming = None;
@@ -141,6 +142,7 @@ impl Desktop {
         self.tab_menu = None;
         self.renaming = None;
         self.tool = None;
+        self.session_panel = None;
         self.pane_preview = None;
         self.zoomed = false;
         self.view = View::Vault;
@@ -316,6 +318,19 @@ impl Desktop {
                             .update(cx, |t, cx| t.clear_buffer(cx));
                     }
                 }
+                "e" | "m" if m.shift && !m.alt && self.active_ssh(cx).is_some() => {
+                    if !e.is_held {
+                        self.toggle_tool(
+                            if k.key == "e" {
+                                Tool::Directory
+                            } else {
+                                Tool::Monitor
+                            },
+                            w,
+                            cx,
+                        )
+                    }
+                }
                 "s" if m.shift && matches!(self.view, View::Terminal(_)) => {
                     self.toggle_tool(Tool::Snippets, w, cx)
                 }
@@ -385,7 +400,11 @@ impl Desktop {
                     self.pane_preview = None;
                     cx.notify()
                 }
-                "escape" if self.tool.is_some() => self.hide_tool(w, cx),
+                "escape"
+                    if matches!(self.tool, Some(Tool::Find | Tool::Themes | Tool::Snippets)) =>
+                {
+                    self.hide_tool(w, cx)
+                }
                 // When a zoomed pane owns the keyboard, Escape must still reach Vim and other TUIs.
                 "escape" if self.view == View::Vault && self.panel.is_some() => {
                     if let Some(panel) = &self.panel {
@@ -419,12 +438,6 @@ impl Desktop {
                 Side::Snippets,
                 I::Braces,
                 self.t("命令片段", "Snippets"),
-            ),
-            (
-                Some(Page::KnownHosts),
-                Side::Known,
-                I::ShieldCheck,
-                self.t("已知主机", "Known Hosts"),
             ),
             (
                 Some(Page::Logs),

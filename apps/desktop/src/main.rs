@@ -27,7 +27,9 @@ mod launcher;
 mod tools;
 use chrome::{Closed, Menu};
 use tools::Tool;
+mod monitor;
 mod motion;
+mod session_panel;
 mod shell;
 use motion::{enter, glyph};
 mod workspace;
@@ -130,6 +132,7 @@ struct Desktop {
     rename: Field,
     closed: Vec<Closed>,
     tool: Option<Tool>,
+    session_panel: Option<session_panel::SessionPanel>,
     snippet_filter: Field,
     pane_preview: Option<bool>,
     zoomed: bool,
@@ -370,6 +373,7 @@ impl Desktop {
             rename,
             closed: vec![],
             tool: None,
+            session_panel: None,
             snippet_filter,
             pane_preview: None,
             zoomed: false,
@@ -400,6 +404,7 @@ impl Desktop {
             return;
         }
         self.check_exits(w, cx);
+        self.sync_panel(w, cx);
         let s = self.store.status();
         let status = if s.error.is_some() {
             (self.t("同步异常", "Sync error").into(), AMBER)

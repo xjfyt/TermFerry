@@ -8,6 +8,8 @@ pub(super) enum Tool {
     Find,
     Snippets,
     Themes,
+    Directory,
+    Monitor,
 }
 
 impl Desktop {
@@ -21,6 +23,37 @@ impl Desktop {
         row()
             .gap(px(3.))
             .flex_shrink_0()
+            .when(self.active_ssh(cx).is_some(), |e| {
+                let mac = cfg!(target_os = "macos");
+                let files = self.t("远端文件", "Remote files");
+                let stats = self.t(
+                    "资源监控 · Linux 只读采样",
+                    "Resources · Linux read-only probe",
+                );
+                e.child(
+                    control(
+                        "remote-files",
+                        I::FolderOpen,
+                        format!("{files}   {}", if mac { "⌘⇧E" } else { "Ctrl Shift E" }),
+                        t,
+                        self.tool == Some(Tool::Directory),
+                    )
+                    .on_click(
+                        cx.listener(|this, _, w, cx| this.toggle_tool(Tool::Directory, w, cx)),
+                    ),
+                )
+                .child(
+                    control(
+                        "remote-monitor",
+                        I::ChartPie,
+                        format!("{stats}   {}", if mac { "⌘⇧M" } else { "Ctrl Shift M" }),
+                        t,
+                        self.tool == Some(Tool::Monitor),
+                    )
+                    .on_click(cx.listener(|this, _, w, cx| this.toggle_tool(Tool::Monitor, w, cx))),
+                )
+                .child(div().h(px(16.)).mx(px(3.)).w(px(1.)).bg(t.hover))
+            })
             .child(
                 control(
                     "find",
@@ -82,7 +115,7 @@ impl Desktop {
                     },
                     self.t("会话工具", "Session tools"),
                     t,
-                    self.tool.is_some(),
+                    matches!(self.tool, Some(Tool::Snippets | Tool::Themes)),
                 )
                 .on_click(cx.listener(|this, _, w, cx| {
                     if this.tool.is_some() {
@@ -95,6 +128,7 @@ impl Desktop {
     }
     pub(super) fn hide_tool(&mut self, w: &mut Window, cx: &mut Cx) {
         self.tool = None;
+        self.session_panel = None;
         self.no_match = false;
         self.restore_focus(w, cx);
         cx.notify()
@@ -104,6 +138,7 @@ impl Desktop {
             return self.hide_tool(w, cx);
         }
         self.tool = Some(tool);
+        self.sync_panel(w, cx);
         self.pane_preview = None;
         self.no_match = false;
         match tool {
@@ -115,7 +150,7 @@ impl Desktop {
                 s.focus(w, cx);
                 s.select_all(w, cx)
             }),
-            Tool::Themes => self.restore_focus(w, cx),
+            Tool::Directory | Tool::Monitor | Tool::Themes => self.restore_focus(w, cx),
         }
         cx.notify()
     }
@@ -184,6 +219,9 @@ impl Desktop {
             .overflow_y_scroll()
             .gap_2();
         match tool {
+            Tool::Monitor | Tool::Directory => {
+                return self.render_session_panel(current, cx);
+            }
             Tool::Find => {
                 panel = panel
                     .child(
