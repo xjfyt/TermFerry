@@ -8675,7 +8675,7 @@ dependencies = [
 
 [[package]]
 name = "termferry-desktop"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "anyhow",
  "gpui-kit",
@@ -8693,7 +8693,7 @@ dependencies = [
 
 [[package]]
 name = "termferry-files"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "anyhow",
  "chrono",
@@ -8711,7 +8711,7 @@ dependencies = [
 
 [[package]]
 name = "termferry-forms"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "chrono",
  "gpui-kit",
@@ -8722,7 +8722,7 @@ dependencies = [
 
 [[package]]
 name = "termferry-gateway"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "anyhow",
  "axum",
@@ -8737,14 +8737,14 @@ dependencies = [
 
 [[package]]
 name = "termferry-icons"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "gpui-kit",
 ]
 
 [[package]]
 name = "termferry-model"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "serde",
  "serde_json",
@@ -8753,7 +8753,7 @@ dependencies = [
 
 [[package]]
 name = "termferry-server"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "anyhow",
  "axum",
@@ -8777,7 +8777,7 @@ dependencies = [
 
 [[package]]
 name = "termferry-settings"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "anyhow",
  "gpui-kit",
@@ -8792,7 +8792,7 @@ dependencies = [
 
 [[package]]
 name = "termferry-ssh"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "anyhow",
  "getrandom 0.4.4",
@@ -8804,7 +8804,7 @@ dependencies = [
 
 [[package]]
 name = "termferry-terminal"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "alacritty_terminal",
  "anyhow",
@@ -8820,7 +8820,7 @@ dependencies = [
 
 [[package]]
 name = "termferry-vault"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -8846,7 +8846,7 @@ dependencies = [
 
 [[package]]
 name = "termferry-web"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "axum",
  "serde",
