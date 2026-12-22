@@ -1,0 +1,183 @@
+#!/usr/bin/env python3
+"""Package a native release. Run at the repository root after cargo build --release."""
+
+import argparse
+import hashlib
+import json
+import os
+from pathlib import Path
+import platform
+import plistlib
+import shutil
+import struct
+import subprocess
+import sys
+from tempfile import TemporaryDirectory
+import zipfile
+
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def run(*cmd):
+    subprocess.run(cmd, check=True)
+
+
+def output(*cmd):
+    return subprocess.check_output(cmd, text=True).strip()
+
+
+def expect(ok, message):
+    if not ok:
+        raise SystemExit(message)
+
+
+def package_macos(src, work, destination, name, version):
+    bundle = work / "image" / "TermFerry.app"
+    exe = bundle / "Contents/MacOS/TermFerry"
+    resources = bundle / "Contents/Resources"
+    exe.parent.mkdir(parents=True)
+    resources.mkdir()
+    shutil.copy2(src, exe)
+    shutil.copy2(ROOT / "LICENSE", resources / "LICENSE.txt")
+    iconset = work / "TermFerry.iconset"
+    iconset.mkdir()
+    for size in (16, 32, 128, 256, 512):
+        for factor in (1, 2):
+            pixels = str(size * factor)
+            target = iconset / f"icon_{size}x{size}{'@2x' if factor == 2 else ''}.png"
+            run("sips", "-z", pixels, pixels, ROOT / "assets/TermFerry.png", "--out", target)
+    run("iconutil", "-c", "icns", iconset, "-o", resources / "TermFerry.icns")
+    with (bundle / "Contents/Info.plist").open("wb") as fp:
+        plistlib.dump({
+            "CFBundleName": "TermFerry",
+            "CFBundleDisplayName": "TermFerry",
+            "CFBundleExecutable": exe.name,
+            "CFBundleIdentifier": "io.github.xjfyt.TermFerry",
+            "CFBundleVersion": version.split("-")[0],
+            "CFBundleShortVersionString": version.split("-")[0],
+            "CFBundleInfoDictionaryVersion": "6.0",
+            "CFBundlePackageType": "APPL",
+            "CFBundleIconFile": "TermFerry.icns",
+            "CFBundleLocalizations": ["en", "zh-Hans"],
+            "NSHighResolutionCapable": True,
+            "LSApplicationCategoryType": "public.app-category.developer-tools",
+        }, fp)
+    run("plutil", "-lint", bundle / "Contents/Info.plist")
+    archive = destination / f"{name}.app.zip"
+    run("ditto", "-c", "-k", "--keepParent", bundle, archive)
+    run("ditto", "-x", "-k", archive, work / "check")
+    extracted = work / "check" / exe.relative_to(bundle.parent)
+    expect(output("lipo", "-archs", extracted) == "arm64", "Expected a native arm64 Mach-O")
+    run("otool", "-L", extracted)
+    (bundle.parent / "Applications").symlink_to("/Applications")
+    dmg = destination / f"{name}.dmg"
+    run("hdiutil", "create", "-volname", "TermFerry", "-srcfolder", bundle.parent,
+        "-format", "UDZO", dmg)
+    run("hdiutil", "verify", dmg)
+
+
+def package_windows(src, work, destination, name, arch):
+    archive = destination / f"{name}.zip"
+    with zipfile.ZipFile(archive, "w", compression=zipfile.ZIP_DEFLATED) as z:
+        z.write(src, "TermFerry/TermFerry.exe")
+        z.write(ROOT / "LICENSE", "TermFerry/LICENSE.txt")
+        z.write(ROOT / "assets/TermFerry.ico", "TermFerry/TermFerry.ico")
+    with zipfile.ZipFile(archive) as z:
+        z.extractall(work)
+    with (work / "TermFerry/TermFerry.exe").open("rb") as fp:
+        expect(fp.read(2) == b"MZ", "Missing DOS header")
+        fp.seek(0x3C)
+        fp.seek(struct.unpack("<I", fp.read(4))[0])
+        expect(fp.read(4) == b"PE\0\0", "Missing PE header")
+        target = struct.unpack("<H", fp.read(2))[0]
+        print(f"Package PE Machine: {target:#06x}")
+        expect(target == {"arm64": 0xAA64, "x64": 0x8664}[arch], "Wrong PE architecture")
+
+
+def package_linux(src, work, destination, name, version):
+    stage = work / "root"
+    files = {
+        "usr/bin/termferry": src,
+        "usr/share/applications/io.github.xjfyt.TermFerry.desktop": ROOT / "packaging/TermFerry.desktop",
+        "usr/share/icons/hicolor/1024x1024/apps/termferry.png": ROOT / "assets/TermFerry.png",
+        "usr/share/doc/termferry/copyright": ROOT / "LICENSE",
+    }
+    for target, source in files.items():
+        (stage / target).parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(source, stage / target)
+    archive = destination / f"{name}.tar.gz"
+    run("tar", "-czf", archive, "-C", stage, "usr")
+    run("tar", "-tzf", archive)
+    control = stage / "DEBIAN/control"
+    control.parent.mkdir()
+    control.write_text(f"""Package: termferry
+Version: {version}
+Section: net
+Priority: optional
+Architecture: amd64
+Maintainer: TermFerry <53966284+xjfyt@users.noreply.github.com>
+Depends: libc6 (>= 2.39), libgcc-s1, libstdc++6, libfontconfig1, libx11-6, libxcb1, libwayland-client0, libxkbcommon0, libxkbcommon-x11-0, libvulkan1, libdbus-1-3, libssl3t64, ca-certificates
+Recommends: fonts-noto-cjk, gnome-keyring, mesa-vulkan-drivers
+Description: TermFerry native SSH and SFTP client
+""", encoding="utf-8")
+    deb = destination / f"{name}.deb"
+    run("dpkg-deb", "--root-owner-group", "--build", stage, deb)
+    run("dpkg-deb", "--info", deb)
+    run("dpkg-deb", "-x", deb, work / "check")
+    for item in files:
+        expect((work / "check" / item).is_file(), f"Missing {item} in DEB")
+    exe = work / "check/usr/bin/termferry"
+    with exe.open("rb") as fp:
+        header = fp.read(20)
+    expect(header[:6] == b"\x7fELF\x02\x01" and header[18:20] == b"\x3e\0", "Expected x86-64 ELF")
+    deps = output("ldd", exe)
+    print(deps)
+    expect("not found" not in deps, "Missing runtime libraries")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--out", default="dist/desktop")
+    parser.add_argument("--arch", choices=["arm64", "x64"])
+    parser.add_argument("--bin", type=Path, help="Override the path to the native release executable")
+    args = parser.parse_args()
+    os.chdir(ROOT)
+    target_os = {"linux": "linux", "darwin": "macos", "win32": "windows"}[sys.platform]
+    arch = {"arm64": "arm64", "aarch64": "arm64", "amd64": "x64", "x86_64": "x64"}[platform.machine().lower()]
+    if args.arch:
+        arch = args.arch  # The Python installed on Windows on ARM can itself be emulated.
+    meta = json.loads(output("cargo", "metadata", "--locked", "--format-version", "1", "--no-deps"))
+    version = next(p["version"] for p in meta["packages"] if p["name"] == "termferry-desktop")
+    commit = os.getenv("GITHUB_SHA") or output("git", "rev-parse", "HEAD")
+    name = f"TermFerry-{version}-{target_os}-{arch}-{commit[:8]}"
+    exe = "termferry-desktop" + (".exe" if target_os == "windows" else "")
+    src = args.bin or (Path(meta["target_directory"]) / "release" / exe)
+    expect(src.is_file(), f"Missing release binary: {src}")
+    destination = Path(args.out).resolve()
+    destination.mkdir(exist_ok=True, parents=True)
+    expect(not list(destination.glob(name + ".*")), "Output files already exist. Choose --out for a new build.")
+    with TemporaryDirectory(prefix="termferry-") as tmp:
+        work = Path(tmp)
+        if target_os == "windows":
+            package_windows(src, work, destination, name, arch)
+        elif target_os == "macos":
+            expect(arch == "arm64", "Only Apple Silicon is supported")
+            package_macos(src, work, destination, name, version)
+        else:
+            expect(arch == "x64", "Only x64 Linux is supported")
+            package_linux(src, work, destination, name, version)
+    info = dict(commit=commit, version=version, platform=target_os, architecture=arch,
+                rust=output("rustc", "-vV"), runner=os.getenv("ImageVersion"), signed=False)
+    (destination / f"{name}.json").write_text(json.dumps(info, indent=2) + "\n", encoding="utf-8")
+    with (destination / f"{name}-SHA256SUMS").open("w", encoding="utf-8", newline="\n") as sums:
+        for path in sorted(destination.glob(name + ".*")):
+            with path.open("rb") as fp:
+                digest = hashlib.sha256()
+                for chunk in iter(lambda: fp.read(1024 * 1024), b""):
+                    digest.update(chunk)
+            sums.write(f"{digest.hexdigest()}  {path.name}\n")
+
+
+if __name__ == "__main__":
+    main()

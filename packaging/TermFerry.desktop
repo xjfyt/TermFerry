@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=TermFerry
+Comment=Manage SSH hosts and transfer files
+Comment[zh_CN]=管理 SSH 主机和传输文件
+Exec=termferry
+Icon=termferry
+Terminal=false
+Categories=Network;RemoteAccess;
+StartupNotify=true

@@ -1,0 +1,23 @@
+# CI-only overlay, never apply to a normal deployment.
+services:
+  postgres:
+    image: postgres:17-bookworm
+    environment:
+      POSTGRES_USER: termferry
+      POSTGRES_PASSWORD: ci-only
+      POSTGRES_DB: termferry
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "termferry", "-d", "termferry"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+  server:
+    depends_on:
+      postgres:
+        condition: service_healthy
+  gateway:
+    volumes:
+      - type: bind
+        source: ${TF_CI_ROUTES_DIR:?Set TF_CI_ROUTES_DIR}
+        target: /run/secrets
+        read_only: true
