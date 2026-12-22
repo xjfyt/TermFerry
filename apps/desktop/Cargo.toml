@@ -8,6 +8,7 @@ license.workspace = true
 description = "TermFerry"
 
 [dependencies]
+termferry-icons = { path = "../../crates/icons" }
 gpui-kit = "=1.1.0"
 termferry-model = { path = "../../crates/model" }
 termferry-vault = { path = "../../crates/vault" }

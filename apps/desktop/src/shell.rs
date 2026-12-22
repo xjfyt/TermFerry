@@ -23,31 +23,102 @@ impl Desktop {
         }
     }
 
+    fn show_settings(&mut self, account: bool, w: &mut Window, cx: &mut Cx) {
+        self.overlay = Overlay::None;
+        cx.notify();
+        if self.opening_settings {
+            return;
+        }
+        if let Some((handle, weak)) = &self.settings
+            && let Some(settings) = weak.upgrade()
+            && handle
+                .update(cx, |_, win, cx| {
+                    if account {
+                        settings.update(cx, |s, cx| s.open_account(win, cx));
+                    }
+                    win.activate_window();
+                })
+                .is_ok()
+        {
+            return;
+        }
+        let options = WindowOptions {
+            titlebar: Some(TitlebarOptions {
+                title: Some(self.t("设置", "Settings").into()),
+                appears_transparent: cfg!(target_os = "macos"),
+                traffic_light_position: cfg!(target_os = "macos")
+                    .then_some(point(px(11.), px(13.))),
+            }),
+            window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
+                None,
+                size(px(1100.), px(680.)),
+                cx,
+            ))),
+            window_min_size: Some(size(px(850.), px(540.))),
+            app_id: Some("TermFerry".into()),
+            ..Default::default()
+        };
+        let store = self.store.clone();
+        let zh = self.prefs.zh;
+        self.opening_settings = true;
+        let task = gpui_kit::open_window(options, cx, move |win, cx| {
+            cx.new(|cx| {
+                let mut settings = Settings::new(store, zh, win, cx);
+                if account {
+                    settings.open_account(win, cx)
+                }
+                settings
+            })
+        });
+        cx.spawn_in(w, async move |this, cx| {
+            let result = task.await;
+            let _ = cx.update(|w, cx| {
+                this.update(cx, |this, cx| {
+                    this.opening_settings = false;
+                    let (handle, settings) = match result {
+                        Ok(pair) => pair,
+                        Err(e) => {
+                            this.overlay = Overlay::Error(e.to_string());
+                            cx.notify();
+                            return;
+                        }
+                    };
+                    this.settings = Some((handle, settings.downgrade()));
+                    cx.subscribe_in(
+                        &settings,
+                        w,
+                        |this, _, ev: &termferry_settings::Event, w, cx| match ev {
+                            termferry_settings::Event::Changed => this.preferences(w, cx),
+                            termferry_settings::Event::Close => {
+                                if let Some((handle, _)) = this.settings.take() {
+                                    cx.defer(move |cx| {
+                                        let _ = handle.update(cx, |_, win, _| win.remove_window());
+                                    });
+                                }
+                            }
+                        },
+                    )
+                    .detach();
+                })
+            });
+        })
+        .detach();
+    }
+
     pub(super) fn select(&mut self, view: View, w: &mut Window, cx: &mut Cx) {
+        if view == View::Settings {
+            return self.show_settings(false, w, cx);
+        }
         if self.edit_guard(cx) {
             return;
         }
         self.overlay = Overlay::None;
         self.panel = None;
-        self.settings = None;
         self.side = Side::Hosts;
         self.finding = false;
         self.view = view;
         if let View::Terminal(i) = view {
             self.last_tab = i;
-        }
-        if view == View::Settings {
-            let settings = cx.new(|cx| Settings::new(self.store.clone(), self.prefs.zh, w, cx));
-            cx.subscribe_in(
-                &settings,
-                w,
-                |this, _, ev: &termferry_settings::Event, w, cx| match ev {
-                    termferry_settings::Event::Close => this.select(View::Vault, w, cx),
-                    termferry_settings::Event::Changed => this.preferences(w, cx),
-                },
-            )
-            .detach();
-            self.settings = Some(settings);
         }
         self.restore_focus(w, cx);
         cx.notify();
@@ -57,7 +128,6 @@ impl Desktop {
         if self.edit_guard(cx) {
             return;
         }
-        self.settings = None;
         self.view = View::Vault;
         self.overlay = Overlay::None;
         self.side = match &page {
@@ -71,6 +141,7 @@ impl Desktop {
         };
         w.focus(&self.root, cx);
         let panel = cx.new(|cx| Panel::new(page, self.store.clone(), self.prefs.zh, w, cx));
+        cx.observe(&panel, |_, _, cx| cx.notify()).detach();
         panel.update(cx, |p, cx| p.set_defaults(self.group.clone(), cx));
         cx.subscribe_in(&panel, w, |this, _, ev: &Event, w, cx| match ev {
             Event::Close => {
@@ -134,6 +205,25 @@ impl Desktop {
             }
         } else if cmd {
             match k.key.as_str() {
+                "k" if cfg!(target_os = "macos") && m.shift => {
+                    if let View::Terminal(i) = self.view {
+                        let tab = &self.tabs[i];
+                        tab.panes[tab.active]
+                            .term
+                            .update(cx, |t, cx| t.clear_buffer(cx));
+                    }
+                }
+                "s" if m.shift => self.open(Page::Snippets, w, cx),
+                "[" | "]" | "{" | "}" if m.shift && !self.tabs.is_empty() => {
+                    let len = self.tabs.len();
+                    let prev = matches!(k.key.as_str(), "[" | "{");
+                    let idx = match self.view {
+                        View::Terminal(i) => (i + if prev { len - 1 } else { 1 }) % len,
+                        _ if prev => len - 1,
+                        _ => 0,
+                    };
+                    self.select(View::Terminal(idx), w, cx)
+                }
                 "k" => self.actions(w, cx),
                 "j" | "t" => self.select(View::Vault, w, cx),
                 "l" => self.spawn_local(Placement::New, w, cx),
@@ -192,25 +282,29 @@ impl Desktop {
                     .id(("workspace", i))
                     .gap_2()
                     .px_2()
-                    .h(px(32.))
+                    .h(px(30.))
                     .rounded_lg()
                     .cursor_pointer()
                     .flex_shrink_0()
-                    .max_w(px(212.))
+                    .w(px(180.))
                     .bg(rgb(if self.view == View::Terminal(i) {
-                        0x323c50
+                        0x535763
                     } else {
-                        0x222736
+                        0x474b59
                     }))
-                    .hover(|s| s.bg(rgb(0x394357)))
+                    .hover(|s| s.bg(rgb(0x535763)))
                     .on_drag(TabDrag(i, name.clone()), |drag, _, _, cx| {
                         cx.new(|_| drag.clone())
                     })
                     .on_click(
                         cx.listener(move |this, _, w, cx| this.select(View::Terminal(i), w, cx)),
                     )
-                    .child(icon(I::Terminal))
-                    .child(div().min_w_0().truncate().child(name))
+                    .child(if let Some((_, host, _)) = &tab.panes[tab.active].remote {
+                        termferry_icons::badge(&self.os_for(host), 20.).into_any_element()
+                    } else {
+                        icon(I::Terminal).into_any_element()
+                    })
+                    .child(div().flex_1().min_w_0().truncate().child(name))
                     .child(
                         button(("close", i), I::X, "")
                             .px_1()
@@ -222,55 +316,85 @@ impl Desktop {
                     ),
             );
         }
+        tabs = tabs
+            .child(
+                button("addtab", I::Plus, "")
+                    .on_click(cx.listener(|this, _, w, cx| this.select(View::Vault, w, cx))),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .h(px(50.))
+                    .window_control_area(WindowControlArea::Drag),
+            );
+        let active = rgb(if self.view == View::Vault {
+            0x535763
+        } else {
+            0x474b59
+        });
         row()
             .w_full()
-            .h(px(50.))
-            .border_b_1()
-            .border_color(rgb(0x292f3e))
-            .text_size(px(13.))
+            .h(px(51.))
+            .text_size(px(14.))
             .flex_shrink_0()
             .px_3()
-            .gap_2()
-            .bg(rgb(0x191d28))
+            .gap(px(6.))
+            .bg(rgb(0x3c404f))
             .when(cfg!(target_os = "macos") && !w.is_fullscreen(), |e| {
-                e.pl(px(82.))
+                e.pl(px(83.))
             })
             .child(
-                button("vault", I::PanelsTopLeft, self.t("连接管理", "Connections"))
-                    .bg(rgb(if self.view == View::Vault {
-                        0x323c50
-                    } else {
-                        0x191d28
-                    }))
-                    .on_click(cx.listener(|this, _, w, cx| this.select(View::Vault, w, cx))),
+                row()
+                    .flex_shrink_0()
+                    .gap(px(1.))
+                    .child(
+                        button("vault", I::Vault, self.t("连接管理", "Connections"))
+                            .bg(active)
+                            .rounded_r_none()
+                            .on_click(
+                                cx.listener(|this, _, w, cx| this.select(View::Vault, w, cx)),
+                            ),
+                    )
+                    .child(
+                        button("vault-menu", I::ChevronDown, "")
+                            .px(px(5.))
+                            .rounded_l_none()
+                            .bg(active)
+                            .on_click(cx.listener(|this, _, w, cx| this.actions(w, cx))),
+                    ),
             )
             .child(
                 button("sftp", I::FolderOpen, "SFTP")
                     .bg(rgb(if self.view == View::Files {
-                        0x323c50
+                        0x535763
                     } else {
-                        0x191d28
+                        0x474b59
                     }))
                     .on_click(cx.listener(|this, _, w, cx| this.select(View::Files, w, cx))),
-            )
-            .child(
-                button("addtab", I::Plus, "")
-                    .text_color(rgb(MUTED))
-                    .on_click(cx.listener(|this, _, w, cx| this.select(View::Vault, w, cx))),
             )
             .child(tabs)
             .child(
                 div()
                     .window_control_area(WindowControlArea::Drag)
-                    .w(px(50.))
+                    .w(px(28.))
                     .h_full(),
             )
-            .child(
-                button("synced", I::Cloud, self.sync_label.0.clone())
+            .when(!self.sync_label.0.is_empty(), |e| {
+                e.child(
+                    button(
+                        "synced",
+                        if self.ephemeral {
+                            I::CircleAlert
+                        } else {
+                            I::Cloud
+                        },
+                        self.sync_label.0.clone(),
+                    )
                     .text_sm()
                     .text_color(rgb(self.sync_label.1))
-                    .on_click(cx.listener(|this, _, w, cx| this.select(View::Settings, w, cx))),
-            )
+                    .on_click(cx.listener(|this, _, w, cx| this.show_settings(true, w, cx))),
+                )
+            })
             .child(
                 button("settings", I::Settings, "")
                     .on_click(cx.listener(|this, _, w, cx| this.select(View::Settings, w, cx))),
@@ -314,40 +438,27 @@ impl Desktop {
         let mut nav = col()
             .flex_shrink_0()
             .h_full()
-            .w(px(189.))
+            .w(px(185.))
             .relative()
-            .px(px(11.))
-            .pt(px(18.))
+            .px(px(10.))
+            .pt(px(16.))
             .pb(px(13.))
-            .gap(px(5.))
-            .text_size(px(13.5))
-            .bg(rgb(SIDE))
-            .border_r_1()
-            .border_color(rgb(0x292f3e));
-        // A single moving selection keeps neighbouring rows stationary.
+            .gap(px(8.))
+            .text_size(px(14.))
+            .bg(rgb(SIDE));
         if let Some(idx) = items.iter().position(|(_, side, _, _)| self.side == *side) {
             nav = nav.child(
                 div()
                     .absolute()
                     .left(px(10.))
                     .right(px(10.))
-                    .h(px(37.))
-                    .bg(rgb(0x283650))
-                    .rounded(px(9.))
-                    .child(
-                        div()
-                            .absolute()
-                            .top(px(10.))
-                            .left(px(0.))
-                            .h(px(17.))
-                            .w(px(3.))
-                            .rounded_full()
-                            .bg(rgb(0x6ba5ff)),
-                    )
+                    .h(px(36.))
+                    .bg(rgb(RAISED))
+                    .rounded(px(10.))
                     .with_spring(
                         "nav-selection",
                         SpringAnimation::new(SpringConfig::new(580., 46., 1.))
-                            .to(px(18. + 42. * idx as f32)),
+                            .to(px(16. + 44. * idx as f32)),
                         |el, y| el.top(y),
                     ),
             );
@@ -358,20 +469,16 @@ impl Desktop {
                     .id(("nav", idx))
                     .flex_shrink_0()
                     .cursor_pointer()
-                    .text_color(rgb(if self.side == side {
-                        0xdceaff
-                    } else {
-                        0xb3bed3
-                    }))
+                    .text_color(rgb(if self.side == side { TEXT } else { MUTED }))
                     .child(glyph(
                         name,
                         17.,
-                        if self.side == side { 0x85b6ff } else { MUTED },
+                        if self.side == side { TEXT } else { MUTED },
                     ))
                     .child(label)
                     .px(px(12.))
                     .gap_3()
-                    .h(px(37.))
+                    .h(px(36.))
                     .rounded(px(10.))
                     .hover(|s| s.bg(rgba(0xffffff0b)))
                     .active(|s| s.bg(rgba(0xffffff16)))
@@ -569,6 +676,20 @@ impl Desktop {
                 let id = id.clone();
                 let edit = id.clone();
                 let files = id.clone();
+                let cache_key =
+                    self.records
+                        .iter()
+                        .find(|r| r.id == id)
+                        .and_then(|r| match &r.data {
+                            Data::Host(h)
+                                if self.prefs.detect_os
+                                    && h.os_icon.is_empty()
+                                    && !self.os_for(h).is_empty() =>
+                            {
+                                Some(termferry_model::os_cache_key(h))
+                            }
+                            _ => None,
+                        });
                 body.child(
                     button(
                         "open-host",
@@ -591,6 +712,23 @@ impl Desktop {
                         }),
                     ),
                 )
+                .when_some(cache_key, |e, key| {
+                    e.child(
+                        button(
+                            "reset-os",
+                            I::RefreshCw,
+                            self.t("下次连接重新识别系统", "Detect OS on next connection"),
+                        )
+                        .on_click(cx.listener(move |this, _, w, cx| {
+                            if let Err(err) = this.store.set_preference(&key, "") {
+                                this.overlay = Overlay::Error(err.to_string());
+                                cx.notify()
+                            } else {
+                                this.cancel(w, cx)
+                            }
+                        })),
+                    )
+                })
             }
         }
     }
@@ -605,13 +743,7 @@ impl Render for Desktop {
                 .child(self.files.clone())
                 .with_animation("files-enter", enter(155), |el, p| el.opacity(p))
                 .into_any_element(),
-            View::Settings => div()
-                .size_full()
-                .child(self.settings.as_ref().expect("settings view").clone())
-                .with_animation("settings-enter", enter(185), |el, p| {
-                    el.opacity(p).relative().top(px(6. * (1. - p)))
-                })
-                .into_any_element(),
+            View::Settings => unreachable!("settings use a separate window"),
             View::Vault => {
                 let mut body = div().flex().size_full().child(self.side_bar(cx));
                 if self.side == Side::Hosts {
@@ -621,7 +753,7 @@ impl Render for Desktop {
                     body = body.child(
                         col()
                             .h_full()
-                            .when(self.side == Side::Hosts, |e| e.w(px(380.)).flex_shrink_0())
+                            .when(self.side == Side::Hosts, |e| e.w(px(340.)).flex_shrink_0())
                             .when(self.side != Side::Hosts, |e| e.flex_1())
                             .child(panel)
                             .with_animation(

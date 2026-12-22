@@ -28,12 +28,12 @@ mod workspace;
 use connect::Pending;
 use workspace::{Placement, Workspace};
 
-const BG: u32 = 0x151821;
-const SIDE: u32 = 0x1c202c;
-const RAISED: u32 = 0x242a39;
-const MUTED: u32 = 0x99a6bf;
-const TEXT: u32 = 0xe8edf7;
-const BLUE: u32 = 0x307cf3;
+const BG: u32 = 0x1c2031;
+const SIDE: u32 = 0x282c3e;
+const RAISED: u32 = 0x3c4256;
+const MUTED: u32 = 0x999eb1;
+const TEXT: u32 = 0xffffff;
+const BLUE: u32 = 0x2196f3;
 const ACCENT: u32 = 0x84b7ff;
 const MINT: u32 = 0x83ddc1;
 const AMBER: u32 = 0xf8bd7a;
@@ -48,7 +48,7 @@ fn col() -> Div {
     div().flex().flex_col().min_w_0().min_h_0()
 }
 fn icon(name: I) -> impl IntoElement {
-    glyph(name, 16., 0xc9d4e9)
+    glyph(name, 16., TEXT)
 }
 fn button(id: impl Into<ElementId>, name: I, label: impl Into<SharedString>) -> Stateful<Div> {
     let label = label.into();
@@ -105,7 +105,8 @@ struct Desktop {
     view: View,
     side: Side,
     files: Entity<Files>,
-    settings: Option<Entity<Settings>>,
+    settings: Option<(AnyWindowHandle, WeakEntity<Settings>)>,
+    opening_settings: bool,
     panel: Option<Entity<Panel>>,
     overlay: Overlay,
     search: Field,
@@ -143,6 +144,17 @@ impl Desktop {
 
     fn new(store: Store, ephemeral: bool, window: &mut Window, cx: &mut Cx) -> Self {
         let prefs = termferry_settings::prefs(&store);
+        apply_appearance(&prefs.app_theme, window.appearance(), cx);
+        let weak = cx.weak_entity();
+        window
+            .observe_window_appearance(move |w, cx| {
+                if let Some(desktop) = weak.upgrade()
+                    && desktop.read(cx).prefs.app_theme == "system"
+                {
+                    apply_appearance("system", w.appearance(), cx);
+                }
+            })
+            .detach();
         component::set_locale(if prefs.zh { "zh-CN" } else { "en" });
         let search = cx.new(|cx| {
             InputState::new(window, cx).placeholder(tr(
@@ -181,6 +193,7 @@ impl Desktop {
         })
         .detach();
         let files = cx.new(|cx| Files::new(store.clone(), prefs.zh, window, cx));
+        files.update(cx, |files, cx| files.apply_preferences(&prefs, cx));
         cx.subscribe_in(
             &files,
             window,
@@ -239,6 +252,7 @@ impl Desktop {
             view: View::Vault,
             side: Side::Hosts,
             settings: None,
+            opening_settings: false,
             panel: None,
             overlay: Overlay::None,
             selected: None,
@@ -277,7 +291,7 @@ impl Desktop {
         } else if s.error.is_some() {
             (self.t("同步异常", "Sync error").into(), AMBER)
         } else if !s.logged_in {
-            (self.t("仅本机", "Local only").into(), MUTED)
+            (String::new(), MUTED)
         } else if !s.approved {
             (self.t("等待授权", "Pending approval").into(), AMBER)
         } else if s.conflicts > 0 {
@@ -331,8 +345,24 @@ impl Desktop {
         cx.notify();
     }
 
+    fn configure_terminal(&self, term: &Entity<Terminal>, cx: &mut Cx) {
+        term.update(cx, |t, cx| t.apply_preferences(&self.prefs, cx));
+    }
+    fn os_for(&self, h: &Host) -> String {
+        if !h.os_icon.is_empty() {
+            return h.os_icon.clone();
+        }
+        self.store
+            .preference(&termferry_model::os_cache_key(h))
+            .ok()
+            .flatten()
+            .unwrap_or_default()
+    }
     fn preferences(&mut self, w: &mut Window, cx: &mut Cx) {
-        self.prefs = termferry_settings::prefs(&self.store);
+        let previous = std::mem::replace(&mut self.prefs, termferry_settings::prefs(&self.store));
+        if previous.app_theme != self.prefs.app_theme {
+            apply_appearance(&self.prefs.app_theme, w.appearance(), cx);
+        }
         let zh = self.prefs.zh;
         component::set_locale(if zh { "zh-CN" } else { "en" });
         self.search.update(cx, |field, cx| {
@@ -349,11 +379,23 @@ impl Desktop {
         self.find.update(cx, |field, cx| {
             field.set_placeholder(tr(zh, "查找终端内容…", "Find in terminal…"), w, cx)
         });
-        self.files
-            .update(cx, |files, cx| files.set_language(zh, cx));
+        if let Some(panel) = &self.panel {
+            panel.update(cx, |p, cx| p.set_language(zh, cx));
+        }
+        if previous.zh != zh
+            || previous.show_hidden != self.prefs.show_hidden
+            || previous.confirm_delete != self.prefs.confirm_delete
+            || previous.associations != self.prefs.associations
+        {
+            self.files
+                .update(cx, |files, cx| files.apply_preferences(&self.prefs, cx));
+        }
         for workspace in &self.tabs {
             for pane in &workspace.panes {
                 self.configure_terminal(&pane.term, cx);
+                if let Some((_, host, _)) = &pane.remote {
+                    self.configure_host_terminal(&pane.term, host, cx);
+                }
             }
         }
         self.reload(cx);
@@ -458,6 +500,45 @@ impl Render for Entry {
     }
 }
 
+fn apply_appearance(mode: &str, appearance: WindowAppearance, cx: &mut App) {
+    let light = mode == "light"
+        || mode == "system"
+            && matches!(
+                appearance,
+                WindowAppearance::Light | WindowAppearance::VibrantLight
+            );
+    termferry_icons::palette::set_light(light);
+    Theme::change(
+        if light {
+            ThemeMode::Light
+        } else {
+            ThemeMode::Dark
+        },
+        None,
+        cx,
+    );
+    let theme = Theme::global_mut(cx);
+    theme.radius = px(7.);
+    theme.background = rgb(BG).into();
+    theme.foreground = rgb(TEXT).into();
+    theme.muted = rgb(RAISED).into();
+    theme.muted_foreground = rgb(MUTED).into();
+    theme.primary = rgb(BLUE).into();
+    theme.primary_hover = rgb(0x438aff).into();
+    theme.primary_active = rgb(0x2169d9).into();
+    theme.primary_foreground = gpui_kit::rgb(0xffffff).into();
+    theme.secondary = rgb(RAISED).into();
+    theme.secondary_foreground = rgb(TEXT).into();
+    theme.secondary_hover = rgb(0x303748).into();
+    theme.border = rgb(0x303747).into();
+    theme.input = rgb(0x363e50).into();
+    theme.ring = rgb(BLUE).into();
+    theme.caret = rgb(ACCENT).into();
+    theme.popover = rgb(SIDE).into();
+    theme.popover_foreground = rgb(TEXT).into();
+    cx.refresh_windows();
+}
+
 fn main() -> anyhow::Result<()> {
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
@@ -467,26 +548,17 @@ fn main() -> anyhow::Result<()> {
         .with_assets(gpui_kit::assets::AllAssets)
         .run(|cx| {
             gpui_kit::init(cx);
-            Theme::change(ThemeMode::Dark, None, cx);
-            let theme = Theme::global_mut(cx);
-            theme.radius = px(7.);
-            theme.background = rgb(BG).into();
-            theme.foreground = rgb(TEXT).into();
-            theme.muted = rgb(RAISED).into();
-            theme.muted_foreground = rgb(MUTED).into();
-            theme.primary = rgb(BLUE).into();
-            theme.primary_hover = rgb(0x438aff).into();
-            theme.primary_active = rgb(0x2169d9).into();
-            theme.primary_foreground = rgb(0xffffff).into();
-            theme.secondary = rgb(RAISED).into();
-            theme.secondary_foreground = rgb(TEXT).into();
-            theme.secondary_hover = rgb(0x303748).into();
-            theme.border = rgb(0x303747).into();
-            theme.input = rgb(0x363e50).into();
-            theme.ring = rgb(BLUE).into();
-            theme.caret = rgb(ACCENT).into();
-            theme.popover = rgb(SIDE).into();
-            theme.popover_foreground = rgb(TEXT).into();
+            if let Err(err) = cx.text_system().add_fonts(vec![
+                std::borrow::Cow::Borrowed(
+                    &include_bytes!("../../../assets/SourceCodePro-Regular.ttf")[..],
+                ),
+                std::borrow::Cow::Borrowed(
+                    &include_bytes!("../../../assets/SourceCodePro-Bold.ttf")[..],
+                ),
+            ]) {
+                eprintln!("Source Code Pro unavailable: {err}");
+            }
+            apply_appearance("dark", WindowAppearance::Dark, cx);
             cx.on_window_closed(|cx, _| {
                 if cx.windows().is_empty() {
                     cx.quit()
@@ -502,7 +574,7 @@ fn main() -> anyhow::Result<()> {
                 }),
                 window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
                     None,
-                    size(px(1170.), px(780.)),
+                    size(px(1280.), px(800.)),
                     cx,
                 ))),
                 window_min_size: Some(size(px(890.), px(580.))),
@@ -512,6 +584,7 @@ fn main() -> anyhow::Result<()> {
             gpui_kit::open_window(options, cx, |w, cx| {
                 cx.activate(true);
                 cx.new(|cx| {
+                    cx.on_release(|_, cx| cx.quit()).detach();
                     let mut entry = Entry {
                         desktop: None,
                         error: None,
@@ -524,3 +597,5 @@ fn main() -> anyhow::Result<()> {
         });
     Ok(())
 }
+
+use termferry_icons::palette::ui_rgb as rgb;

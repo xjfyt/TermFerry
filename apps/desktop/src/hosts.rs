@@ -143,19 +143,15 @@ impl Desktop {
             }
         };
         let enabled = !self.search.read(cx).value().is_empty() || self.selected.is_some();
+        let available = f32::from(cx_window.viewport_size().width)
+            - 185.
+            - if self.panel.is_some() { 340. } else { 0. };
         let search = row()
-            .h(px(39.))
-            .pl_3()
-            .pr(px(5.))
+            .h(px(36.))
+            .pl(px(10.))
+            .pr(px(6.))
             .gap(px(3.))
-            .border_1()
-            .border_color(rgb(if self.search.focus_handle(cx).is_focused(cx_window) {
-                BLUE
-            } else {
-                0x303747
-            }))
-            .bg(rgb(0x202532))
-            .child(glyph(I::Search, 16., MUTED))
+            .bg(rgb(RAISED))
             .rounded(px(10.))
             .child(
                 div()
@@ -167,11 +163,14 @@ impl Desktop {
                 div()
                     .id("connect")
                     .px_3()
-                    .py(px(3.))
+                    .h(px(24.))
+                    .flex()
+                    .items_center()
+                    .text_size(px(13.))
                     .rounded_md()
                     .bg(rgb(BLUE))
                     .font_weight(FontWeight::SEMIBOLD)
-                    .when(!enabled, |el| el.bg(rgb(0x303748)).text_color(rgb(MUTED)))
+                    .when(!enabled, |el| el.bg(rgb(0x474b59)).text_color(rgb(MUTED)))
                     .when(enabled, |el| {
                         el.cursor_pointer()
                             .hover(|s| s.bg(rgb(0x379bfa)))
@@ -179,30 +178,41 @@ impl Desktop {
                     })
                     .child(self.t("连接", "Connect")),
             );
-        let mut actions = row()
-            .h(px(40.))
+        let actions = row()
+            .h(px(31.))
             .gap(px(3.))
             .child(
                 button("host", I::Plus, self.t("新建主机", "New host"))
+                    .rounded_r_none()
                     .bg(rgb(RAISED))
                     .on_click(cx.listener(|this, _, w, cx| this.open(Page::Host(None), w, cx))),
             )
             .child(
                 button("more", I::ChevronDown, "")
+                    .rounded_l_none()
+                    .px_1()
                     .tooltip(hint(self.t("导入或更多操作", "Import and more")))
                     .bg(rgb(RAISED))
                     .on_click(cx.listener(|this, _, w, cx| this.actions(w, cx))),
             )
-            .child(
-                button("new-group", I::FolderPlus, self.t("新建组", "Group"))
-                    .on_click(cx.listener(|this, _, w, cx| this.open(Page::Group(None), w, cx))),
-            )
+            .when(available >= 540., |e| {
+                e.child(
+                    button("new-group", I::FolderPlus, self.t("新建组", "Group")).on_click(
+                        cx.listener(|this, _, w, cx| this.open(Page::Group(None), w, cx)),
+                    ),
+                )
+            })
             .child(
                 button(
                     "terminal",
                     I::SquareTerminal,
-                    self.t("本地终端", "Terminal"),
+                    if available < 420. {
+                        ""
+                    } else {
+                        self.t("本地终端", "Terminal")
+                    },
                 )
+                .tooltip(hint(self.t("本地终端", "Terminal")))
                 .on_click(cx.listener(Self::local)),
             )
             .child(div().flex_1())
@@ -253,23 +263,13 @@ impl Desktop {
                     cx.notify()
                 })),
             );
-        if self.panel.is_some() {
-            actions = row().child(
-                button(
-                    "terminal",
-                    I::SquareTerminal,
-                    self.t("本地终端", "Terminal"),
-                )
-                .on_click(cx.listener(Self::local)),
-            );
-        }
         col()
-            .bg(rgb(BG))
-            .text_size(px(13.))
-            .px(px(20.))
-            .pt(px(17.))
-            .pb(px(8.))
-            .gap_2()
+            .bg(rgb(SIDE))
+            .text_size(px(14.))
+            .px(px(8.))
+            .pt(px(10.))
+            .pb(px(12.))
+            .gap(px(12.))
             .flex_shrink_0()
             .child(search)
             .child(actions)
@@ -281,19 +281,19 @@ impl Desktop {
         } else {
             let available = f32::from(w.viewport_size().width)
                 - 230.
-                - if self.panel.is_some() { 380. } else { 0. };
-            ((available / 226.) as u16).clamp(1, 8)
+                - if self.panel.is_some() { 340. } else { 0. };
+            ((available / 274.) as u16).clamp(1, 8)
         };
         let grid = || {
             div()
                 .grid()
                 .grid_cols(columns)
-                .gap(px(if self.list { 5. } else { 12. }))
+                .gap(px(if self.list { 5. } else { 15. }))
                 .w_full()
         };
         let query = self.search.read(cx).value().trim().to_lowercase();
         let rows = self.visible(cx);
-        let mut content = col().gap_3().p(px(20.)).flex_shrink_0();
+        let mut content = col().gap(px(15.)).p(px(30.)).flex_shrink_0();
         if let Some(current) = self
             .group
             .as_ref()
@@ -365,6 +365,8 @@ impl Desktop {
                         ))
                         .child(
                             button(("edit-group", idx), I::Pencil, "")
+                                .invisible()
+                                .group_hover("tile", |s| s.visible())
                                 .text_color(rgb(MUTED))
                                 .on_click(cx.listener(move |this, _, w, cx| {
                                     cx.stop_propagation();
@@ -381,34 +383,40 @@ impl Desktop {
                     }),
                 );
         }
-        if !rows.is_empty() {
+        let panel = self.panel.as_ref().map(|panel| panel.read(cx));
+        let edit_id = panel.and_then(|p| p.editing_host_id());
+        let preview = panel.and_then(|p| p.host_preview(cx));
+        let creating = preview.is_some() && edit_id.is_none();
+        if !rows.is_empty() || creating {
             let mut cards = grid();
+            if creating && let Some(host) = &preview {
+                let label = if host.display_name().is_empty() {
+                    self.t("输入 IP 或主机名…", "Enter IP or hostname…")
+                } else {
+                    host.display_name()
+                };
+                cards = cards.child(
+                    self.card(("draft", 0), true)
+                        .child(termferry_icons::badge(
+                            &self.os_for(host),
+                            if self.list { 30. } else { 40. },
+                        ))
+                        .child(self.labels(label, self.detail(host))),
+                );
+            }
             for (idx, (id, h)) in rows.iter().enumerate() {
+                let editing = edit_id == Some(*id);
+                let h = if editing {
+                    preview.as_ref().unwrap_or(h)
+                } else {
+                    *h
+                };
                 let name = h.display_name().to_owned();
                 let id = (*id).to_string();
                 let edit = id.clone();
                 let menu = id.clone();
-                let mut detail = if h.username.is_empty() {
-                    h.host.clone()
-                } else {
-                    format!("{}@{}", h.username, h.host)
-                };
-                if h.port != 22 {
-                    detail.push_str(&format!(":{}", h.port));
-                }
-                if self.list && !h.tags.is_empty() {
-                    detail.push_str(&format!("   ·   {}", h.tags.join("  ")));
-                }
-                let palette = [
-                    (ACCENT, 0x243b5c),
-                    (MINT, 0x214140),
-                    (0xcab4ff, 0x38304e),
-                    (0xf1aeaa, 0x432f3a),
-                ];
-                let (fg, bg) =
-                    palette[name.bytes().fold(0usize, |a, b| a + b as usize) % palette.len()];
                 cards = cards.child(
-                    self.card(("host-card", idx), self.selected == Some(idx))
+                    self.card(("host-card", idx), editing || self.selected == Some(idx))
                         .on_drag(HostDrag(id.clone(), name.clone()), |drag, _, _, cx| {
                             cx.new(|_| drag.clone())
                         })
@@ -428,10 +436,15 @@ impl Desktop {
                             }
                             cx.notify();
                         }))
-                        .child(self.badge(I::Terminal, fg, bg))
-                        .child(self.labels(&name, detail))
+                        .child(termferry_icons::badge(
+                            &self.os_for(h),
+                            if self.list { 30. } else { 40. },
+                        ))
+                        .child(self.labels(&name, self.detail(h)))
                         .child(
                             button(("edit-host", idx), I::Pencil, "")
+                                .invisible()
+                                .group_hover("tile", |s| s.visible())
                                 .text_color(rgb(MUTED))
                                 .on_click(cx.listener(move |this, _, w, cx| {
                                     cx.stop_propagation();
@@ -441,7 +454,7 @@ impl Desktop {
                 );
             }
             content = content
-                .child(self.caption(self.t("主机", "Hosts"), rows.len()))
+                .child(self.caption(self.t("主机", "Hosts"), rows.len() + usize::from(creating)))
                 .child(
                     cards.with_animation(("hosts", self.list as usize), enter(225), |el, p| {
                         el.opacity(p).relative().top(px(7. * (1. - p)))
@@ -518,21 +531,43 @@ impl Desktop {
         )
     }
 
+    fn detail(&self, h: &Host) -> String {
+        let mut detail = String::from("ssh");
+        if !h.username.is_empty() {
+            detail.push_str(&format!(", {}", h.username))
+        }
+        if h.port != 22 {
+            detail.push_str(&format!(" · {}", h.port))
+        }
+        if self.list {
+            if h.display_name() != h.host {
+                detail.push_str(&format!("   ·   {}", h.host))
+            }
+            if !h.tags.is_empty() {
+                detail.push_str(&format!("   ·   {}", h.tags.join("  ")))
+            }
+        }
+        detail
+    }
     fn card(&self, id: (&'static str, usize), selected: bool) -> Stateful<Div> {
         row()
             .id(id)
-            .gap_3()
-            .px_3()
-            .h(px(if self.list { 51. } else { 78. }))
+            .group("tile")
+            .gap(px(10.))
+            .px(px(8.))
+            .h(px(if self.list { 49. } else { 60. }))
             .min_w_0()
             .w_full()
-            .rounded(px(10.))
-            .bg(rgb(if selected { 0x233b5e } else { 0x212633 }))
-            .border_1()
-            .border_color(if selected { rgb(BLUE) } else { rgb(0x303747) })
+            .rounded(px(14.))
+            .bg(rgb(SIDE))
+            .border_2()
+            .border_color(if selected { rgb(BLUE) } else { rgb(SIDE) })
             .cursor_pointer()
-            .hover(|s| s.bg(rgb(0x282f40)).border_color(rgb(0x43516a)).shadow_md())
-            .active(|s| s.bg(rgb(0x30394d)))
+            .hover(move |s| {
+                s.bg(rgb(0x32384d))
+                    .border_color(rgb(if selected { BLUE } else { 0x32384d }))
+            })
+            .active(|s| s.bg(rgb(RAISED)))
     }
     fn badge(&self, name: I, fg: u32, bg: u32) -> Div {
         row()
@@ -547,37 +582,30 @@ impl Desktop {
     fn labels(&self, name: &str, detail: String) -> Div {
         col()
             .flex_1()
-            .gap_1()
-            .child(
-                div()
-                    .truncate()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child(name.to_string()),
-            )
+            .gap(px(1.))
+            .child(div().truncate().text_size(px(14.)).child(name.to_string()))
             .child(
                 div()
                     .truncate()
                     .text_color(rgb(MUTED))
-                    .text_xs()
+                    .text_size(px(11.))
                     .child(detail),
             )
     }
     fn caption(&self, label: &str, count: usize) -> Div {
         row()
-            .text_color(rgb(MUTED))
-            .text_sm()
-            .font_weight(FontWeight::MEDIUM)
-            .mt_2()
+            .text_color(rgb(TEXT))
+            .text_size(px(14.))
+            .font_weight(FontWeight::SEMIBOLD)
             .child(label.to_owned())
-            .child(
-                div()
-                    .px(px(7.))
-                    .py(px(1.))
-                    .rounded_full()
-                    .text_xs()
-                    .bg(rgb(RAISED))
-                    .child(count.to_string()),
-            )
+            .when(self.list, |e| {
+                e.child(
+                    div()
+                        .text_xs()
+                        .text_color(rgb(MUTED))
+                        .child(count.to_string()),
+                )
+            })
     }
 }
 
