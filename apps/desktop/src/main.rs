@@ -19,8 +19,13 @@ use termferry_terminal::Terminal;
 use termferry_vault::Store;
 use tokio::task::JoinHandle;
 
+mod chrome;
 mod connect;
 mod hosts;
+mod launcher;
+mod tools;
+use chrome::{Closed, Menu};
+use tools::Tool;
 mod motion;
 mod shell;
 use motion::{enter, glyph};
@@ -56,7 +61,7 @@ fn button(id: impl Into<ElementId>, name: I, label: impl Into<SharedString>) -> 
         .id(id)
         .flex_shrink_0()
         .h(px(31.))
-        .rounded(px(8.))
+        .rounded(px(10.))
         .px(px(9.))
         .cursor_pointer()
         .hover(|s| s.bg(rgba(0xffffff12)))
@@ -68,6 +73,7 @@ fn button(id: impl Into<ElementId>, name: I, label: impl Into<SharedString>) -> 
 #[derive(Clone, Copy, PartialEq)]
 enum View {
     Vault,
+    Launcher,
     Files,
     Settings,
     Terminal(usize),
@@ -87,8 +93,7 @@ enum Side {
 enum Overlay {
     None,
     Actions,
-    HostMenu(String),
-    Tags,
+
     AboutToClose(usize, Option<usize>),
     Quit,
     Error(String),
@@ -96,7 +101,6 @@ enum Overlay {
 
 struct Desktop {
     store: Store,
-    ephemeral: bool,
     sync: JoinHandle<()>,
     revision: u64,
     credentials_epoch: u64,
@@ -110,6 +114,26 @@ struct Desktop {
     panel: Option<Entity<Panel>>,
     overlay: Overlay,
     search: Field,
+    host_menu: Option<hosts::HostMenu>,
+    host_option: Option<usize>,
+    host_options_scroll: ScrollHandle,
+    host_scroll: ScrollHandle,
+    recent: Vec<String>,
+    recent_sort: bool,
+    launch: Field,
+    launch_index: usize,
+    launch_scroll: ScrollHandle,
+    return_view: View,
+    tab_scroll: ScrollHandle,
+    tab_menu: Option<Menu>,
+    renaming: Option<usize>,
+    rename: Field,
+    closed: Vec<Closed>,
+    tool: Option<Tool>,
+    snippet_filter: Field,
+    pane_preview: Option<bool>,
+    zoomed: bool,
+    session_title: String,
     selected: Option<usize>,
     group: Option<String>,
     tag: Option<String>,
@@ -118,7 +142,7 @@ struct Desktop {
     tabs: Vec<Workspace>,
     last_tab: usize,
     find: Field,
-    finding: bool,
+
     no_match: bool,
     pending: Option<Pending>,
     pool: ssh::SessionPool,
@@ -142,7 +166,7 @@ impl Desktop {
         tr(self.prefs.zh, chinese, english)
     }
 
-    fn new(store: Store, ephemeral: bool, window: &mut Window, cx: &mut Cx) -> Self {
+    fn new(store: Store, window: &mut Window, cx: &mut Cx) -> Self {
         let prefs = termferry_settings::prefs(&store);
         apply_appearance(&prefs.app_theme, window.appearance(), cx);
         let weak = cx.weak_entity();
@@ -163,6 +187,53 @@ impl Desktop {
                 "Find a host or ssh user@hostname…",
             ))
         });
+        let launch = cx.new(|cx| {
+            InputState::new(window, cx).placeholder(tr(
+                prefs.zh,
+                "搜索主机或标签页",
+                "Search hosts or tabs",
+            ))
+        });
+        let snippet_filter = cx.new(|cx| {
+            InputState::new(window, cx).placeholder(tr(prefs.zh, "搜索片段", "Search snippets"))
+        });
+        let rename = cx.new(|cx| InputState::new(window, cx));
+        cx.subscribe_in(
+            &rename,
+            window,
+            |this, _, ev: &InputEvent, w, cx| match ev {
+                InputEvent::PressEnter { .. } if !this.rename.read(cx).is_composing() => {
+                    this.finish_rename(true, w, cx)
+                }
+                InputEvent::Blur => this.finish_rename(false, w, cx),
+                _ => {}
+            },
+        )
+        .detach();
+        cx.subscribe_in(
+            &launch,
+            window,
+            |this, _, ev: &InputEvent, w, cx| match ev {
+                InputEvent::Change => {
+                    this.launch_index = 0;
+                    this.launch_scroll.set_offset(Default::default());
+                    cx.notify()
+                }
+                InputEvent::PressEnter { .. }
+                    if !this.launch.read(cx).is_composing() && this.pending.is_none() =>
+                {
+                    this.launch_execute(w, cx)
+                }
+                _ => {}
+            },
+        )
+        .detach();
+        cx.subscribe(&snippet_filter, |_, _, ev: &InputEvent, cx| {
+            if matches!(ev, InputEvent::Change) {
+                cx.notify()
+            }
+        })
+        .detach();
         let find = cx.new(|cx| {
             InputState::new(window, cx).placeholder(tr(
                 prefs.zh,
@@ -176,6 +247,7 @@ impl Desktop {
             |this, _, ev: &InputEvent, w, cx| match ev {
                 InputEvent::Change => {
                     this.selected = None;
+                    this.host_scroll.set_offset(Default::default());
                     cx.notify()
                 }
                 InputEvent::PressEnter { .. } => this.launch_selection(w, cx),
@@ -237,9 +309,27 @@ impl Desktop {
             .flatten()
             .as_deref()
             == Some("true");
+        let recent_sort = store
+            .preference("desktop.recent_sort")
+            .ok()
+            .flatten()
+            .as_deref()
+            == Some("true");
+        let recent = if prefs.logs {
+            store
+                .preference("desktop.recent")
+                .ok()
+                .flatten()
+                .unwrap_or_default()
+                .split_whitespace()
+                .take(24)
+                .map(String::from)
+                .collect()
+        } else {
+            Vec::new()
+        };
         let mut this = Self {
             store,
-            ephemeral,
             sync,
             prefs,
             search,
@@ -262,7 +352,26 @@ impl Desktop {
             descending,
             tabs: vec![],
             last_tab: 0,
-            finding: false,
+            recent,
+            recent_sort,
+            host_scroll: ScrollHandle::new(),
+            host_menu: None,
+            host_option: None,
+            host_options_scroll: ScrollHandle::new(),
+            launch,
+            launch_index: 0,
+            launch_scroll: ScrollHandle::new(),
+            return_view: View::Vault,
+            tab_scroll: ScrollHandle::new(),
+            tab_menu: None,
+            renaming: None,
+            rename,
+            closed: vec![],
+            tool: None,
+            snippet_filter,
+            pane_preview: None,
+            zoomed: false,
+            session_title: String::new(),
             no_match: false,
             pending: None,
             pool: ssh::SessionPool::default(),
@@ -286,9 +395,7 @@ impl Desktop {
         self.check_connection(w, cx);
         self.check_exits(w, cx);
         let s = self.store.status();
-        let status = if self.ephemeral {
-            (self.t("临时会话", "Temporary").into(), AMBER)
-        } else if s.error.is_some() {
+        let status = if s.error.is_some() {
             (self.t("同步异常", "Sync error").into(), AMBER)
         } else if !s.logged_in {
             (String::new(), MUTED)
@@ -346,7 +453,10 @@ impl Desktop {
     }
 
     fn configure_terminal(&self, term: &Entity<Terminal>, cx: &mut Cx) {
-        term.update(cx, |t, cx| t.apply_preferences(&self.prefs, cx));
+        term.update(cx, |t, cx| {
+            t.set_corner_radius(11., cx);
+            t.apply_preferences(&self.prefs, cx)
+        });
     }
     fn os_for(&self, h: &Host) -> String {
         if !h.os_icon.is_empty() {
@@ -376,6 +486,16 @@ impl Desktop {
                 cx,
             )
         });
+        self.launch.update(cx, |s, cx| {
+            s.set_placeholder(tr(zh, "搜索主机或标签页", "Search hosts or tabs"), w, cx)
+        });
+        self.snippet_filter.update(cx, |s, cx| {
+            s.set_placeholder(tr(zh, "搜索片段", "Search snippets"), w, cx)
+        });
+        if previous.logs && !self.prefs.logs {
+            self.recent.clear();
+            let _ = self.store.set_preference("desktop.recent", "");
+        }
         self.find.update(cx, |field, cx| {
             field.set_placeholder(tr(zh, "查找终端内容…", "Find in terminal…"), w, cx)
         });
@@ -395,6 +515,9 @@ impl Desktop {
                 self.configure_terminal(&pane.term, cx);
                 if let Some((_, host, _)) = &pane.remote {
                     self.configure_host_terminal(&pane.term, host, cx);
+                }
+                if let Some(theme) = &pane.override_theme {
+                    pane.term.update(cx, |t, cx| t.set_theme(theme, cx));
                 }
             }
         }
@@ -427,24 +550,16 @@ struct Entry {
 }
 
 impl Entry {
-    fn open(&mut self, ephemeral: bool, w: &mut Window, cx: &mut Context<Self>) {
+    fn open(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         self.error = None;
         cx.notify();
-        let task = tokio::task::spawn_blocking(move || {
-            if ephemeral {
-                Store::ephemeral()
-            } else {
-                Store::open()
-            }
-        });
+        let task = tokio::task::spawn_blocking(Store::open);
         cx.spawn_in(w, async move |me, cx| {
             let result = task.await.map_err(anyhow::Error::from).and_then(|v| v);
             let _ = cx.update(|w, cx| {
                 me.update(cx, move |this, cx| {
                     match result {
-                        Ok(store) => {
-                            this.desktop = Some(cx.new(|cx| Desktop::new(store, ephemeral, w, cx)))
-                        }
+                        Ok(store) => this.desktop = Some(cx.new(|cx| Desktop::new(store, w, cx))),
                         Err(e) => this.error = Some(e.to_string()),
                     }
                     cx.notify();
@@ -472,27 +587,20 @@ impl Render for Entry {
                     col()
                         .max_w(px(550.))
                         .gap_3()
-                        .child("无法打开本地加密数据 · Vault unavailable")
+                        .bg(rgb(SIDE))
+                        .rounded(px(18.))
+                        .p_5()
+                        .child("无法打开本地加密数据 · Cannot open local data")
                         .child(div().text_sm().text_color(rgb(MUTED)).child(error))
+                        .child("请检查系统密钥库和数据目录权限后重试。")
+                        .child("Check keychain and data directory access, then retry.")
                         .child(
-                            "临时模式不会保存本机数据。Temporary mode does not persist local data.",
-                        )
-                        .child(
-                            row()
-                                .child(
-                                    button("retry", I::RefreshCw, "重试 · Retry")
-                                        .bg(rgb(RAISED))
-                                        .on_click(
-                                            cx.listener(|this, _, w, cx| this.open(false, w, cx)),
-                                        ),
-                                )
-                                .child(
-                                    button("temporary", I::Terminal, "临时模式 · Temporary")
-                                        .bg(rgb(BLUE))
-                                        .on_click(
-                                            cx.listener(|this, _, w, cx| this.open(true, w, cx)),
-                                        ),
-                                ),
+                            row().child(
+                                button("retry", I::RefreshCw, "重试 · Retry")
+                                    .bg(rgb(BLUE))
+                                    .text_color(gpui_kit::rgb(0xffffff))
+                                    .on_click(cx.listener(|this, _, w, cx| this.open(w, cx))),
+                            ),
                         ),
                 )
             })
@@ -518,7 +626,7 @@ fn apply_appearance(mode: &str, appearance: WindowAppearance, cx: &mut App) {
         cx,
     );
     let theme = Theme::global_mut(cx);
-    theme.radius = px(7.);
+    theme.radius = px(10.);
     theme.background = rgb(BG).into();
     theme.foreground = rgb(TEXT).into();
     theme.muted = rgb(RAISED).into();
@@ -589,7 +697,7 @@ fn main() -> anyhow::Result<()> {
                         desktop: None,
                         error: None,
                     };
-                    entry.open(std::env::args_os().any(|s| s == "--temporary"), w, cx);
+                    entry.open(w, cx);
                     entry
                 })
             })
