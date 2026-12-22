@@ -84,6 +84,10 @@ pub(super) fn candidates(records: &[Record]) -> Vec<Target> {
         let RecordData::Host(h) = &r.data else {
             continue;
         };
+        // A direct gateway must never silently bypass a desktop jump route.
+        if h.jump_id.is_some() {
+            continue;
+        }
         let fingerprint = pins
             .get(&(h.host.to_ascii_lowercase(), h.port))
             .copied()
@@ -216,6 +220,15 @@ mod tests {
     }
 
     #[::core::prelude::v1::test]
+    fn web_gateway_never_bypasses_a_jump_host() {
+        let host = Host {
+            host: "db.example.org".into(),
+            jump_id: Some("via".into()),
+            ..Host::default()
+        };
+        assert!(candidates(&[Record::new(RecordData::Host(host))]).is_empty());
+    }
+    #[test]
     fn matching_pin_must_be_unambiguous() {
         let mut data = vec![Record::new(RecordData::Host(Host {
             host: "dev.example".into(),

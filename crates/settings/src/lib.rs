@@ -1,31 +1,24 @@
 //! Local preferences, device trust, vault recovery and opt-in Web SSH.
 mod account;
+mod preferences;
 mod publication;
 mod web;
 
 use anyhow::Result;
 use gpui_kit::{
     Animation, AnimationExt, Context, Div, Entity, EventEmitter, FontWeight, Stateful, Window,
-    assets::IconName as Icon,
-    component::input::{Input, InputContentType, InputState},
+    component::input::{Input, InputContentType, InputEvent, InputState},
     div,
     prelude::*,
-    px, rgb, svg,
+    px,
 };
 use std::time::Duration;
-use termferry_model::{Preferences as LocalPrefs, Record, RecordData};
+use termferry_model::{Record, RecordData};
 use termferry_vault::{Device, Status, Store};
 use web::Target;
 use zeroize::Zeroizing;
 
-#[derive(Clone)]
-pub struct Preferences {
-    pub zh: bool,
-    pub font: String,
-    pub font_size: f32,
-    pub reconnect: bool,
-    pub theme: String,
-}
+pub type Preferences = termferry_model::Preferences;
 
 fn default_font() -> &'static str {
     if cfg!(target_os = "macos") {
@@ -37,7 +30,7 @@ fn default_font() -> &'static str {
     }
 }
 
-fn local_preferences(store: &Store) -> LocalPrefs {
+pub fn prefs(store: &Store) -> Preferences {
     let mut prefs = store
         .list()
         .unwrap_or_default()
@@ -51,21 +44,12 @@ fn local_preferences(store: &Store) -> LocalPrefs {
         })
         .unwrap_or_default();
     prefs.font_size = prefs.font_size.clamp(9, 36);
+    prefs.scrollback = prefs.scrollback.min(1_000_000);
+    prefs.keepalive = prefs.keepalive.min(86_400);
     if prefs.font.trim().is_empty() {
         prefs.font = default_font().to_owned();
     }
     prefs
-}
-
-pub fn prefs(store: &Store) -> Preferences {
-    let p = local_preferences(store);
-    Preferences {
-        zh: p.zh,
-        font: p.font,
-        font_size: p.font_size.into(),
-        reconnect: p.reconnect,
-        theme: p.theme,
-    }
 }
 
 #[derive(Clone, Copy)]
@@ -76,7 +60,11 @@ pub enum Event {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Tab {
-    General,
+    Terminal,
+    Sftp,
+    Logs,
+    Shortcuts,
+    Appearance,
     Sync,
     Devices,
     Web,
@@ -100,6 +88,7 @@ enum Action {
 }
 
 pub struct Settings {
+    focus: gpui_kit::FocusHandle,
     store: Store,
     tab: Tab,
     zh: bool,
@@ -108,9 +97,16 @@ pub struct Settings {
     recovery: Entity<InputState>,
     alias: Entity<InputState>,
     font: Entity<InputState>,
-    size: u16,
-    reconnect: bool,
-    theme: String,
+    pref: Preferences,
+    shell: Entity<InputState>,
+    term: Entity<InputState>,
+    keepalive: Entity<InputState>,
+    scrollback: Entity<InputState>,
+    search: Entity<InputState>,
+    suffix: Entity<InputState>,
+    app: Entity<InputState>,
+    shortcut_mac: bool,
+    highlight: Option<usize>,
     devices: Vec<Device>,
     targets: Option<Vec<Target>>,
     to_confirm: Option<Action>,
@@ -130,16 +126,15 @@ impl Drop for Settings {
     }
 }
 
-const BG: u32 = 0x151821;
-const SIDE: u32 = 0x1c202c;
-const CARD: u32 = 0x242a39;
-const EDGE: u32 = 0x303747;
-const TEXT: u32 = 0xe8edf7;
-const MUTED: u32 = 0x99a6bf;
+const BG: u32 = 0x1c2031;
+const SIDE: u32 = 0x282c3e;
+const CARD: u32 = SIDE;
+const TEXT: u32 = 0xffffff;
+const MUTED: u32 = 0x999eb1;
 const SUCCESS: u32 = 0x80e1c6;
 const DANGER: u32 = 0xff9ca6;
-const RAISED: u32 = 0x343d50;
-const PRIMARY: u32 = 0x307cf3;
+const RAISED: u32 = 0x3c4256;
+const PRIMARY: u32 = 0x2196f3;
 const ALERT: u32 = 0x873747;
 
 fn row() -> Div {
@@ -155,11 +150,9 @@ fn card() -> Div {
         .w_full()
         .flex_shrink_0()
         .bg(rgb(CARD))
-        .border_1()
-        .border_color(rgb(EDGE))
         .p(px(20.))
         .gap(px(14.))
-        .rounded(px(13.))
+        .rounded(px(10.))
 }
 
 fn caption(text: impl Into<String>) -> Div {
@@ -216,7 +209,9 @@ fn button(
 
 impl Settings {
     pub fn new(store: Store, zh: bool, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let p = local_preferences(&store);
+        let focus = cx.focus_handle();
+        window.focus(&focus, cx);
+        let p = prefs(&store);
         let status = store.status();
         let mut input = |s: String, masked: bool| {
             cx.new(|cx| InputState::new(window, cx).default_value(s).masked(masked))
@@ -227,17 +222,25 @@ impl Settings {
             status.name
         };
         let settings = Self {
+            focus,
             zh,
             store,
-            tab: Tab::General,
+            tab: Tab::Terminal,
             server: input(status.server, false),
             name: input(name, false),
             recovery: input(String::new(), true),
             alias: input("default".into(), false),
-            font: input(p.font, false),
-            size: p.font_size,
-            reconnect: p.reconnect,
-            theme: p.theme,
+            font: input(p.font.clone(), false),
+            shell: input(p.shell.clone(), false),
+            term: input(p.term.clone(), false),
+            keepalive: input(p.keepalive.to_string(), false),
+            scrollback: input(p.scrollback.to_string(), false),
+            search: input(String::new(), false),
+            suffix: input(String::new(), false),
+            app: input(String::new(), false),
+            shortcut_mac: cfg!(target_os = "macos"),
+            highlight: None,
+            pref: p,
             devices: vec![],
             targets: None,
             to_confirm: None,
@@ -247,13 +250,14 @@ impl Settings {
             busy: None,
             message: None,
         };
+        settings.watch_inputs(window, cx);
         // Approval can arrive through the background synchronizer on another device.
         cx.spawn(async move |this, cx| {
             loop {
                 cx.background_executor().timer(Duration::from_secs(3)).await;
                 if this
                     .update(cx, |s, cx| {
-                        if s.tab != Tab::General {
+                        if matches!(s.tab, Tab::Sync | Tab::Devices | Tab::Web) {
                             let status = s.store.status();
                             if !(status.approved && status.logged_in) {
                                 s.revealed = None;
@@ -356,11 +360,18 @@ impl Settings {
         .detach();
     }
 
+    pub fn open_account(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if self.tab != Tab::Sync {
+            self.switch(Tab::Sync, w, cx);
+            cx.notify()
+        }
+    }
     fn switch(&mut self, tab: Tab, window: &mut Window, cx: &mut Context<Self>) {
         if self.busy.is_some() {
             return;
         }
         self.tab = tab;
+        self.highlight = None;
         self.message = None;
         self.revealed = None;
         self.to_confirm = None;
@@ -375,330 +386,135 @@ impl Settings {
             }
         }
     }
+}
 
-    fn save(&mut self, zh: bool, cx: &mut Context<Self>) {
-        let font = self.font.read(cx).value().trim().to_owned();
-        let data = LocalPrefs {
-            zh,
-            font: if font.is_empty() {
-                default_font().to_owned()
-            } else {
-                font
-            },
-            font_size: self.size,
-            reconnect: self.reconnect,
-            theme: self.theme.clone(),
-        };
-        let result = self.store.put(&Record::new(RecordData::Preferences(data)));
-        if result.is_ok() {
-            self.zh = zh;
-        }
-        self.update_local(result, cx);
-    }
+fn section() -> Div {
+    column().w_full().flex_shrink_0().gap(px(30.))
+}
 
-    fn general(&self, cx: &Context<Self>) -> Div {
-        let zh = self.zh;
-        let r = self.reconnect;
-        let language = card().child(
-            row()
-                .justify_between()
-                .child(title(self.t("界面语言", "Language")))
-                .child(
-                    row()
-                        .bg(rgb(SIDE))
-                        .p(px(3.))
-                        .rounded(px(10.))
-                        .gap(px(2.))
-                        .child(button(
-                            cx,
-                            "lang-zh",
-                            "简体中文",
-                            if zh { RAISED } else { SIDE },
-                            |s, _, cx| s.save(true, cx),
-                        ))
-                        .child(button(
-                            cx,
-                            "lang-en",
-                            "English",
-                            if zh { SIDE } else { RAISED },
-                            |s, _, cx| s.save(false, cx),
-                        )),
-                ),
-        );
-        let mut choices = row().gap_3();
-        for (name, label, paper, ink, accent) in [
-            (
-                "dark",
-                self.t("深夜", "Midnight"),
-                0x161a29,
-                0xdfe6f5,
-                0x94dba5,
-            ),
-            (
-                "forest",
-                self.t("森林", "Forest"),
-                0x101f20,
-                0xd4eee1,
-                0x7dd595,
-            ),
-            (
-                "paper",
-                self.t("纸张", "Paper"),
-                0xfaf7ef,
-                0x292e3b,
-                0x286a48,
-            ),
-        ] {
-            let selected = self.theme == name;
-            choices = choices.child(
-                column()
-                    .id(name)
-                    .flex_1()
-                    .cursor_pointer()
-                    .rounded(px(10.))
-                    .p_2()
-                    .gap_2()
-                    .bg(rgb(SIDE))
-                    .border_1()
-                    .border_color(rgb(if selected { PRIMARY } else { EDGE }))
-                    .hover(|el| el.border_color(rgb(0x629cfc)))
-                    .child(
-                        column()
-                            .p_2()
-                            .gap_1()
-                            .bg(rgb(paper))
-                            .rounded(px(6.))
-                            .font_family(default_font())
-                            .text_size(px(12.))
-                            .child(div().text_color(rgb(accent)).child("$ pwd"))
-                            .child(div().text_color(rgb(ink)).truncate().child("/home/dev")),
-                    )
-                    .child(
-                        row()
-                            .px_1()
-                            .justify_between()
-                            .child(div().text_size(px(13.)).child(label))
-                            .when(selected, |el| {
-                                el.child(
-                                    svg()
-                                        .path(Icon::CircleCheck.path())
-                                        .size(px(15.))
-                                        .text_color(rgb(0x73adff)),
-                                )
-                            }),
-                    )
-                    .on_click(cx.listener(move |s, _, _, cx| {
-                        s.theme = name.to_owned();
-                        cx.notify();
-                    })),
-            );
-        }
-        let (bg, fg) = match self.theme.as_str() {
-            "forest" => (0x101f20, 0x7dd595),
-            "paper" => (0xfaf7ef, 0x286a48),
-            _ => (0x161a29, 0x94dba5),
-        };
-        let terminal = card()
-            .child(title(self.t("终端", "Terminal")))
-            .child(choices)
-            .child(
-                row()
-                    .items_end()
-                    .gap_4()
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .child(field(self.t("等宽字体", "Monospace font"), &self.font)),
-                    )
-                    .child(
-                        column()
-                            .gap_1()
-                            .child(caption(self.t("字号", "Font size")))
-                            .child(
-                                row()
-                                    .child(button(cx, "smaller", "−", RAISED, |s, _, _| {
-                                        s.size = (s.size - 1).max(9)
-                                    }))
-                                    .child(self.size.to_string())
-                                    .child(button(cx, "larger", "＋", RAISED, |s, _, _| {
-                                        s.size = (s.size + 1).min(36)
-                                    })),
-                            ),
-                    ),
-            )
-            .child(
-                div()
-                    .p_3()
-                    .rounded_md()
-                    .bg(rgb(bg))
-                    .text_color(rgb(fg))
-                    .font_family(self.font.read(cx).value())
-                    .text_size(px(f32::from(self.size)))
-                    .truncate()
-                    .child("dev@TermFerry ~ $ pwd")
-                    .with_animation(
-                        (
-                            "palette",
-                            self.theme.bytes().next().unwrap_or_default() as usize,
-                        ),
-                        Animation::new(Duration::from_millis(140)),
-                        |el, t| el.opacity(0.6 + 0.4 * t),
-                    ),
-            )
-            .child(
-                row()
-                    .pt_3()
-                    .border_t_1()
-                    .border_color(rgb(RAISED))
-                    .justify_between()
-                    .child(self.t("网络中断后自动重连", "Reconnect after network loss"))
-                    .child(button(
-                        cx,
-                        "reconnect",
-                        if r {
-                            self.t("已开启", "On")
-                        } else {
-                            self.t("已关闭", "Off")
-                        },
-                        if r { PRIMARY } else { RAISED },
-                        |s, _, _| s.reconnect = !s.reconnect,
-                    )),
-            )
-            .child(caption(self.t(
-                "终端偏好仅保存在当前设备。",
-                "Terminal preferences are saved on this device only.",
-            )))
-            .child(
-                row()
-                    .justify_end()
-                    .child(button(
-                        cx,
-                        "save-pref",
-                        self.t("保存偏好", "Save preferences"),
-                        PRIMARY,
-                        |s, _, cx| s.save(s.zh, cx),
-                    ))
-                    .child(button(
-                        cx,
-                        "default-font",
-                        self.t("恢复默认", "Defaults"),
-                        RAISED,
-                        |s, w, cx| {
-                            s.font
-                                .update(cx, |f, cx| f.set_value(default_font(), w, cx));
-                            s.size = 14;
-                            s.reconnect = false;
-                            s.theme = "dark".into();
-                        },
-                    )),
-            );
-        column().child(language).child(terminal)
-    }
+fn nav_link(id: &'static str, label: &'static str, selected: bool) -> Stateful<Div> {
+    row()
+        .id(id)
+        .w_full()
+        .flex_shrink_0()
+        .h(px(36.))
+        .px(px(10.))
+        .rounded(px(10.))
+        .cursor_pointer()
+        .bg(rgb(if selected { RAISED } else { SIDE }))
+        .hover(move |el| el.bg(rgb(if selected { RAISED } else { 0x33384d })))
+        .child(label)
 }
 
 impl Render for Settings {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let status = self.store.status();
-        let mut bar = row().flex_wrap().gap_2().flex_shrink_0();
-        for (id, tab, icon, label) in [
-            (
-                "general",
-                Tab::General,
-                Icon::SlidersHorizontal,
-                self.t("常规", "General"),
-            ),
-            (
-                "account",
-                Tab::Sync,
-                Icon::Cloud,
-                self.t("账户与同步", "Account & sync"),
-            ),
-            (
-                "devices",
-                Tab::Devices,
-                Icon::Monitor,
-                self.t("设备", "Devices"),
-            ),
-            ("web", Tab::Web, Icon::Globe, "Web SSH"),
-        ] {
-            let selected = self.tab == tab;
-            let ink = if selected { 0x8abdff } else { MUTED };
-            bar = bar.child(
-                row()
-                    .id(id)
-                    .px_3()
-                    .py_2()
-                    .cursor_pointer()
-                    .rounded(px(8.))
-                    .text_color(rgb(ink))
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_size(px(13.))
-                    .bg(rgb(if selected { 0x233958 } else { SIDE }))
-                    .hover(|el| el.bg(rgb(0x2b3c54)).text_color(rgb(TEXT)))
-                    .child(svg().path(icon.path()).size(px(16.)).text_color(rgb(ink)))
-                    .child(label)
-                    .on_click(cx.listener(move |s, _, w, cx| {
-                        s.switch(tab, w, cx);
-                        cx.notify();
-                    })),
-            );
-        }
-        let header = column()
-            .w_full()
-            .bg(rgb(SIDE))
+        let mut bar = column()
+            .id("settings-nav")
+            .w(px(220.))
+            .h_full()
             .flex_shrink_0()
-            .px_4()
-            .py_3()
-            .border_b_1()
-            .border_color(rgb(EDGE))
+            .overflow_y_scroll()
+            .p(px(10.))
+            .gap(px(8.))
+            .bg(rgb(SIDE));
+        for (id, tab, label) in [
+            ("account", Tab::Sync, self.t("账户与同步", "Account & sync")),
+            ("devices", Tab::Devices, self.t("设备", "Devices")),
+            ("terminal", Tab::Terminal, self.t("终端", "Terminal")),
+            ("sftp", Tab::Sftp, "SFTP"),
+            ("logs", Tab::Logs, self.t("日志", "Logs")),
+            ("keys", Tab::Shortcuts, self.t("快捷键", "Shortcuts")),
+            (
+                "appearance",
+                Tab::Appearance,
+                self.t("外观与语言", "Appearance & language"),
+            ),
+            ("web", Tab::Web, "Web SSH"),
+        ] {
+            bar = bar.child(nav_link(id, label, self.tab == tab).on_click(cx.listener(
+                move |s, _, w, cx| {
+                    s.switch(tab, w, cx);
+                    cx.notify();
+                },
+            )));
+        }
+        bar = bar
+            .child(div().my(px(6.)).h(px(1.)).bg(rgb(RAISED)))
             .child(
-                row()
-                    .w_full()
-                    .mx_auto()
-                    .max_w(px(760.))
-                    .justify_between()
-                    .child(bar)
-                    .child(
-                        row()
-                            .id("settings-close")
-                            .p_2()
-                            .rounded_md()
-                            .cursor_pointer()
-                            .hover(|el| el.bg(rgb(RAISED)))
-                            .child(
-                                svg()
-                                    .path(Icon::X.path())
-                                    .size(px(17.))
-                                    .text_color(rgb(TEXT)),
-                            )
-                            .on_click(cx.listener(|_, _, _, cx| cx.emit(Event::Close))),
-                    ),
+                nav_link("docs", self.t("文档", "Documentation"), false).on_click(|_, _, cx| {
+                    cx.open_url("https://github.com/xjfyt/TermFerry/tree/main/docs")
+                }),
+            )
+            .child(
+                nav_link("feedback", self.t("反馈问题", "Report an issue"), false).on_click(
+                    |_, _, cx| cx.open_url("https://github.com/xjfyt/TermFerry/issues/new"),
+                ),
             );
+        let header = div()
+            .w_full()
+            .h(px(80.))
+            .flex_shrink_0()
+            .pl(px(20.))
+            .pt(px(42.))
+            .font_weight(FontWeight::SEMIBOLD)
+            .text_size(px(20.))
+            .window_control_area(gpui_kit::WindowControlArea::Drag)
+            .child(self.t("设置", "Settings"));
         let page = column()
+            .track_focus(&self.focus)
+            .capture_key_down(cx.listener(|s, event: &gpui_kit::KeyDownEvent, w, cx| {
+                let key = &event.keystroke;
+                let close = key.key == "w"
+                    && if cfg!(target_os = "macos") {
+                        key.modifiers.platform
+                    } else {
+                        key.modifiers.control
+                    };
+                let esc = key.key == "escape";
+                if !close && !esc {
+                    return;
+                }
+                if esc
+                    && [
+                        &s.font,
+                        &s.shell,
+                        &s.term,
+                        &s.keepalive,
+                        &s.scrollback,
+                        &s.app,
+                        &s.suffix,
+                        &s.search,
+                        &s.server,
+                        &s.name,
+                        &s.recovery,
+                        &s.alias,
+                    ]
+                    .iter()
+                    .any(|f| f.read(cx).is_composing())
+                {
+                    return;
+                }
+                cx.stop_propagation();
+                w.prevent_default();
+                if esc
+                    && (s.to_confirm.take().is_some()
+                        || s.revealed.take().is_some()
+                        || s.highlight.take().is_some())
+                {
+                    cx.notify();
+                } else {
+                    w.focus(&s.focus, cx);
+                    cx.emit(Event::Close);
+                }
+            }))
             .size_full()
             .gap_0()
-            .bg(rgb(BG))
+            .bg(rgb(SIDE))
             .text_color(rgb(TEXT))
             .text_size(px(14.))
             .child(header);
-        let mut content = column()
-            .w_full()
-            .mx_auto()
-            .max_w(px(760.))
-            .py_5()
-            .gap_4()
-            .child(
-                div()
-                    .text_size(px(21.))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child(match self.tab {
-                        Tab::General => self.t("常规设置", "General settings"),
-                        Tab::Sync => self.t("账户与同步", "Account & sync"),
-                        Tab::Devices => self.t("设备管理", "Device management"),
-                        Tab::Web => self.t("网页连接", "Web SSH access"),
-                    }),
-            );
+        let mut content = section().mx_auto().max_w(px(600.)).py(px(30.));
         if let Some((text, err)) = &self.message {
             content = content.child(
                 caption(text.clone())
@@ -742,8 +558,16 @@ impl Render for Settings {
             self.confirmation(next, cx)
         } else if let Some(code) = &self.revealed {
             self.show_code(code, cx)
-        } else if self.tab == Tab::General {
-            self.general(cx)
+        } else if self.tab == Tab::Terminal {
+            self.terminal(cx)
+        } else if self.tab == Tab::Appearance {
+            self.appearance(cx)
+        } else if self.tab == Tab::Sftp {
+            self.sftp(cx)
+        } else if self.tab == Tab::Logs {
+            self.logs(cx)
+        } else if self.tab == Tab::Shortcuts {
+            self.shortcuts(cx)
         } else if self.tab == Tab::Sync {
             self.account(&status, cx)
         } else if !status.logged_in || !status.approved {
@@ -766,16 +590,30 @@ impl Render for Settings {
         };
         page.child(
             div()
-                .id(("settings-scroll", self.tab as usize))
+                .flex()
+                .gap_0()
                 .flex_1()
                 .min_h_0()
-                .overflow_y_scroll()
-                .px_4()
-                .child(content.child(body).with_animation(
-                    ("settings-tab", self.tab as usize),
-                    Animation::new(Duration::from_millis(160)),
-                    |el, t| el.opacity(0.5 + 0.5 * t).top(px(5. * (1. - t) * (1. - t))),
-                )),
+                .w_full()
+                .child(bar)
+                .child(
+                    div()
+                        .id(("settings-scroll", self.tab as usize))
+                        .bg(rgb(BG))
+                        .min_w_0()
+                        .h_full()
+                        .flex_1()
+                        .min_h_0()
+                        .overflow_y_scroll()
+                        .px(px(20.))
+                        .child(content.child(body).with_animation(
+                            ("settings-tab", self.tab as usize),
+                            Animation::new(Duration::from_millis(160)),
+                            |el, t| el.opacity(0.5 + 0.5 * t).top(px(5. * (1. - t) * (1. - t))),
+                        )),
+                ),
         )
     }
 }
+
+use termferry_icons::palette::ui_rgb as rgb;

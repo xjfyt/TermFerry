@@ -12,13 +12,13 @@ impl Settings {
     }
 
     pub(super) fn publication(&self, cx: &Context<Self>) -> Div {
-        let mut page=column().child(card()
+        let mut page=section().child(card()
             .child(row().justify_between().child(title("Web SSH"))
                 .child(button(cx,"web-refresh",self.t("刷新","Refresh"),RAISED,
                     |s,_,cx|s.web_request(web::Request::List,cx))))
             .child(caption(self.t(
-                "仅发布指定的主机。服务端必须先配置对应的网关路由和专用身份。修改用户名、地址或指纹后请撤销旧授权再发布。",
-                "Set up the gateway route and a dedicated identity before publishing. Revoke old grants if the user, address or fingerprint changes.")))
+                "仅可发布直连主机。服务端必须先配置对应的网关路由和专用身份。修改用户名、地址或指纹后请撤销旧授权再发布。",
+                "Only direct hosts are eligible. Set up the gateway route and a dedicated identity before publishing. Revoke old grants if the user, address or fingerprint changes.")))
             .child(field(self.t("网关身份名称","Gateway identity alias"),&self.alias)));
         let Some(published) = &self.targets else {
             return page;

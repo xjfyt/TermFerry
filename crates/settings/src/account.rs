@@ -5,7 +5,7 @@ fn code_box(value: &str) -> Div {
     div()
         .rounded_md()
         .p_3()
-        .bg(rgb(0x151821))
+        .bg(rgb(BG))
         .text_color(rgb(SUCCESS))
         .font_family(default_font())
         .text_size(px(13.))
@@ -123,7 +123,7 @@ impl Settings {
                 )));
         }
 
-        let mut detail = column().child(
+        let mut detail = section().child(
             card()
                 .child(
                     row()
@@ -192,22 +192,13 @@ impl Settings {
             } else {
                 format!("Last sync {last}    ·    {pending} pending")
             }))
-            .child(
-                row()
-                    .justify_between()
-                    .child(self.t("上传身份凭据", "Upload credentials"))
-                    .child(button(
-                        cx,
-                        "secrets",
-                        if secrets {
-                            self.t("已开启", "On")
-                        } else {
-                            self.t("已关闭", "Off")
-                        },
-                        if secrets { PRIMARY } else { RAISED },
-                        move |s, _, _| s.to_confirm = Some(Action::ToggleSecrets(!secrets)),
-                    )),
-            );
+            .child(preferences::switch(
+                cx,
+                "secrets",
+                self.t("上传身份凭据", "Upload credentials"),
+                secrets,
+                move |s, _| s.to_confirm = Some(Action::ToggleSecrets(!secrets)),
+            ));
         if status.error.is_some() {
             sync = sync.child(
                 caption(self.t(
@@ -287,7 +278,7 @@ impl Settings {
     }
 
     pub(super) fn devices(&self, status: &Status, cx: &Context<Self>) -> Div {
-        let mut details = column()
+        let mut details = section()
             .child(
                 row()
                     .justify_between()
