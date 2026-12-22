@@ -503,6 +503,17 @@ impl Desktop {
                         "SSH failed"
                     },
                 );
+                if matches!(result, Ok(Connected::Terminal(..) | Connected::Files(_)))
+                    && !p.id.is_empty()
+                    && self.prefs.logs
+                {
+                    self.recent.retain(|id| id != &p.id);
+                    self.recent.insert(0, p.id.clone());
+                    self.recent.truncate(24);
+                    let _ = self
+                        .store
+                        .set_preference("desktop.recent", &self.recent.join(" "));
+                }
                 match result {
                     Ok(Connected::Terminal(pty, session)) => {
                         self.detect_remote_os(&p.host, &session);
@@ -517,7 +528,7 @@ impl Desktop {
                         );
                     }
                     Ok(Connected::Files(session)) => {
-                        self.view = View::Files;
+                        self.select(View::Files, w, cx);
                         self.files.update(cx, |f, cx| {
                             f.connected(p.id.clone(), session.clone(), w, cx)
                         });
