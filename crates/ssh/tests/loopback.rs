@@ -324,8 +324,11 @@ async fn shared_channels_keep_the_first_frame_and_do_not_close_each_other() {
         let pool = SessionPool::default();
         let (left, right) =
             tokio::join!(pool.acquire("a:1", &config), pool.acquire("a:1", &config));
-        let mut a = left.unwrap().pty(80, 24).await.unwrap();
-        let mut b = right.unwrap().pty(80, 24).await.unwrap();
+        let left = left.unwrap();
+        let right = right.unwrap();
+        assert!(left.same_transport(&right));
+        let mut a = left.pty(80, 24).await.unwrap();
+        let mut b = right.pty(80, 24).await.unwrap();
         assert_eq!(a.recv().await.unwrap().unwrap(), b"ready");
         assert_eq!(b.recv().await.unwrap().unwrap(), b"ready");
         a.close().await.unwrap();

@@ -252,6 +252,18 @@ impl Files {
         if self.busy() {
             return;
         }
+        // Returning from the same terminal should keep the directory, selection and history.
+        if self.host_id.as_deref() == Some(id.as_str())
+            && !session.is_closed()
+            && self
+                .session
+                .as_ref()
+                .is_some_and(|old| old.same_transport(&session))
+            && self.remote.error.is_none()
+        {
+            cx.notify();
+            return;
+        }
         self.prompt = None;
         self.remote.reset(window, cx);
         self.host_id = Some(id);

@@ -7,7 +7,8 @@ const PANEL: u32 = 0x282c3e;
 const RAISED: u32 = 0x3c4256;
 const TEXT: u32 = 0xffffff;
 const MUTED: u32 = 0x969bb0;
-const BLUE: u32 = 0x2196f3;
+const BLUE: u32 = 0x84b7ff;
+const SELECTED: u32 = 0x32496c;
 const PRIMARY: u32 = 0x2196f3;
 const BORDER: u32 = 0x3c4256;
 const AMBER: u32 = 0xf8bd7a;
@@ -62,19 +63,58 @@ fn emblem(name: I) -> Div {
         .border_color(rgb(BORDER))
         .child(tinted(name, BLUE, 25.))
 }
-fn btn(id: impl Into<ElementId>, name: I, label: &'static str) -> Stateful<Div> {
+fn hint(text: impl Into<SharedString>) -> impl Fn(&mut Window, &mut App) -> AnyView {
+    let text = text.into();
+    move |_, cx| {
+        cx.new(|_| component::tooltip::Tooltip::new(text.clone()))
+            .into()
+    }
+}
+
+fn button_base(
+    id: impl Into<ElementId>,
+    name: I,
+    label: &'static str,
+    color: u32,
+) -> Stateful<Div> {
     row()
         .id(id)
-        .cursor_pointer()
         .flex_shrink_0()
-        .rounded(px(7.))
+        .justify_center()
+        .gap(px(6.))
+        .rounded(px(9.))
         .px_2()
-        .h(px(30.))
-        .hover(|s| s.bg(rgba(0xffffff11)))
-        .active(|s| s.bg(rgba(0x2196f333)))
-        .child(icon(name))
+        .h(px(32.))
+        .text_color(rgb(color))
+        .child(tinted(name, color, 16.))
         .when(!label.is_empty(), |s| s.child(label))
 }
+
+fn btn(id: impl Into<ElementId>, name: I, label: &'static str) -> Stateful<Div> {
+    button_base(id, name, label, TEXT)
+        .cursor_pointer()
+        .hover(|s| s.bg(rgb(RAISED)))
+        .active(|s| s.bg(rgb(SELECTED)))
+}
+
+fn tool(id: &'static str, name: I, label: &'static str, compact: bool) -> Stateful<Div> {
+    btn(id, name, if compact { "" } else { label }).when(compact, |s| s.tooltip(hint(label)))
+}
+
+fn primary(id: &'static str, name: I, label: &'static str, danger: bool) -> Stateful<Div> {
+    let (bg, hover, active) = if danger {
+        (0xbd4050, 0xce4658, 0x982e40)
+    } else {
+        (0x1672c4, 0x197bcf, 0x125eab)
+    };
+    // Solid buttons keep white text even when the light palette is active.
+    button_base(id, name, label, 0xfdfdff)
+        .cursor_pointer()
+        .bg(rgb(bg))
+        .hover(move |s| s.bg(rgb(hover)))
+        .active(move |s| s.bg(rgb(active)))
+}
+
 fn muted() -> Div {
     div().text_color(rgb(MUTED)).text_size(px(12.)).truncate()
 }
@@ -92,6 +132,10 @@ pub fn size(n: u64) -> String {
     } else {
         format!("{value:.1} {}", UNITS[idx])
     }
+}
+
+fn date_width(compact: bool) -> f32 {
+    if compact { 58. } else { 112. }
 }
 
 fn modified(ns: u64) -> String {
@@ -143,13 +187,13 @@ impl Files {
                 row()
                     .id(format!("host-{id}"))
                     .p_3()
-                    .rounded_lg()
+                    .rounded(px(12.))
                     .gap_3()
                     .bg(rgb(PANEL))
                     .border_1()
                     .border_color(rgb(BORDER))
                     .hover(|s| s.bg(rgb(RAISED)).border_color(rgb(PRIMARY)))
-                    .active(|s| s.bg(rgb(0x254365)))
+                    .active(|s| s.bg(rgb(SELECTED)))
                     .cursor_pointer()
                     .child(termferry_icons::badge(&h.icon, 32.))
                     .child(
@@ -222,7 +266,7 @@ impl Files {
         .into_any_element()
     }
 
-    fn render_header(&self, side: Side, cx: &mut Context<Self>) -> Div {
+    fn render_header(&self, side: Side, compact: bool, cx: &mut Context<Self>) -> Div {
         let pane = self.pane(side);
         let local = side == Side::Local;
         let name = if local {
@@ -236,6 +280,7 @@ impl Files {
         };
         let picker = !local && self.session.is_none();
         let filter = Input::new(&pane.filter)
+            .rounded(px(9.))
             .cleanable(true)
             .prefix(tinted(I::Search, MUTED, 15.));
         let mut header = col()
@@ -259,11 +304,12 @@ impl Files {
             )
             .child(
                 div()
+                    .min_w_0()
+                    .flex_1()
                     .truncate()
                     .font_weight(FontWeight::SEMIBOLD)
                     .child(name),
-            )
-            .child(div().flex_1());
+            );
         if !picker {
             if !local {
                 let connected = self.session.as_ref().is_some_and(|s| !s.is_closed());
@@ -274,13 +320,24 @@ impl Files {
                         AMBER
                     })))
                     .child(
-                        btn("disconnect", I::Close, self.tr("切换主机", "Switch host"))
-                            .on_click(cx.listener(|this, _, w, cx| this.disconnect(w, cx))),
+                        tool(
+                            "disconnect",
+                            I::Close,
+                            self.tr("切换主机", "Switch host"),
+                            compact,
+                        )
+                        .on_click(cx.listener(|this, _, w, cx| this.disconnect(w, cx))),
                     );
             }
             let folder = pane.listing.path.clone();
-            line = line.child(btn("mkdir", I::Plus, self.tr("文件夹", "Folder")).on_click(
-                cx.listener(move |this, _, w, cx| {
+            line = line.child(
+                tool(
+                    "mkdir",
+                    I::FolderPlus,
+                    self.tr("新建文件夹", "New folder"),
+                    compact,
+                )
+                .on_click(cx.listener(move |this, _, w, cx| {
                     if this.pane(side).listing.path.is_empty() {
                         return;
                     }
@@ -291,27 +348,70 @@ impl Files {
                         f.focus(w, cx)
                     });
                     cx.notify();
-                }),
-            ));
+                })),
+            );
             header = header.child(line).child(
                 row()
-                    .child(btn("up", I::ArrowUp, "").on_click(cx.listener(
-                        move |this, _, w, cx| {
-                            if !folder.is_empty() {
-                                this.load(side, side.parent(&folder), false, w, cx)
-                            }
-                        },
-                    )))
-                    .child(div().flex_1().min_w_0().child(Input::new(&pane.path)))
+                    .gap_1()
                     .child(
-                        btn(
+                        tool("home", I::House, self.tr("主目录", "Home directory"), true).on_click(
+                            cx.listener(move |this, _, w, cx| {
+                                let path = if local {
+                                    std::env::home_dir()
+                                        .and_then(|p| p.into_os_string().into_string().ok())
+                                } else {
+                                    Some(".".to_owned())
+                                };
+                                if let Some(path) = path {
+                                    this.load(side, path, false, w, cx);
+                                }
+                            }),
+                        ),
+                    )
+                    .child(
+                        tool("up", I::ArrowUp, self.tr("上一级", "Parent folder"), true).on_click(
+                            cx.listener(move |this, _, w, cx| {
+                                if !folder.is_empty() {
+                                    this.load(side, side.parent(&folder), false, w, cx)
+                                }
+                            }),
+                        ),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .child(Input::new(&pane.path).rounded(px(9.))),
+                    )
+                    .when(!pane.listing.path.is_empty(), |line| {
+                        line.child(
+                            btn("copy-path", I::Copy, "")
+                                .tooltip(hint(format!(
+                                    "{} · {}",
+                                    self.tr("复制路径", "Copy path"),
+                                    pane.listing.path
+                                )))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    let path = this.pane(side).listing.path.clone();
+                                    cx.write_to_clipboard(ClipboardItem::new_string(path));
+                                    if !this.busy() && this.retry.is_none() {
+                                        this.status =
+                                            this.tr("目录路径已复制", "Folder path copied").into();
+                                        cx.notify();
+                                    }
+                                })),
+                        )
+                    })
+                    .child(
+                        tool(
                             "reload",
                             if pane.loading {
                                 I::LoaderCircle
                             } else {
                                 I::RefreshCw
                             },
-                            "",
+                            self.tr("刷新目录", "Refresh folder"),
+                            true,
                         )
                         .on_click(cx.listener(move |this, _, w, cx| this.reload(side, w, cx))),
                     ),
@@ -330,12 +430,17 @@ impl Files {
                 .child(div().flex_1().min_w_0().child(filter))
                 .when(!picker, |line| {
                     line.child(
-                        btn(
+                        tool(
                             "hidden",
                             if self.show_hidden { I::Eye } else { I::EyeOff },
-                            self.tr("隐藏项", "Hidden"),
+                            if self.show_hidden {
+                                self.tr("不显示隐藏项", "Hide hidden files")
+                            } else {
+                                self.tr("显示隐藏项", "Show hidden files")
+                            },
+                            compact,
                         )
-                        .when(self.show_hidden, |s| s.bg(rgb(0x254365)))
+                        .when(self.show_hidden, |s| s.bg(rgb(SELECTED)))
                         .on_click(cx.listener(|this, _, _, cx| this.toggle_hidden(cx))),
                     )
                 }),
@@ -343,7 +448,12 @@ impl Files {
         if self.mkdir == Some(side) {
             header = header.child(
                 row()
-                    .child(div().min_w_0().flex_1().child(Input::new(&self.new_name)))
+                    .child(
+                        div()
+                            .min_w_0()
+                            .flex_1()
+                            .child(Input::new(&self.new_name).rounded(px(9.))),
+                    )
                     .child(
                         btn(
                             "save-folder",
@@ -352,18 +462,30 @@ impl Files {
                         )
                         .on_click(cx.listener(|this, _, w, cx| this.create_folder(w, cx))),
                     )
-                    .child(btn("abort-folder", I::Close, "").on_click(cx.listener(
-                        |this, _, _, cx| {
+                    .child(
+                        tool(
+                            "abort-folder",
+                            I::Close,
+                            self.tr("取消新建", "Cancel new folder"),
+                            true,
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| {
                             this.mkdir = None;
                             cx.notify()
-                        },
-                    ))),
+                        })),
+                    ),
             );
         }
         header
     }
 
-    fn render_entry(&self, side: Side, i: usize, cx: &mut Context<Self>) -> AnyElement {
+    fn render_entry(
+        &self,
+        side: Side,
+        i: usize,
+        compact: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let pane = self.pane(side);
         let Some(entry) = pane.listing.entries.get(i) else {
             return div().into_any_element();
@@ -389,18 +511,23 @@ impl Files {
             Kind::Link => self.tr("链接", "Link").into(),
             _ => "—".into(),
         };
+        let timestamp = modified(meta.modified);
+        let selected = pane.selected == Some(i);
+        let detail_color = if selected { TEXT } else { MUTED };
         row()
             .id(("file", i))
+            .tooltip(hint(format!("{name}   ·   {amount}   ·   {timestamp}")))
             .w_full()
-            .h(px(34.))
-            .px_3()
-            .rounded_md()
-            .when(pane.selected == Some(i), |s| {
-                s.bg(rgb(0x254365)).text_color(rgb(0xffffff))
+            .h(px(36.))
+            .px_2()
+            .rounded(px(9.))
+            .when(selected, |s| {
+                s.bg(rgb(SELECTED)).font_weight(FontWeight::MEDIUM)
             })
             .when(enabled, |s| {
                 s.cursor_pointer()
-                    .when(pane.selected != Some(i), |s| s.hover(|s| s.bg(rgb(RAISED))))
+                    .when(!selected, |s| s.hover(|s| s.bg(rgb(PANEL))))
+                    .active(|s| s.bg(rgb(SELECTED)))
                     .on_drag(drag, |d, _, _, cx| cx.new(|_| d.clone()))
                     .on_click(cx.listener(move |this, e: &ClickEvent, w, cx| {
                         if this.pane(side).serial != serial {
@@ -416,17 +543,31 @@ impl Files {
             })
             .child(tinted(shape, tint, 16.))
             .child(div().min_w_0().flex_1().truncate().child(name))
-            .child(muted().w(px(78.)).text_right().child(amount))
             .child(
                 muted()
-                    .w(px(112.))
+                    .text_color(rgb(detail_color))
+                    .w(px(78.))
                     .text_right()
-                    .child(modified(meta.modified)),
+                    .child(amount),
+            )
+            .child(
+                muted()
+                    .text_color(rgb(detail_color))
+                    .w(px(date_width(compact)))
+                    .text_right()
+                    .child(if compact {
+                        timestamp
+                            .split_once(' ')
+                            .map(|(date, _)| date.to_owned())
+                            .unwrap_or(timestamp)
+                    } else {
+                        timestamp
+                    }),
             )
             .into_any_element()
     }
 
-    fn render_list(&self, side: Side, cx: &mut Context<Self>) -> AnyElement {
+    fn render_list(&self, side: Side, compact: bool, cx: &mut Context<Self>) -> AnyElement {
         let pane = self.pane(side);
         let filter = pane.filter.read(cx).value().to_lowercase();
         let entries = &pane.listing.entries;
@@ -455,6 +596,7 @@ impl Files {
         let count = matches.len();
         let mut headings = row()
             .px_3()
+            .bg(rgb(PANEL))
             .text_size(px(12.))
             .text_color(rgb(MUTED))
             .mb_1()
@@ -465,11 +607,23 @@ impl Files {
         for (sort, name, width) in [
             (Sort::Name, self.tr("名称", "Name"), 0.),
             (Sort::Size, self.tr("大小", "Size"), 78.),
-            (Sort::Modified, self.tr("修改时间", "Modified"), 112.),
+            (
+                Sort::Modified,
+                if compact {
+                    self.tr("日期", "Date")
+                } else {
+                    self.tr("修改时间", "Modified")
+                },
+                date_width(compact),
+            ),
         ] {
             let heading = row()
                 .id(("sort", sort as usize))
+                .h(px(26.))
+                .rounded(px(7.))
                 .cursor_pointer()
+                .hover(|s| s.bg(rgb(RAISED)).text_color(rgb(TEXT)))
+                .active(|s| s.bg(rgb(SELECTED)))
                 .when(width == 0., |s| s.flex_1())
                 .when(width > 0., |s| s.w(px(width)).justify_end())
                 .child(name)
@@ -526,7 +680,7 @@ impl Files {
                 cx.processor(move |this, range: Range<usize>, _, cx| {
                     range
                         .filter_map(|idx| matches.get(idx))
-                        .map(|&i| this.render_entry(side, i, cx))
+                        .map(|&i| this.render_entry(side, i, compact, cx))
                         .collect()
                 }),
             )
@@ -549,6 +703,33 @@ impl Files {
             footer += &format!(" · {:04o}", perms & 0o7777);
         }
         let upload = side == Side::Local;
+        let destination = self.pane(side.other());
+        let reason = if self.session.is_none() || destination.listing.path.is_empty() {
+            Some(self.tr("请先选择目标目录", "Select a destination folder first"))
+        } else if pane.loading || destination.loading || self.working {
+            Some(self.tr("请等待操作完成", "Wait for the current action to finish"))
+        } else if selected.is_none() {
+            Some(self.tr("请选择文件或文件夹", "Select a file or folder"))
+        } else {
+            None
+        };
+        let (arrow, label) = if upload {
+            (I::ArrowRight, self.tr("上传", "Upload"))
+        } else {
+            (I::ArrowLeft, self.tr("下载", "Download"))
+        };
+        let send = if let Some(reason) = reason {
+            button_base("send", arrow, label, MUTED)
+                .bg(rgb(RAISED))
+                .tooltip(hint(reason))
+        } else {
+            primary("send", arrow, label, false).on_click(cx.listener(move |this, _, w, cx| {
+                let pane = this.pane(side);
+                if let Some(e) = pane.selected.and_then(|i| pane.listing.entries.get(i)) {
+                    this.enqueue(side, pane.listing.path.clone(), e.name.clone(), w, cx)
+                }
+            }))
+        };
         col()
             .flex_1()
             .child(headings)
@@ -564,7 +745,7 @@ impl Files {
                     .border_color(rgb(BORDER))
                     .px_3()
                     .flex_shrink_0()
-                    .child(muted().flex_1().child(footer))
+                    .child(muted().flex_1().min_w_0().child(footer))
                     .when(
                         selected.is_some()
                             && !pane.loading
@@ -577,10 +758,11 @@ impl Files {
                                     && selected.is_some_and(|i| entries[i].meta.kind == Kind::File),
                                 |bar| {
                                     bar.child(
-                                        btn(
+                                        tool(
                                             "open",
                                             I::ExternalLink,
                                             self.tr("打开方式", "Open with"),
+                                            compact,
                                         )
                                         .on_click(
                                             cx.listener(move |this, _, w, cx| {
@@ -591,36 +773,19 @@ impl Files {
                                 },
                             )
                             .child(
-                                btn("delete", I::Trash, self.tr("删除", "Delete")).on_click(
-                                    cx.listener(move |this, _, w, cx| this.ask(side, true, w, cx)),
-                                ),
+                                tool("delete", I::Trash, self.tr("删除", "Delete"), compact)
+                                    .on_click(cx.listener(move |this, _, w, cx| {
+                                        this.ask(side, true, w, cx)
+                                    })),
                             )
                         },
                     )
-                    .child(
-                        btn(
-                            "send",
-                            if upload { I::ArrowRight } else { I::ArrowLeft },
-                            if upload {
-                                self.tr("上传", "Upload")
-                            } else {
-                                self.tr("下载", "Download")
-                            },
-                        )
-                        .bg(rgb(if selected.is_some() { PRIMARY } else { RAISED }))
-                        .on_click(cx.listener(move |this, _, w, cx| {
-                            let pane = this.pane(side);
-                            if let Some(e) = pane.selected.and_then(|i| pane.listing.entries.get(i))
-                            {
-                                this.enqueue(side, pane.listing.path.clone(), e.name.clone(), w, cx)
-                            }
-                        })),
-                    ),
+                    .child(send),
             )
             .into_any_element()
     }
 
-    fn render_pane(&self, side: Side, cx: &mut Context<Self>) -> AnyElement {
+    fn render_pane(&self, side: Side, compact: bool, cx: &mut Context<Self>) -> AnyElement {
         let picker = side == Side::Remote && self.session.is_none();
         let pane = self.pane(side);
         let mut panel = col()
@@ -635,11 +800,13 @@ impl Files {
             .bg(rgb(BG))
             .border_1()
             .border_color(rgb(BORDER))
-            .rounded(px(10.))
-            .child(self.render_header(side, cx));
+            .rounded(px(15.))
+            .child(self.render_header(side, compact, cx));
         if let Some(e) = &pane.error {
             panel = panel.child(
                 div()
+                    .id("pane-error")
+                    .tooltip(hint(e.clone()))
                     .p_2()
                     .text_color(rgb(AMBER))
                     .truncate()
@@ -665,7 +832,7 @@ impl Files {
                         "Type the exact name above to confirm",
                     )));
                 }
-                card = card.child(Input::new(&self.answer));
+                card = card.child(Input::new(&self.answer).rounded(px(9.)));
             }
             card = card.child(
                 row()
@@ -679,7 +846,7 @@ impl Files {
                         ),
                     )
                     .child(
-                        btn(
+                        primary(
                             "accept-action",
                             if p.delete { I::Trash } else { I::ExternalLink },
                             if p.delete {
@@ -687,15 +854,15 @@ impl Files {
                             } else {
                                 self.tr("打开", "Open")
                             },
+                            p.delete,
                         )
-                        .bg(rgb(if p.delete { 0xbd4050 } else { PRIMARY }))
                         .on_click(cx.listener(|this, _, w, cx| this.accept(w, cx))),
                     ),
             );
             panel = panel.child(enter("file-action", card));
         }
         panel
-            .child(self.render_list(side, cx))
+            .child(self.render_list(side, compact, cx))
             .drag_over::<DragFile>(move |style, d, _, _| {
                 if d.side != side {
                     style.border_color(rgb(BLUE))
@@ -744,11 +911,9 @@ impl Files {
                         ),
                     )
                     .child(
-                        btn("keep", I::Copy, self.tr("保留两份", "Keep both"))
-                            .bg(rgb(RAISED))
-                            .on_click(
-                                cx.listener(|this, _, _, cx| this.resolve(Decision::Both, cx)),
-                            ),
+                        primary("keep", I::Copy, self.tr("保留两份", "Keep both"), false).on_click(
+                            cx.listener(|this, _, _, cx| this.resolve(Decision::Both, cx)),
+                        ),
                     )
                     .when(*allow, |bar| {
                         bar.child(
@@ -863,16 +1028,20 @@ impl Files {
             } else {
                 self.status.clone()
             };
-            bar = bar
-                .child(tinted(I::Info, MUTED, 14.))
-                .child(muted().child(text));
+            bar = bar.child(tinted(I::Info, MUTED, 14.)).child(
+                muted()
+                    .id("file-status")
+                    .tooltip(hint(text.clone()))
+                    .child(text),
+            );
         }
         bar
     }
 }
 
 impl Render for Files {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let compact = window.viewport_size().width < px(860.);
         col()
             .size_full()
             .text_color(rgb(TEXT))
@@ -884,11 +1053,11 @@ impl Render for Files {
                     .min_h_0()
                     .flex_1()
                     .w_full()
-                    .px_2()
-                    .pt_2()
-                    .gap_2()
-                    .child(self.render_pane(Side::Local, cx))
-                    .child(self.render_pane(Side::Remote, cx)),
+                    .px_3()
+                    .pt_3()
+                    .gap_3()
+                    .child(self.render_pane(Side::Local, compact, cx))
+                    .child(self.render_pane(Side::Remote, compact, cx)),
             )
             .child(enter(
                 if self

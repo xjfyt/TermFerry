@@ -451,6 +451,11 @@ impl Session {
         establish(config, stream, keepalive, Some(self.clone())).await
     }
 
+    /// Compare the live transport, not the host name or authentication scope.
+    pub fn same_transport(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+
     pub fn is_closed(&self) -> bool {
         self.0.transport.is_closed()
     }
