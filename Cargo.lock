@@ -8675,7 +8675,7 @@ dependencies = [
 
 [[package]]
 name = "termferry-desktop"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "anyhow",
  "gpui-kit",
@@ -8693,7 +8693,7 @@ dependencies = [
 
 [[package]]
 name = "termferry-files"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "anyhow",
  "cc",
@@ -8713,40 +8713,44 @@ dependencies = [
 
 [[package]]
 name = "termferry-forms"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "chrono",
  "gpui-kit",
  "termferry-icons",
  "termferry-model",
+ "termferry-ssh",
  "termferry-vault",
+ "zeroize",
 ]
 
 [[package]]
 name = "termferry-gateway"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "anyhow",
  "axum",
+ "futures-util",
  "reqwest",
  "serde",
  "serde_json",
  "termferry-ssh",
  "termferry-web",
  "tokio",
+ "tokio-tungstenite",
  "uuid",
 ]
 
 [[package]]
 name = "termferry-icons"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "gpui-kit",
 ]
 
 [[package]]
 name = "termferry-model"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "serde",
  "serde_json",
@@ -8754,8 +8758,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "termferry-record-crypto"
+version = "0.3.2"
+dependencies = [
+ "anyhow",
+ "base64 0.22.1",
+ "chacha20poly1305",
+ "crypto_box",
+ "hex",
+ "hkdf 0.12.4",
+ "rand_core 0.6.4",
+ "sha2 0.10.9",
+ "zeroize",
+]
+
+[[package]]
 name = "termferry-server"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "anyhow",
  "axum",
@@ -8769,6 +8788,7 @@ dependencies = [
  "sha2 0.10.9",
  "sqlx",
  "subtle",
+ "termferry-record-crypto",
  "termferry-web",
  "tokio",
  "tower",
@@ -8779,7 +8799,7 @@ dependencies = [
 
 [[package]]
 name = "termferry-settings"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "anyhow",
  "gpui-kit",
@@ -8794,7 +8814,7 @@ dependencies = [
 
 [[package]]
 name = "termferry-ssh"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "anyhow",
  "getrandom 0.4.4",
@@ -8806,7 +8826,7 @@ dependencies = [
 
 [[package]]
 name = "termferry-terminal"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "alacritty_terminal",
  "anyhow",
@@ -8822,41 +8842,47 @@ dependencies = [
 
 [[package]]
 name = "termferry-vault"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
- "chacha20poly1305",
- "crypto_box",
  "dirs 6.0.0",
  "hex",
- "hkdf 0.12.4",
  "keyring",
+ "libc",
  "open",
- "rand_core 0.6.4",
  "reqwest",
  "rusqlite",
  "serde",
  "serde_json",
  "sha2 0.10.9",
+ "tempfile",
  "termferry-model",
+ "termferry-record-crypto",
  "tokio",
  "url",
  "uuid",
+ "windows-sys 0.61.2",
  "zeroize",
 ]
 
 [[package]]
 name = "termferry-web"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
+ "anyhow",
  "axum",
+ "base64 0.22.1",
  "serde",
+ "serde_json",
  "sha2 0.10.9",
  "sqlx",
  "subtle",
+ "termferry-model",
+ "termferry-record-crypto",
  "tokio",
  "uuid",
+ "zeroize",
 ]
 
 [[package]]

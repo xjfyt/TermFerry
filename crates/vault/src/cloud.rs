@@ -24,11 +24,19 @@ struct Session {
 
 #[derive(Deserialize)]
 pub(crate) struct RemoteDevice {
+    #[serde(default)]
+    managed_ready: bool,
+    #[serde(default)]
+    managed_public: Option<String>,
+    #[serde(default)]
+    delegated: bool,
     id: String,
     name: String,
     public_key: String,
     status: String,
     envelope: Option<String>,
+    #[serde(default)]
+    delegated_envelope: Option<String>,
     pub(crate) vault_id: String,
     pub(crate) epoch: String,
 }
@@ -214,6 +222,11 @@ impl Store {
         );
         let auth = self.register(server, name, session).await?;
         self.refresh(&auth).await?;
+        // A successful managed sign-in includes the first pull, even when the
+        // periodic worker is backing off after an expired session.
+        if self.status().approved {
+            self.sync_locked().await?;
+        }
         self.0.wake.notify_one();
         Ok(())
     }
@@ -233,7 +246,7 @@ impl Store {
                 Zeroizing::new(p.master.unwrap_or_else(random)),
             )
         };
-        let body = json!({"id":id,"name":name,"platform":std::env::consts::OS,
+        let body = json!({"managed_v1":true,"id":id,"name":name,"platform":std::env::consts::OS,
             "arch":std::env::consts::ARCH,"version":env!("CARGO_PKG_VERSION"),"public_key":pk,
             "device_secret":secret, "recovery_hash":hex::encode(Sha256::digest(proof(&master).as_bytes())),
             "envelope":seal(&pk,&master)?});
@@ -300,20 +313,69 @@ impl Store {
                 "Device or vault changed"
             );
             if d.status == "pending" {
-                ensure!(p.master.is_none(), "Device is no longer trusted");
+                ensure!(!p.unlocked(), "Device is no longer trusted");
                 return Ok(d);
             }
             ensure!(d.status == "trusted", "Device unavailable");
-            p.master.is_none()
+            !p.unlocked() || p.delegated_key.is_some() != d.delegated
         };
         if needs_key {
             self.update(|p| {
                 auth.check(p)?;
-                let envelope = d
-                    .envelope
-                    .as_deref()
-                    .context("Missing device key envelope")?;
-                p.master = Some(unseal(&p.private, envelope)?);
+                let envelope = if d.delegated {
+                    &d.delegated_envelope
+                } else {
+                    &d.envelope
+                }
+                .as_deref()
+                .context("Missing device key envelope")?;
+                let received = Zeroizing::new(unseal(&p.private, envelope)?);
+                ensure!(
+                    p.master.is_none() || !d.delegated,
+                    "Unexpected device downgrade"
+                );
+                if d.delegated {
+                    p.delegated_key = Some(*received);
+                } else {
+                    if let Some(key) = p.delegated_key {
+                        ensure!(
+                            key == crypto::derive(&received, b"records"),
+                            "Wrong recovery key"
+                        );
+                        p.delegated_key.zeroize();
+                    }
+                    p.master = Some(*received);
+                }
+                Ok(())
+            })?;
+        }
+        let mut ready = d.managed_ready;
+        if !ready
+            && !d.delegated
+            && let Some(public_key) = &d.managed_public
+        {
+            // A self-hosted managed account delegates only its records key.
+            // The recovery secret, local unlock key and device private key never leave.
+            let records = Zeroizing::new({
+                let db = self.db();
+                auth.check(&db.profile)?;
+                db.profile.records_key().context("Device is locked")?
+            });
+            let envelope = seal(public_key, &records)?;
+            send(
+                self.0
+                    .http
+                    .post(format!("{}/v1/devices/managed", auth.server))
+                    .bearer_auth(&auth.token)
+                    .json(&json!({"envelope":envelope})),
+            )
+            .await?;
+            ready = true;
+        }
+        if self.db().profile.managed != ready {
+            self.update(|p| {
+                auth.check(p)?;
+                p.managed = ready;
                 Ok(())
             })?;
         }

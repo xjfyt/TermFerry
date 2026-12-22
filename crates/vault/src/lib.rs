@@ -1,6 +1,7 @@
 //! Local-first encrypted storage for a personal TermFerry profile.
 mod cloud;
 mod crypto;
+mod device_key;
 mod sync;
 
 use anyhow::{Context, Result, ensure};
@@ -41,6 +42,17 @@ struct Database {
     last_sync: i64,
 }
 
+/// Counts for current, non-deleted local versions. A previous remote
+/// revision is not evidence that the latest local edit reached the server.
+#[derive(Default, Debug, PartialEq)]
+pub struct SyncCounts {
+    pub hosts: (usize, usize),
+    pub groups: (usize, usize),
+    pub identities: (usize, usize),
+    pub excluded: usize,
+    pub paused: usize,
+}
+
 #[derive(Clone, Default, Serialize, Deserialize)]
 struct Item {
     current: Option<Record>,
@@ -63,6 +75,10 @@ struct Profile {
     account: String,
     token: String,
     master: Option<Key>,
+    #[serde(default)]
+    delegated_key: Option<Key>,
+    #[serde(default)]
+    managed: bool,
     vault: String,
     epoch: String,
     cursor: i64,
@@ -77,11 +93,22 @@ impl Drop for Profile {
         self.private.zeroize();
         self.secret.zeroize();
         self.master.zeroize();
+        self.delegated_key.zeroize();
         self.token.zeroize();
     }
 }
 
 impl Profile {
+    fn unlocked(&self) -> bool {
+        self.master.is_some() || self.delegated_key.is_some()
+    }
+    fn records_key(&self) -> Option<Key> {
+        self.master
+            .as_ref()
+            .map(|m| crypto::derive(m, b"records"))
+            .or(self.delegated_key)
+    }
+
     fn fresh() -> Self {
         Self {
             id: Uuid::new_v4().to_string(),
@@ -92,10 +119,12 @@ impl Profile {
             account: String::new(),
             token: String::new(),
             master: None,
+            delegated_key: None,
+            managed: false,
             vault: String::new(),
             epoch: String::new(),
             cursor: 0,
-            sync_secrets: false,
+            sync_secrets: true,
             items: BTreeMap::new(),
             prefs: BTreeMap::new(),
         }
@@ -121,6 +150,8 @@ pub struct Device {
 
 #[derive(Clone, Default)]
 pub struct Status {
+    pub managed: bool,
+    pub delegated: bool,
     pub server: String,
     pub device_id: String,
     pub name: String,
@@ -147,14 +178,22 @@ impl Store {
             .context("No local data directory")?;
         std::fs::create_dir_all(&root)?;
         let conn = Connection::open(root.join("vault.sqlite3"))?;
-        Self::init(conn, false)
+        let keys = dirs::data_local_dir()
+            .context("No local app data directory")?
+            .join("TermFerry Device Keys");
+        Self::init(conn, Some(&keys), device_key::legacy)
     }
 
     pub fn ephemeral() -> Result<Self> {
-        Self::init(Connection::open_in_memory()?, true)
+        Self::init(Connection::open_in_memory()?, None, device_key::legacy)
     }
 
-    fn init(mut sqlite: Connection, ephemeral: bool) -> Result<Self> {
+    fn init(
+        mut sqlite: Connection,
+        keys: Option<&std::path::Path>,
+        legacy: impl FnOnce(&str) -> Result<Zeroizing<Key>>,
+    ) -> Result<Self> {
+        let ephemeral = keys.is_none();
         sqlite.busy_timeout(Duration::from_secs(3))?;
         sqlite.execute_batch(
             "CREATE TABLE IF NOT EXISTS profile (
@@ -177,27 +216,26 @@ impl Store {
             )
             .optional()?;
         let (key, version, profile) = if let Some((handle, version, bytes)) = row {
-            let secret=Zeroizing::new(keyring::Entry::new("TermFerry",&handle)?.get_password()
-                .context("Cannot access vault key. Restore the system keychain or use a new profile.")?);
-            let key = Zeroizing::new(crypto::parse(&secret)?);
+            let file = device_key::DeviceKey::open(
+                keys.context("Missing device key directory")?,
+                &handle,
+            )?;
+            let (key, migrate) = file.load(&handle, legacy)?;
             let clear = crypto::decrypt(&key, b"TermFerry profile v1", &bytes)?;
             let profile: Profile =
                 serde_json::from_slice(&clear).context("Unsupported local vault format")?;
+            // Never persist a legacy secret until a real snapshot authenticates
+            // and parses. Leave the old entry and database untouched for rollback.
+            if migrate {
+                file.install(&key)?;
+            }
             (key, version, profile)
         } else {
-            let handle = Uuid::new_v4().to_string();
+            let handle = format!("local-v1:{}", Uuid::new_v4());
             let key = Zeroizing::new(random());
             let profile = Profile::fresh();
-            if !ephemeral {
-                let entry = keyring::Entry::new("TermFerry", &handle)?;
-                let secret = Zeroizing::new(encoded(*key));
-                entry
-                    .set_password(&secret)
-                    .context("System credential storage is unavailable")?;
-                ensure!(
-                    Zeroizing::new(entry.get_password()?) == secret,
-                    "Could not verify keychain storage"
-                );
+            if let Some(keys) = keys {
+                device_key::DeviceKey::open(keys, &handle)?.install(&key)?;
             }
             tx.execute(
                 "INSERT INTO profile VALUES (1,?1,1,?2)",
@@ -276,32 +314,43 @@ impl Store {
         })
     }
 
+    /// Compare and insert inside a single snapshot update. Concurrent first
+    /// connections may approve the same key, never two different keys.
+    pub fn trust_host(&self, key: termferry_model::KnownHost) -> Result<bool> {
+        let trusted = self.update(|profile| {
+            let mut known = false;
+            for item in profile.items.values() {
+                if let Some(Record {
+                    data: RecordData::KnownHost(k),
+                    ..
+                }) = &item.current
+                    && k.host.eq_ignore_ascii_case(&key.host)
+                    && k.port == key.port
+                {
+                    if k.fingerprint != key.fingerprint {
+                        return Ok(false);
+                    }
+                    known = true;
+                }
+            }
+            if !known {
+                put_record(profile, &Record::new(RecordData::KnownHost(key)))?;
+            }
+            Ok(true)
+        })?;
+        if trusted {
+            self.0.wake.notify_one();
+        }
+        Ok(trusted)
+    }
+
     pub fn put(&self, record: &Record) -> Result<()> {
         self.put_many(std::slice::from_ref(record))
     }
     pub fn put_many(&self, records: &[Record]) -> Result<()> {
         self.update(|profile| {
             for record in records {
-                ensure!(
-                    !record.id.is_empty() && record.id.len() <= 128,
-                    "Invalid record ID"
-                );
-                let item = profile.items.entry(record.id.clone()).or_default();
-                if let Some(current) = &item.current {
-                    ensure!(
-                        std::mem::discriminant(&current.data)
-                            == std::mem::discriminant(&record.data),
-                        "Record type changed"
-                    );
-                }
-                item.current = Some(record.clone());
-                item.sensitive = record.sensitive();
-                item.local = record.local_only()
-                    || matches!(&record.data,RecordData::Identity(i) if !i.key_path.is_empty());
-                item.dirty = !item.local;
-                if let Some(c) = &mut item.conflict {
-                    c.local = item.current.clone();
-                }
+                put_record(profile, record)?;
             }
             Ok(())
         })?;
@@ -311,6 +360,9 @@ impl Store {
     pub fn delete(&self, id: &str) -> Result<()> {
         self.update(|p| {
             if let Some(item) = p.items.get_mut(id) {
+                if item.current.is_none() {
+                    return Ok(());
+                }
                 if item.local && item.revision == 0 && item.flight.is_none() {
                     p.items.remove(id);
                 } else {
@@ -366,6 +418,35 @@ impl Store {
         self.0.wake.notify_one();
         Ok(())
     }
+    pub fn sync_counts(&self) -> SyncCounts {
+        let db = self.db();
+        let mut counts = SyncCounts::default();
+        for item in db.profile.items.values() {
+            let Some(record) = &item.current else {
+                continue;
+            };
+            let counter = match &record.data {
+                RecordData::Host(_) => &mut counts.hosts,
+                RecordData::Group(_) => &mut counts.groups,
+                RecordData::Identity(_) => &mut counts.identities,
+                _ => continue,
+            };
+            counter.1 += 1;
+            if item.local {
+                counts.excluded += 1;
+            } else if item.revision > 0
+                && !item.dirty
+                && item.flight.is_none()
+                && item.conflict.is_none()
+            {
+                counter.0 += 1;
+            } else if item.sensitive && !db.profile.sync_secrets {
+                counts.paused += 1;
+            }
+        }
+        counts
+    }
+
     pub fn status(&self) -> Status {
         let db = self.db();
         let p = &db.profile;
@@ -374,7 +455,9 @@ impl Store {
             device_id: p.id.clone(),
             name: p.name.clone(),
             logged_in: !p.token.is_empty(),
-            approved: p.master.is_some() && !p.token.is_empty(),
+            approved: p.unlocked() && !p.token.is_empty(),
+            managed: p.managed,
+            delegated: p.delegated_key.is_some(),
             pairing_code: pairing(&public(&p.private)),
             pending: p
                 .items
@@ -402,22 +485,181 @@ impl Store {
     }
 }
 
+fn put_record(profile: &mut Profile, record: &Record) -> Result<()> {
+    ensure!(
+        !record.id.is_empty() && record.id.len() <= 128,
+        "Invalid record ID"
+    );
+    let item = profile.items.entry(record.id.clone()).or_default();
+    if let Some(current) = &item.current {
+        if current == record {
+            return Ok(());
+        }
+        ensure!(
+            std::mem::discriminant(&current.data) == std::mem::discriminant(&record.data),
+            "Record type changed"
+        );
+    }
+    item.current = Some(record.clone());
+    item.sensitive = record.sensitive();
+    item.local = record.local_only()
+        || matches!(&record.data,RecordData::Identity(i) if !i.key_path.is_empty());
+    item.dirty = !item.local;
+    if let Some(c) = &mut item.conflict {
+        c.local = item.current.clone();
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use termferry_model::Group;
     #[test]
-    fn upload_credentials_is_opt_in_and_paths_stay_local() -> Result<()> {
+    fn simultaneous_trust_checks_only_pin_one_key() -> Result<()> {
+        let vault = Store::ephemeral()?;
+        let pin = |fp: &str| termferry_model::KnownHost {
+            host: "demo.invalid".into(),
+            port: 22,
+            fingerprint: fp.into(),
+        };
+        let (first, second) = std::thread::scope(|s| {
+            let first = s.spawn(|| vault.trust_host(pin("first")));
+            let second = s.spawn(|| vault.trust_host(pin("second")));
+            (first.join().unwrap(), second.join().unwrap())
+        });
+        let first = first?;
+        assert_ne!(first, second?);
+        assert!(vault.trust_host(pin(if first { "first" } else { "second" }))?);
+        assert_eq!(vault.list()?.len(), 1);
+        Ok(())
+    }
+    fn never_prompt(_: &str) -> Result<Zeroizing<Key>> {
+        panic!("Unexpected access to system credential storage")
+    }
+
+    #[test]
+    fn new_profile_reopens_without_credentials_and_never_resets_on_key_loss() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let path = temp.path().join("vault.sqlite3");
+        let keys = temp.path().join("keys");
+        let open = || Store::init(Connection::open(&path)?, Some(&keys), never_prompt);
+        let record = Record::new(RecordData::Identity(Default::default()));
+        open()?.put(&record)?;
+        for _ in 0..3 {
+            assert!(open()?.list()?.contains(&record));
+        }
+        let key = std::fs::read_dir(&keys)?.next().unwrap()?.path();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(key.metadata()?.permissions().mode() & 0o777, 0o600);
+            assert_eq!(keys.metadata()?.permissions().mode() & 0o777, 0o700);
+            std::fs::set_permissions(&key, std::fs::Permissions::from_mode(0o644))?;
+            assert!(open().is_err());
+            std::fs::set_permissions(&key, std::fs::Permissions::from_mode(0o600))?;
+        }
+        let saved = std::fs::read(&key)?;
+        std::fs::write(&key, [0; 32])?;
+        assert!(open().is_err());
+        std::fs::remove_file(&key)?;
+        assert!(open().is_err());
+        assert!(!key.exists());
+        let backup = tempfile::NamedTempFile::new_in(&keys)?;
+        std::fs::write(backup.path(), saved)?;
+        backup.persist(&key)?;
+        assert!(open()?.list()?.contains(&record));
+        Ok(())
+    }
+
+    #[test]
+    fn legacy_migration_authenticates_before_install_and_preserves_rollback() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let path = temp.path().join("old.sqlite3");
+        let keys = temp.path().join("keys");
+        let handle = Uuid::new_v4().to_string();
+        let original = random();
+        let mut profile = Profile::fresh();
+        let record = Record::new(RecordData::Identity(Default::default()));
+        put_record(&mut profile, &record)?;
+        let encrypted = snapshot(&original, &profile)?;
+        {
+            let conn = Connection::open(&path)?;
+            conn.execute_batch("CREATE TABLE profile(singleton INTEGER PRIMARY KEY,handle TEXT,version INTEGER,data BLOB);")?;
+            conn.execute(
+                "INSERT INTO profile VALUES(1,?1,42,?2)",
+                params![handle, encrypted],
+            )?;
+        }
+        assert!(
+            Store::init(Connection::open(&path)?, Some(&keys), |_| anyhow::bail!(
+                "denied"
+            ))
+            .is_err()
+        );
+        assert!(
+            Store::init(Connection::open(&path)?, Some(&keys), |_| Ok(
+                Zeroizing::new(random())
+            ))
+            .is_err()
+        );
+        assert_eq!(std::fs::read_dir(&keys)?.count(), 0);
+        let migrated = Store::init(Connection::open(&path)?, Some(&keys), |h| {
+            assert_eq!(h, handle);
+            Ok(Zeroizing::new(original))
+        })?;
+        assert!(migrated.list()?.contains(&record));
+        drop(migrated);
+        let reopened = Store::init(Connection::open(&path)?, Some(&keys), never_prompt)?;
+        assert!(reopened.list()?.contains(&record));
+        let db = reopened.db();
+        assert_eq!(db.version, 42);
+        assert_eq!(
+            db.sqlite
+                .query_row("SELECT data FROM profile", [], |r| r.get::<_, Vec<u8>>(0))?,
+            encrypted
+        );
+        let file = device_key::DeviceKey::open(&keys, &handle)?;
+        assert!(file.install(&random()).is_err());
+        assert!(file.load(&handle, never_prompt)?.0.as_ref() == original);
+        assert!(device_key::DeviceKey::open(&keys, "../other").is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn upload_credentials_can_be_paused_and_paths_stay_local() -> Result<()> {
         let store = Store::ephemeral()?;
+        assert!(store.status().sync_secrets);
+        store.set_sync_secrets(false)?;
         let secret = Record::new(RecordData::Identity(Default::default()));
         let local = Record::new(RecordData::Identity(termferry_model::Identity {
             key_path: "local/key".into(),
             ..Default::default()
         }));
+        let id = secret.id.clone();
         store.put_many(&[secret, local])?;
+        assert_eq!(
+            store.sync_counts(),
+            SyncCounts {
+                identities: (0, 2),
+                paused: 1,
+                excluded: 1,
+                ..Default::default()
+            }
+        );
         assert_eq!(store.status().pending, 0);
         store.set_sync_secrets(true)?;
         assert_eq!(store.status().pending, 1);
+        assert_eq!(store.sync_counts().paused, 0);
+        {
+            let mut db = store.db();
+            let item = db.profile.items.get_mut(&id).unwrap();
+            item.revision = 4;
+            assert!(item.dirty);
+        }
+        assert_eq!(store.sync_counts().identities, (0, 2));
+        store.db().profile.items.get_mut(&id).unwrap().dirty = false;
+        assert_eq!(store.sync_counts().identities, (1, 2));
         store.set_sync_secrets(false)?;
         assert_eq!(store.status().pending, 0);
         Ok(())

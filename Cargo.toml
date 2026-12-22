@@ -2,12 +2,12 @@
 resolver = "3"
 members = [
   "apps/desktop", "apps/server", "apps/gateway",
-  "crates/model", "crates/icons", "crates/ssh", "crates/terminal", "crates/vault",
+  "crates/record-crypto", "crates/model", "crates/icons", "crates/ssh", "crates/terminal", "crates/vault",
   "crates/files", "crates/forms", "crates/settings", "crates/web",
 ]
 
 [workspace.package]
-version = "0.3.1"
+version = "0.3.2"
 edition = "2024"
 license = "MIT"
 rust-version = "1.100"

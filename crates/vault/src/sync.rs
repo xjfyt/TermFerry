@@ -1,6 +1,5 @@
 use super::*;
 use crate::cloud::Auth;
-use anyhow::bail;
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD as B64};
 use std::{
     collections::BTreeSet,
@@ -104,6 +103,74 @@ fn acknowledge(item: &mut Item, revision: i64, remote: &Option<Record>) {
     item.dirty = !item.local && item.current != *remote;
 }
 
+fn eligible(item: &Item, secrets: bool) -> bool {
+    item.dirty && !item.local && item.conflict.is_none() && (!item.sensitive || secrets)
+}
+
+fn is_pin(record: &Option<Record>) -> bool {
+    matches!(
+        record.as_ref().map(|r| &r.data),
+        Some(RecordData::KnownHost(_))
+    )
+}
+
+fn can_fork(item: &Item) -> bool {
+    // A clean conflict is a deliberate snapshot-restore decision. Neither
+    // trust decisions nor per-machine credentials can be turned into copies.
+    item.dirty
+        && !item.local
+        && item.revision > 0
+        && !is_pin(&item.current)
+        && item.conflict.as_ref().is_some_and(|c| !is_pin(&c.remote))
+}
+
+// Keep the committed ID authoritative. When two versions diverged, preserve
+// the edit not represented by that ID as a *new* record. Only the new copy
+// enters the outbox, so peers never recursively overwrite each other's edits.
+fn fork_conflict(p: &mut Profile, id: &str) -> Result<()> {
+    let item = p.items.get_mut(id).context("Missing conflict")?;
+    if !can_fork(item) {
+        return Ok(());
+    }
+    let conflict = item.conflict.take().context("Missing conflict")?;
+    let local = item.current.take();
+    item.current = conflict.remote;
+    item.sensitive = item.current.as_ref().is_some_and(Record::sensitive);
+    item.flight = None;
+    item.dirty = false;
+    if local == item.current {
+        return Ok(());
+    }
+    if let Some(mut copy) = local {
+        copy.id = Uuid::new_v4().to_string();
+        let label = format!("{} · ⧉ {}", copy.label(), &copy.id[..8]);
+        match &mut copy.data {
+            RecordData::Host(h) => h.label = label,
+            RecordData::Identity(i) => i.label = label,
+            RecordData::Group(g) => g.label = label,
+            RecordData::Forward(f) => f.label = label,
+            RecordData::Snippet(s) => s.label = label,
+            _ => anyhow::bail!("Cannot automatically copy a local-only record"),
+        }
+        ensure!(!p.items.contains_key(&copy.id), "Duplicate conflict ID");
+        put_record(p, &copy)?;
+    }
+    Ok(())
+}
+
+fn migrate_conflicts(p: &mut Profile) -> Result<()> {
+    let ids: Vec<_> = p
+        .items
+        .iter()
+        .filter(|(_, item)| can_fork(item))
+        .map(|(id, _)| id.clone())
+        .collect();
+    for id in ids {
+        fork_conflict(p, &id)?;
+    }
+    Ok(())
+}
+
 fn merge(p: &mut Profile, change: &Change, key: &Key, rebuild: bool) -> Result<()> {
     let m = &change.mutation;
     let id = &m.record_id;
@@ -120,13 +187,7 @@ fn merge(p: &mut Profile, change: &Change, key: &Key, rebuild: bool) -> Result<(
         acknowledge(item, change.revision, &remote);
         return Ok(());
     }
-    let fingerprint = matches!(
-        remote.as_ref().map(|r| &r.data),
-        Some(RecordData::KnownHost(_))
-    ) || matches!(
-        item.current.as_ref().map(|r| &r.data),
-        Some(RecordData::KnownHost(_))
-    );
+    let fingerprint = is_pin(&remote) || is_pin(&item.current);
     let collision = remote != item.current
         && (item.dirty
             || item.local
@@ -141,6 +202,13 @@ fn merge(p: &mut Profile, change: &Change, key: &Key, rebuild: bool) -> Result<(
             local: item.current.clone(),
             remote,
         });
+        if rebuild {
+            // Preserve the manual decision across restarts. Choosing local
+            // explicitly in Store::resolve places it back into the outbox.
+            item.dirty = false;
+        } else {
+            fork_conflict(p, id)?;
+        }
     } else {
         item.conflict = None;
         item.sensitive = remote.as_ref().is_some_and(Record::sensitive);
@@ -171,6 +239,7 @@ fn rebuild_profile(
         }
         item.flight = None;
         if item.revision != 0 && item.current.is_some() {
+            item.dirty = false;
             item.conflict = Some(Conflict {
                 id: id.clone(),
                 local: item.current.clone(),
@@ -188,30 +257,53 @@ impl Store {
     pub fn start_background(&self) -> tokio::task::JoinHandle<()> {
         let weak = Arc::downgrade(&self.0);
         tokio::spawn(async move {
+            use tokio::time::{Instant, sleep, sleep_until};
             let mut delay = 1;
+            let mut deadline = Instant::now() + Duration::from_secs(delay);
             while let Some(inner) = weak.upgrade() {
+                // A fixed deadline prevents repeated local-only edits from
+                // starving the periodic pull. Respect backoff during outages.
                 tokio::select! {
-                    _=tokio::time::sleep(Duration::from_secs(delay))=>{},
-                    _=inner.wake.notified()=>{},
+                    _=sleep_until(deadline)=>{},
+                    _=inner.wake.notified(), if delay<=2=>{
+                        sleep(Duration::from_millis(150)).await;
+                        let db=inner.database.lock().unwrap_or_else(|e|e.into_inner());
+                        if Instant::now()<deadline && db.last_sync!=0 && db.profile.unlocked()
+                            && !db.profile.items.values().any(|i|eligible(i,db.profile.sync_secrets)) {
+                            continue;
+                        }
+                    },
                 }
                 if Arc::strong_count(&inner) == 1 {
                     break;
                 }
                 let store = Store(inner);
+                delay = delay.max(2);
+                deadline = Instant::now() + Duration::from_secs(2);
                 if store.db().profile.token.is_empty() {
+                    delay = 2;
                     continue;
                 }
-                delay = if store.sync().await.is_ok() {
+                // Do not queue another sync behind a manual sync or login.
+                let Ok(_guard) = store.0.sync_gate.try_lock() else {
+                    continue;
+                };
+                delay = if store.sync_locked().await.is_ok() {
                     2
                 } else {
                     (delay * 2).min(60)
                 };
+                deadline = Instant::now() + Duration::from_secs(delay);
             }
         })
     }
 
     pub async fn sync(&self) -> Result<()> {
         let _guard = self.0.sync_gate.lock().await;
+        self.sync_locked().await
+    }
+
+    pub(crate) async fn sync_locked(&self) -> Result<()> {
         let result = self.sync_inner().await;
         let mut db = self.db();
         let error = result.as_ref().err().map(|e| e.to_string());
@@ -219,7 +311,7 @@ impl Store {
             self.0.changes.fetch_add(1, Ordering::Release);
         }
         db.error = error;
-        if result.is_ok() && db.profile.master.is_some() {
+        if result.is_ok() && db.profile.unlocked() {
             db.last_sync = SystemTime::now()
                 .duration_since(UNIX_EPOCH)
                 .unwrap_or_default()
@@ -231,29 +323,44 @@ impl Store {
     async fn sync_inner(&self) -> Result<()> {
         let auth = self.session()?;
         let device = self.refresh(&auth).await?;
-        let (key, cursor, epoch) = {
+        let key = {
             let db = self.db();
             auth.check(&db.profile)?;
-            let Some(ref master) = db.profile.master else {
+            let Some(records_key) = db.profile.records_key() else {
                 return Ok(());
             };
-            (
-                Zeroizing::new(crypto::derive(master, b"records")),
-                db.profile.cursor,
-                db.profile.epoch.clone(),
-            )
+            Zeroizing::new(records_key)
         };
         let base = format!("{}/v1/vaults/{}", auth.server, device.vault_id);
-        self.pull(
-            &auth,
-            &base,
-            &key,
-            &device.epoch,
-            cursor,
-            device.epoch != epoch,
-        )
-        .await?;
-        self.push(&auth, &base, &key).await
+        // A peer can commit between our pull and push. Reconcile and retry
+        // once in this cycle, then let bounded backoff handle sustained races.
+        for _ in 0..2 {
+            let (cursor, epoch) = {
+                let db = self.db();
+                auth.check(&db.profile)?;
+                (db.profile.cursor, db.profile.epoch.clone())
+            };
+            self.pull(
+                &auth,
+                &base,
+                &key,
+                &device.epoch,
+                cursor,
+                epoch != device.epoch,
+            )
+            .await?;
+            let legacy = self.db().profile.items.values().any(can_fork);
+            if legacy {
+                self.update(|p| {
+                    auth.check(p)?;
+                    migrate_conflicts(p)
+                })?;
+            }
+            if self.push(&auth, &base, &key).await? {
+                return Ok(());
+            }
+        }
+        anyhow::bail!("Concurrent changes. Sync will retry.")
     }
 
     async fn pull(
@@ -265,12 +372,12 @@ impl Store {
         mut after: i64,
         mut rebuild: bool,
     ) -> Result<()> {
-        let mut all = Vec::new();
-        let mut bound = None;
-        let mut snapshot_epoch = epoch.to_owned();
         if rebuild {
             after = 0;
         }
+        let mut all = Vec::new();
+        let mut bound = None;
+        let mut snapshot_epoch = epoch.to_owned();
         loop {
             let endpoint = if rebuild { "snapshot" } else { "changes" };
             let mut req = self
@@ -346,18 +453,13 @@ impl Store {
         Ok(())
     }
 
-    async fn push(&self, auth: &Auth, base: &str, key: &Key) -> Result<()> {
+    async fn push(&self, auth: &Auth, base: &str, key: &Key) -> Result<bool> {
         let ids: Vec<_> = {
             let db = self.db();
             db.profile
                 .items
                 .iter()
-                .filter(|(_, i)| {
-                    i.dirty
-                        && !i.local
-                        && i.conflict.is_none()
-                        && (!i.sensitive || db.profile.sync_secrets)
-                })
+                .filter(|(_, i)| eligible(i, db.profile.sync_secrets))
                 .map(|(id, _)| id.clone())
                 .take(64)
                 .collect()
@@ -368,11 +470,7 @@ impl Store {
                 let Some(item) = p.items.get_mut(&id) else {
                     return Ok(None);
                 };
-                if item.local
-                    || !item.dirty
-                    || item.conflict.is_some()
-                    || (item.sensitive && !p.sync_secrets)
-                {
+                if !eligible(item, p.sync_secrets) {
                     return Ok(None);
                 }
                 if item.flight.is_none() {
@@ -389,9 +487,11 @@ impl Store {
                 .json(&m)
                 .send()
                 .await?;
-            if response.status() == reqwest::StatusCode::CONFLICT {
-                self.0.wake.notify_one();
-                bail!("Remote edit detected. Refreshing conflicts.")
+            if matches!(
+                response.status(),
+                reqwest::StatusCode::CONFLICT | reqwest::StatusCode::GONE
+            ) {
+                return Ok(false);
             }
             let rev = response
                 .error_for_status()?
@@ -408,11 +508,16 @@ impl Store {
                         .is_some_and(|f| f.operation_id == m.operation_id)
                 {
                     acknowledge(item, rev, &m.read(&p.vault, key)?);
+                    // Only skip our echo if there is no gap for another
+                    // computer's intervening revision.
+                    if p.cursor.checked_add(1) == Some(rev) {
+                        p.cursor = rev;
+                    }
                 }
                 Ok(())
             })?;
         }
-        Ok(())
+        Ok(true)
     }
 }
 
@@ -470,12 +575,105 @@ mod tests {
                 false,
             )
         })?;
-        assert_eq!(store.conflicts()?.len(), 1);
-        store.resolve("x", false)?;
-        assert_eq!(store.list()?[0].label(), "other");
-        assert_eq!(store.status().pending, 0);
+        assert!(store.conflicts()?.is_empty());
+        let records = store.list()?;
+        assert_eq!(records.len(), 2);
+        assert!(records.contains(&group("x", "other")));
+        assert!(
+            records
+                .iter()
+                .any(|r| r.id != "x" && r.label().starts_with("later · ⧉ "))
+        );
+        assert_eq!(store.status().pending, 1);
         Ok(())
     }
+    #[test]
+    fn existing_conflicts_are_migrated_only_once() -> Result<()> {
+        let mut p = Profile::fresh();
+        let local = group("id", "unsent");
+        let remote = group("id", "committed");
+        p.items.insert(
+            "id".into(),
+            Item {
+                revision: 2,
+                dirty: true,
+                current: Some(local.clone()),
+                conflict: Some(Conflict {
+                    id: "id".into(),
+                    local: Some(local),
+                    remote: Some(remote.clone()),
+                }),
+                ..Default::default()
+            },
+        );
+        migrate_conflicts(&mut p)?;
+        migrate_conflicts(&mut p)?;
+        assert_eq!(p.items.len(), 2);
+        assert!(p.items["id"].current.as_ref() == Some(&remote));
+        assert!(p.items["id"].conflict.is_none());
+        assert_eq!(p.items.values().filter(|i| i.dirty).count(), 1);
+        Ok(())
+    }
+
+    #[test]
+    fn remote_delete_preserves_dirty_edit_without_reviving_the_id() -> Result<()> {
+        let mut p = Profile::fresh();
+        let key = random();
+        put_record(&mut p, &group("id", "edited"))?;
+        let m = Mutation::prepare("id", &Item::default(), "", "", &key)?;
+        let change = Change {
+            mutation: m,
+            revision: 19,
+        };
+        merge(&mut p, &change, &key, false)?;
+        merge(&mut p, &change, &key, false)?;
+        assert!(p.items["id"].current.is_none());
+        assert!(!p.items["id"].dirty);
+        assert_eq!(p.items.len(), 2);
+        assert!(p.items.values().any(|i| {
+            i.dirty
+                && i.current
+                    .as_ref()
+                    .is_some_and(|r| r.label().starts_with("edited · ⧉ "))
+        }));
+        Ok(())
+    }
+
+    #[test]
+    fn simultaneous_pin_change_remains_manual() -> Result<()> {
+        let mut p = Profile::fresh();
+        let key = random();
+        let pin = |fingerprint: &str| Record {
+            id: "pin".into(),
+            data: RecordData::KnownHost(termferry_model::KnownHost {
+                host: "test.invalid".into(),
+                port: 22,
+                fingerprint: fingerprint.into(),
+            }),
+        };
+        let local = pin("local");
+        put_record(&mut p, &local)?;
+        let other = Item {
+            current: Some(pin("remote")),
+            ..Default::default()
+        };
+        let m = Mutation::prepare("pin", &other, "", "", &key)?;
+        merge(
+            &mut p,
+            &Change {
+                mutation: m,
+                revision: 2,
+            },
+            &key,
+            false,
+        )?;
+        migrate_conflicts(&mut p)?;
+        assert_eq!(p.items.len(), 1);
+        assert!(p.items["pin"].current.as_ref() == Some(&local));
+        assert!(p.items["pin"].conflict.is_some());
+        Ok(())
+    }
+
     #[test]
     fn rollback_requires_a_choice_and_preserves_pending_edits() -> Result<()> {
         let mut profile = Profile::fresh();
