@@ -1,4 +1,4 @@
-import { ArrowRight, CircleUserRound, CloudOff, Languages, LogOut, MonitorSmartphone, Plus, RefreshCw, ScrollText, Server, ShieldCheck, SquareTerminal, X } from 'lucide'
+import { ArrowRight, CloudOff, Languages, LogOut, MonitorSmartphone, Plus, RefreshCw, ScrollText, Server, ShieldCheck, SquareTerminal, X } from 'lucide'
 import { ApiError, authenticate, request, type Account, type Audit, type Device, type Target } from './api'
 import { Session } from './session'
 import { button, el, icon, showDialog, t, toggleLanguage, wordmark } from './ui'
@@ -143,10 +143,8 @@ async function load() {
     if (key === page) btn.setAttribute('aria-current', 'page')
     nav.append(btn)
   }
-  const badge = el('bdi', 'truncate', account.subject)
-  badge.title = account.subject
   side.replaceChildren(nav, el('div', 'side-tools', language(),
-    el('div', 'user', icon(CircleUserRound), badge, button(t('退出登录', 'Sign out'), LogOut, logout, 'solo'))))
+    button(t('退出登录', 'Sign out'), LogOut, logout, 'solo')))
   const refresh = () => void load()
   if (page === 'account') return accountView(pageBody, account, logout)
   pageBody.replaceChildren(heading(page), el('p', 'hint loading', t('正在加载…', 'Loading…')))

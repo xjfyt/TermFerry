@@ -13,13 +13,15 @@ export class Session {
   private readonly viewport = el('div', 'viewport')
   private readonly toolbar = el('div', 'term-toolbar')
   private readonly fit = new FitAddon()
+  private readonly motion = window.matchMedia('(prefers-reduced-motion: reduce)')
   private readonly term = new Terminal({
     fontFamily: 'ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace',
-    fontSize: 15, lineHeight: 1.12, cursorBlink: true,
+    fontSize: 15, lineHeight: 1.12, cursorBlink: !this.motion.matches,
     scrollback: 5000, disableStdin: true,
-    theme: { background: '#111420', foreground: '#dfe6f7', cursor: '#69dcca', selectionBackground: '#44588b' },
+    theme: { background: '#151821', foreground: '#e8edf7', cursor: '#69dcca', selectionBackground: '#44588b' },
     linkHandler: { activate() {} }
   })
+  private readonly updateMotion = () => { this.term.options.cursorBlink = !this.motion.matches }
   private readonly observer = new ResizeObserver(() => this.resize())
   private readonly encoder = new TextEncoder()
   private socket?: WebSocket
@@ -31,6 +33,7 @@ export class Session {
 
   constructor(readonly target: Target, private readonly changed: () => void,
     private readonly close: () => void, private readonly retry: (refresh: boolean) => void) {
+    this.motion.addEventListener('change', this.updateMotion)
     this.panel.append(this.toolbar, this.viewport)
     this.term.loadAddon(this.fit)
     this.term.parser.registerOscHandler(52, () => true)
@@ -187,6 +190,7 @@ export class Session {
   dispose() {
     this.disposed = true
     clearTimeout(this.timeout)
+    this.motion.removeEventListener('change', this.updateMotion)
     this.observer.disconnect()
     this.socket?.close()
     this.term.dispose()
