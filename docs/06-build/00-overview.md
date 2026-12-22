@@ -46,6 +46,8 @@ python3 packaging/desktop.py
 
 ## 三、打包与发布边界
 
+桌面品牌图标使用 [Orbit 矢量源](../../assets/TermFerry.svg)。macOS 和 Linux 从 [1024 像素 PNG](../../assets/TermFerry.png) 取图，Windows 资源与压缩包使用 [多尺寸 ICO](../../assets/TermFerry.ico)。修改时同步三份。仅更新资源不会刷新已经安装的应用。
+
 工作流使用 [GitHub 托管运行器](https://docs.github.com/en/actions/reference/runners/github-hosted-runners)和固定提交的外部 Action，默认只有仓库读取权限。源文件与依赖锁随提交保存，运行器与基础镜像标签可能滚动更新。硬件加速、输入法、签名和两周日用观察未由 CI 自动证明。正式分发前需要额外审核发行证书、公证、第三方许可、凭据恢复和实际升级结果。
 
 ---

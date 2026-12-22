@@ -56,6 +56,22 @@
 
 转发必须主动启动。每条规则最多 64 条并发流，停止时一并取消。动态转发的本机端口可能被同机其他进程访问，使用完毕应关闭。远程申请超时后无法确认分配状态，会断开所在传输连接以避免远端遗留监听。
 
+### 1、按需采样
+
+[会话侧栏](../../apps/desktop/src/session_panel.rs)绑定当前终端实体。打开[资源监控](../../apps/desktop/src/monitor.rs)后，每次从相同 SSH 连接新开独立 exec 通道调用一次 [Session::resource_sample](../../crates/ssh/src/resources.rs)。上一次成功后等待两秒，最多保留 31 个点。采样失败暂停，重试时丢弃旧基线，关闭时取消任务。不安装代理，不要求 sudo，不收集进程参数，数据只保留在客户端内存。终端 PTY 不会收到采样命令或输出。
+
+| 指标 | 来源与边界 |
+|---|---|
+| CPU 和负载 | Linux /proc/stat 总计数差分，idle 和 iowait 计为空闲。/proc/loadavg 提供 1、5、15 分钟均值 |
+| 内存和磁盘 | MemTotal 减 MemAvailable，根分区读取 `df -Pk /`。容器内结果可能反映宿主机 |
+| 上下行和运行时间 | /proc/net/dev 汇总除 lo 外的接口，包含虚拟网卡，可能重复计量。按 /proc/uptime 差计算速率。接口集合改变或计数回退时跳过对应差分 |
+
+固定探针依赖 sh、uname、awk、df 和 procfs，每次限制 3 秒、16 KiB、64 个通道消息。非 Linux 主机不保证运行这些工具，禁用 exec 的账号只使用终端或 SFTP。监控不经过同步服务和 Web 网关。
+
+### 2、终端目录报告
+
+[目录观察器](../../crates/terminal/src/cwd.rs)被动解析 SSH 输出的 OSC 7 和 OSC 1337 CurrentDir。只接受通过校验的绝对 UTF-8 路径，长度上限 4096 字节。原始字节照常送入终端。终端程序也能发送报告，报告不提供身份验证，绝不根据 URI 切换主机或拼接命令。DCS 包裹的报告会被跳过。面板行为见[文件模块](05-files.md)。
+
 ## 四、复现与验收
 
 [回环夹具](../../crates/ssh/tests/loopback.rs)使用临时密钥和回环 TCP 端口，不调用外部 shell 或用户凭据。执行 `cargo test -p termferry-ssh` 检查错误指纹阻断、密码和密钥认证、交互挑战、同连接多通道、首屏、退出状态、SFTP 初始化、转发生命周期与 SOCKS5 协商。
