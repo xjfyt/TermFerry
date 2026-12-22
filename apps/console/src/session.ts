@@ -1,7 +1,9 @@
 import { dimensions, inputChunks, parseControl, socketURL, trustFrame, type HostKey, type Login } from './protocol'
+import { terminalOptions } from './appearance'
+import { badge } from './artwork'
 import { Terminal } from '@xterm/xterm'
 import { FitAddon } from '@xterm/addon-fit'
-import { CircleStop, RotateCw, ZoomIn, ZoomOut, ShieldCheck } from 'lucide'
+import { CircleStop, RotateCw, ZoomIn, ZoomOut, SquareTerminal, ShieldCheck } from 'lucide'
 import '@xterm/xterm/css/xterm.css'
 import { ApiError, remote, request, targetPath, type Target } from './api'
 import { button, el, eventLabel, icon, showDialog, t } from './ui'
@@ -13,15 +15,9 @@ export class Session {
   private readonly viewport = el('div', 'viewport')
   private readonly toolbar = el('div', 'term-toolbar')
   private readonly fit = new FitAddon()
-  private readonly motion = window.matchMedia('(prefers-reduced-motion: reduce)')
-  private readonly term = new Terminal({
-    fontFamily: 'ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace',
-    fontSize: 15, lineHeight: 1.12, cursorBlink: !this.motion.matches,
-    scrollback: 5000, disableStdin: true,
-    theme: { background: '#151821', foreground: '#e8edf7', cursor: '#69dcca', selectionBackground: '#44588b' },
-    linkHandler: { activate() {} }
-  })
-  private readonly updateMotion = () => { this.term.options.cursorBlink = !this.motion.matches }
+  private readonly term: Terminal
+  private readonly progress = el('div','progress')
+  private readonly route = el('div','route')
   private readonly observer = new ResizeObserver(() => this.resize())
   private readonly encoder = new TextEncoder()
   private socket?: WebSocket
@@ -37,13 +33,19 @@ export class Session {
   constructor(readonly target: Target, private readonly changed: () => void,
     private readonly close: () => void, private readonly retry: (refresh: boolean) => void,
     private readonly refreshTargets: () => void) {
-    this.motion.addEventListener('change', this.updateMotion)
+    const options = terminalOptions(target)
+    this.term = new Terminal({ ...options, linkHandler: { activate() {} } })
+    this.panel.style.background = options.theme.background
+    this.route.append(el('span','source',icon(SquareTerminal,24)),el('span','wire'))
+    if (target.jump_icon != null) this.route.append(badge(target.jump_icon), el('span','wire'))
+    this.route.append(badge(target.icon))
+    this.progress.append(this.route, el('h2','truncate',target.label),el('bdi','hint truncate',remote(target)), this.prompt)
     this.prompt.hidden = true
     this.prompt.role = 'region'
     this.prompt.onkeydown = event => {
       if (event.key === 'Escape') this.finish('host_key_rejected')
     }
-    this.panel.append(this.toolbar, this.prompt, this.viewport)
+    this.panel.append(this.toolbar, this.viewport, this.progress)
     this.term.loadAddon(this.fit)
     this.term.parser.registerOscHandler(52, () => true)
     this.term.parser.registerOscHandler(8, () => true)
@@ -87,7 +89,7 @@ export class Session {
   private size() { return { cols: this.term.cols, rows: this.term.rows } }
 
   private resize() {
-    if (this.disposed || this.viewport.clientWidth < 40 || !this.viewport.clientHeight) return
+    if (!this.term.element || this.disposed || this.viewport.clientWidth < 40 || !this.viewport.clientHeight) return
     const size = this.fit.proposeDimensions()
     if (size) {
       const { cols, rows } = dimensions(size.cols, size.rows)
@@ -100,8 +102,8 @@ export class Session {
     if (active) {
       this.resize()
       if (this.pending) this.prompt.querySelector<HTMLElement>('input:not([readonly]), button')?.focus()
-      else this.term.focus()
-    } else {
+      else if(this.live) this.term.focus()
+    } else if (this.term.element) {
       this.term.blur()
     }
   }
@@ -217,10 +219,28 @@ export class Session {
     else this.prompt.replaceChildren()
     const label = this.live ? eventLabel('opened') : this.pending ? eventLabel('verifying')
       : this.status === 'opening' ? eventLabel('connecting') : eventLabel(this.reason)
+    this.progress.hidden = this.live
+    this.toolbar.hidden = !this.live
+    this.route.classList.toggle('running', this.status === 'opening')
+    this.viewport.style.visibility = this.live ? 'visible' : 'hidden'
+    if (!this.live) {
+      if (this.pending) return
+      this.prompt.hidden = false
+      const failed = this.status === 'closed'
+      const action = failed
+        ? button(this.reason === 'target_changed' ? t('刷新主机','Refresh hosts') : t('重试','Retry'),
+          RotateCw, () => this.retry(this.reason === 'target_changed'), 'primary')
+        : button(t('取消连接','Cancel connection'), null, () => this.finish('closed'), 'muted-btn')
+      const status = failed ? label : this.socket?.readyState === WebSocket.OPEN
+        ? t('正在建立 SSH 会话…','Opening the SSH session…') : t('正在检查登录信息…','Checking login details…')
+      this.prompt.replaceChildren(el('p', failed ? 'error' : 'hint',status),
+        el('div','actions', ...(failed ? [button(t('关闭','Close'),null,this.close,'muted-btn')] : []),action))
+      return
+    }
     const details = el('span', 'endpoint truncate', remote(this.target))
     details.title = remote(this.target)
     const zoom = (delta: number) => {
-      this.term.options.fontSize = Math.min(26, Math.max(10, (this.term.options.fontSize ?? 15) + delta))
+      this.term.options.fontSize = Math.min(48, Math.max(9, (this.term.options.fontSize ?? 20) + delta))
       this.resize()
       this.term.focus()
     }
@@ -228,19 +248,21 @@ export class Session {
       el('span', 'state ' + this.status, label), details,
       button(t('缩小', 'Zoom out'), ZoomOut, () => zoom(-1), 'solo'),
       button(t('放大', 'Zoom in'), ZoomIn, () => zoom(1), 'solo'),
-      this.status === 'closed'
-        ? button(this.reason === 'target_changed' ? t('刷新主机', 'Refresh hosts') : t('重新连接', 'Reconnect'),
-          RotateCw, () => this.retry(this.reason === 'target_changed'), 'muted-btn')
-        : button(t('断开', 'Disconnect'), CircleStop, this.close, 'subtle-danger')
+      button(t('断开', 'Disconnect'), CircleStop, this.close, 'subtle-danger')
     )
   }
 
   async start() {
-    this.term.open(this.viewport)
-    this.observer.observe(this.viewport)
-    this.show(true)
     this.armTimeout(45000)
     try {
+      // Measure after loading the same font used by the desktop. xterm lineHeight
+      // multiplies the browser's measured line box, not the font size itself.
+      const px = this.term.options.fontSize ?? 20
+      await document.fonts.load(px + 'px "Source Code Pro"').catch(() => {})
+      if (this.disposed || this.status !== 'opening') return
+      this.term.open(this.viewport)
+      this.observer.observe(this.viewport)
+      this.resize()
       if (!this.target.version) return this.finish('target_changed')
       const ticket = await request<{ ticket: string }>(targetPath(this.target) + '/tickets', 'POST', { version: this.target.version })
       if (this.disposed || this.status !== 'opening') return
@@ -250,6 +272,7 @@ export class Session {
       socket.onopen = () => {
         if (!this.disposed && socket.readyState === WebSocket.OPEN)
           socket.send(JSON.stringify({ ticket: ticket.ticket, ...this.size() }))
+        if (!this.disposed && this.status === 'opening') this.render()
       }
       socket.onmessage = e => {
         if (this.disposed || this.status === 'closed') return
@@ -292,7 +315,6 @@ export class Session {
   dispose() {
     this.disposed = true
     clearTimeout(this.timeout)
-    this.motion.removeEventListener('change', this.updateMotion)
     this.observer.disconnect()
     this.socket?.close()
     this.prompt.replaceChildren()

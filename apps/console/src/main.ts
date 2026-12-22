@@ -1,9 +1,11 @@
 import { ArrowRight, CloudOff, Languages, LogOut, MonitorSmartphone, Plus, RefreshCw, ScrollText, Server, ShieldCheck, SquareTerminal, X } from 'lucide'
 import { ApiError, authenticate, request, type Account, type Audit, type Device, type Target } from './api'
+import { badge, mask } from './artwork'
 import { Session } from './session'
 import { button, el, icon, showDialog, t, toggleLanguage, wordmark } from './ui'
 import { accountView, activity, devices, empty, heading, HostsView, pageTitle, type Page } from './views'
 import './style.css'
+import './desktop.css'
 
 const app = document.querySelector<HTMLElement>('#app')!
 const tabs = el('div', 'tabs')
@@ -15,7 +17,7 @@ const hosts = new HostsView(connect, target => {
   for (const s of sessions) if (s.target.id === target.id) closeTab(s)
   void load()
 })
-const topBar = el('header', '', wordmark(), tabs)
+const topBar = el('header', '', tabs)
 let account: Account | null = null
 let active: Session | null = null
 let page: Page = 'hosts'
@@ -86,12 +88,13 @@ function openPage(next: Page) {
 }
 
 function renderTabs() {
-  const home = button(t('控制台', 'Console'), Server, () => activate(null), 'tab' + (!active ? ' current' : ''))
+  const home = button(t('连接管理', 'Connections'), null, () => activate(null), 'tab' + (!active ? ' current' : ''))
+  home.prepend(mask('connections'))
   tabs.replaceChildren(home)
   for (const s of sessions) {
     const tab = button('', null, () => activate(s))
     tab.title = s.target.label
-    tab.append(el('span', 'dot ' + s.state), el('bdi', 'truncate', s.target.label))
+    tab.append(badge(s.target.icon), el('bdi', 'truncate', s.target.label))
     tabs.append(el('div', s === active ? 'tab current' : 'tab', tab,
       button(t('关闭', 'Close') + ' ' + s.target.label, X, () => confirmClose(s), 'solo close-tab')))
   }
@@ -141,8 +144,8 @@ function connect(target: Target) {
   sessions.add(session)
   app.append(session.panel)
   shell.hidden = true
-  void session.start()
   activate(session)
+  void session.start()
 }
 
 async function load() {
@@ -157,6 +160,7 @@ async function load() {
   side.replaceChildren(nav, el('div', 'side-tools', language(),
     button(t('退出登录', 'Sign out'), LogOut, logout, 'solo')))
   const refresh = () => void load()
+  pageBody.classList.toggle('directory', page === 'hosts')
   if (page === 'account') return accountView(pageBody, account, logout)
   pageBody.replaceChildren(heading(page), el('p', 'hint loading', t('正在加载…', 'Loading…')))
   try {

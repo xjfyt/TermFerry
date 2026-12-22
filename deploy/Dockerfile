@@ -1,9 +1,11 @@
 # syntax=docker/dockerfile:1
 FROM node:24-bookworm-slim AS console
-WORKDIR /ui
+WORKDIR /src/apps/console
 COPY apps/console/package*.json ./
 RUN --mount=type=cache,target=/root/.npm npm ci --ignore-scripts --no-audit --no-fund
 COPY apps/console/ ./
+COPY crates/icons/assets/ /src/crates/icons/assets/
+COPY assets/SourceCodePro-*.ttf assets/LICENSE-SourceCodePro /src/assets/
 RUN npm run build
 
 FROM rust:1.100.1-bookworm AS build
@@ -27,7 +29,7 @@ STOPSIGNAL SIGINT
 
 FROM runtime AS server
 COPY --from=build /out/server ./server
-COPY --from=console /ui/dist ./console
+COPY --from=console /src/apps/console/dist ./console
 ENV TF_BIND=0.0.0.0:8080 TF_CONSOLE_DIR=/opt/termferry/console
 EXPOSE 8080
 HEALTHCHECK --interval=15s --timeout=4s --start-period=20s --retries=3 \

@@ -1,0 +1,92 @@
+/* Host directory and connection tabs follow the native logical-pixel geometry. */
+@font-face {
+  font-family: "Source Code Pro"; font-weight: 400; font-display: swap;
+  src: url("../../../assets/SourceCodePro-Regular.ttf") format("truetype");
+}
+@font-face {
+  font-family: "Source Code Pro"; font-weight: 700; font-display: swap;
+  src: url("../../../assets/SourceCodePro-Bold.ttf") format("truetype");
+}
+.workspace { background: var(--chrome); }
+.body { min-width: 0; min-height: 0; background: #1c2031; border-radius: 16px 0 0; }
+.body.directory { display: flex; flex-direction: column; overflow: hidden; padding: 0; background: var(--chrome); }
+.search { height: 36px; flex: none; margin: 8px 8px 0; padding: 0 6px 0 10px; background: var(--field); border-radius: 11px; }
+.search input { min-width: 0; flex: 1; padding: 0; }
+.search input::placeholder, .search svg { color: var(--muted); }
+.search:focus-within svg { color: white; }
+.search .primary { height: 24px; padding: 0 12px; border-radius: 9px; font-size: 13px; }
+.search .primary:disabled { background: #ffffff12; color: var(--muted); opacity: 1; box-shadow: none; }
+.directory-tools, .filters, .breadcrumb, .section-label { display: flex; align-items: center; gap: 8px; }
+.directory-tools { flex: none; min-height: 61px; padding: 10px 12px 6px; gap: 4px; }
+.directory-tools svg { width: 16px; height: 16px; }
+.directory-tools button { height: 30px; padding: 0 10px; color: white; border-radius: 10px; }
+.directory-tools .solo { padding: 0 8px; min-width: 32px; }
+.sync-info { background: var(--selected); }
+.filters { margin-left: auto; gap: 4px; }
+.availability { font-size: 13px; height: 30px; padding: 0 8px; border-radius: 10px; }
+.tag-filter { position: relative; display: grid; place-items: center; height: 30px; width: 32px; border-radius: 9px; }
+.tag-filter select { position: absolute; inset: 0; width: 100%; opacity: 0; }
+.tag-filter:is(:hover,:focus-within) { background: var(--selected); }
+.rows { flex: 1; min-height: 0; overflow: auto; overscroll-behavior: contain; padding: 25px 30px 30px; border-radius: 16px 0 0; background: #1c2031; scrollbar-width: thin; scrollbar-color: #555b70 transparent; }
+.rows > * + * { margin-top: 13px; }
+.breadcrumb button { padding: 5px 8px; color: var(--blue); }
+.section-label { line-height: 22px; font-size: 14px; font-weight: 600; }
+.section-label .count { font-size: 12px; }
+.host-grid { display: grid; grid-template-columns: repeat(auto-fill,minmax(min(300px,100%),1fr)); gap: 13px 12px; }
+.list .host-grid { grid-template-columns: minmax(0,1fr); gap: 5px; }
+.host, .folder { display: flex; align-items: center; height: 60px; background: var(--card); border-radius: 15px; min-width: 0; }
+.list :is(.host,.folder) { height: 49px; }
+.host .connect, .folder { height: 100%; min-width: 0; justify-content: flex-start; gap: 10px; padding: 0 12px; text-align: left; border-radius: 15px; flex: 1; }
+button.folder { height: 60px; }
+.host .connect { padding-right: 0; }
+.host .connect:hover:not(:disabled) { background: none; }
+.host:is(:hover,:focus-within), button.folder:hover:not(:disabled) { background: #32384d; }
+.host:has(:focus-visible) { box-shadow: inset 0 0 0 2px var(--primary); }
+.host .connect:focus-visible { outline: none; }
+.host .solo { margin: 0 7px 0 3px; opacity: 0; transition: opacity .14s; }
+.host:is(:hover,:focus-within) .solo { opacity: 1; }
+@media (hover:none) { .host .solo { opacity: 1; } }
+.host-grid .name { flex: 1; gap: 1px; font-weight: 500; font-size: 14px; line-height: 20px; letter-spacing: normal; }
+.host-grid .hint { font-size: 11px; line-height: 16px; }
+.glyph { display: block; width: 16px; height: 16px; flex: none; }
+.badge { --size: 40px; display: grid; width: var(--size); height: var(--size); place-items: center; flex: none; border-radius: 30%; }
+.badge .glyph { grid-area: 1 / 1; width: var(--scale); height: var(--scale); }
+.list .badge { --size: 30px; }
+.tab .badge { --size: 20px; }
+.term-toolbar { flex: none; min-height: 42px; padding: 4px 10px; gap: 4px; }
+.term-toolbar .solo { padding: 6px; }
+.viewport { margin: 8px; }
+.progress { position: absolute; inset: 0; overflow: auto; display: flex; flex-direction: column; align-items: center; padding: 20px; background: #1c2031; text-align: center; }
+.progress::before, .progress::after { content: ''; flex: 1; }
+.progress > * { flex: none; max-width: 100%; }
+.progress > h2 { font-size: 25px; font-weight: 600; }
+.progress > .hint { margin-top: 7px; font-size: 14px; }
+.route { display: flex; align-items: center; width: 225px; height: 140px; }
+.route:has(.badge + .wire) { width: 310px; }
+.route .source { flex: none; display: grid; place-items: center; width: 46px; height: 46px; border-radius: 13px; background: var(--card); color: var(--muted); border: 1px solid var(--selected); }
+.route .badge { position: relative; --size: 46px; }
+.route .badge:last-child { --size: 64px; }
+.wire { position: relative; flex: 1; height: 2px; background: var(--selected); }
+.running .wire::after { content: ''; position: absolute; inset: -2px auto auto 0; width: 6px; height: 6px; background: var(--blue); border-radius: 50%; }
+.host-verification { width: 500px; margin: 20px auto 0; }
+.host-verification .actions { margin-top: 16px; }
+.verify-card { text-align: left; padding: 16px; border-radius: 14px; border: 0; box-shadow: none; }
+.verify-card .actions { justify-content: flex-end; }
+@keyframes travel { 0% { left: 0; opacity: 0; } 50% { opacity: 1; } 100% { left: 100%; opacity: 0; } }
+@keyframes ripple { to { transform: scale(2.1); opacity: 0; } }
+@media (prefers-reduced-motion: no-preference) {
+  .running .wire::after { animation: travel 1.55s infinite linear; box-shadow: -6px 0 0 -1px #84b7ff99, -11px 0 0 -2px #84b7ff66; }
+  .running .badge:last-child::after { content: ''; position: absolute; inset: 0; border-radius: 50%; box-shadow: 0 0 0 2px #2196f34d; animation: ripple 1.55s infinite; }
+  .host-grid { animation: appear .18s ease-out; }
+}
+@media(max-width:700px) {
+  .rows { padding: 18px 12px; }
+  .directory-tools { padding: 6px 8px; min-height: 48px; flex-wrap: wrap; }
+  .directory-tools .filters { gap: 1px; }
+  .sync-info { font-size: 12px; }
+  .term-toolbar .endpoint { min-width: 0; }
+  .route { height: 96px; }
+}
+@media(max-width:380px) {
+  .directory-tools .sync-info { display: none; }
+}

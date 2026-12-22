@@ -3,6 +3,9 @@ import { t } from './ui'
 export type Account = { subject: string, csrf: string, kind: 'web' | 'desktop' }
 export type Target = {
   id: string, label: string, group: string, host: string, port: number,
+  group_id?: string | null, tags?: string[], icon?: string, jump_icon?: string | null,
+  terminal?: { theme:string, font:string, font_size:number, bright_bold:boolean },
+  colors?: { background:number, foreground:number, cursor:number, ansi:number[] },
   username: string, fingerprint: string, version: string, managed: boolean, available: boolean, can_prompt?: boolean
 }
 export type Device = {

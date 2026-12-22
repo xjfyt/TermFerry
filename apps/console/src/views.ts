@@ -1,5 +1,6 @@
-import { directory, type Availability } from './directory'
-import { ArrowDownAZ, ArrowUpAZ, ChevronRight, KeyRound, Ellipsis, Folder, Info, LayoutGrid, Link2Off, List, Monitor, Pencil, RefreshCw, Search, Server, ShieldCheck, ShieldOff, SquareTerminal, X } from 'lucide'
+import { badge } from './artwork'
+import { directory, groupKey, detail, type Availability } from './directory'
+import { ArrowDownAZ, ArrowUpAZ, ChevronRight, Tags, Ellipsis, Info, LayoutGrid, Link2Off, List, Monitor, Pencil, RefreshCw, Search, Server, ShieldCheck, ShieldOff, X } from 'lucide'
 import { remote, request, targetPath, type Account, type Audit, type Device, type Target } from './api'
 import { button, date, el, eventLabel, icon, showDialog, t, type Icon } from './ui'
 
@@ -25,24 +26,10 @@ function pair(name: string, value: string) {
 
 type SyncSummary = { records: number, last_sync: number | null }
 
-function syncOverview(targets: Target[], devices: () => void) {
-  const last = el('span', 'hint', t('正在读取同步状态…', 'Checking sync…'))
-  const ready = targets.filter(target => target.available !== false).length
-  const overview = el('div', 'sync-overview',
-    el('span', 'sync-metric', icon(Server, 16), t('主机 ', 'Hosts '), el('strong', '', String(targets.length))),
-    el('span', 'sync-metric', icon(KeyRound, 16), t('已有凭据 ', 'With credentials '), el('strong', '', String(ready))),
-    el('div', 'sync-when', last, button(t('登录设备', 'Devices'), Monitor, devices)))
-  void request<SyncSummary>('sync-summary').then(summary => {
-    last.textContent = summary.last_sync
-      ? t('同步记录 ', 'Records ') + summary.records + t(' · 上次同步 ', ' · Last sync ') + date(summary.last_sync)
-      : t('还没有同步记录', 'No sync recorded yet')
-  }).catch(() => { last.textContent = t('暂时无法获取同步状态', 'Sync status unavailable') })
-  return overview
-}
-
 export class HostsView {
   private search = ''
   private group = ''
+  private tag = ''
   private list = false
   private descending = false
   private availability: Availability = 'all'
@@ -58,7 +45,7 @@ export class HostsView {
   reset() {
     this.targets = this.matches = []
     this.availability = 'all'
-    this.group = this.search = this.input.value = ''
+    this.tag = this.group = this.search = this.input.value = ''
     this.rows.replaceChildren()
     this.filter.replaceChildren()
   }
@@ -66,13 +53,15 @@ export class HostsView {
   focus() { this.input.focus(); this.input.select() }
 
   private launchFirst() {
+    if (!this.search.trim()) return
     if (this.matches.length === 1) this.launchTarget(this.matches[0])
     else this.rows.querySelector<HTMLButtonElement>('.connect')?.focus()
   }
 
   mount(container: HTMLElement, targets: Target[], refresh: () => void, showDevices: () => void) {
     this.targets = targets
-    if (!targets.some(x => x.group === this.group)) this.group = ''
+    if (!targets.some(x => x.tags?.includes(this.tag))) this.tag = ''
+    if (!targets.some(x => groupKey(x) === this.group)) this.group = ''
     this.input = el('input')
     this.input.type = 'search'
     this.input.autocomplete = 'off'
@@ -100,7 +89,7 @@ export class HostsView {
     }
     this.launch = button(t('连接', 'Connect'), null, () => this.launchFirst(), 'primary')
     this.filter = el('div', 'filters')
-    const searchbar = el('div', 'search', icon(Search, 19), this.input, el('kbd', '', '/'), this.launch)
+    const searchbar = el('div', 'search', icon(Search, 16), this.input, this.launch)
     this.rows = el('div', 'rows')
     this.rows.onkeydown = e => {
       if (e.isComposing || !(e.target instanceof HTMLButtonElement)) return
@@ -115,9 +104,16 @@ export class HostsView {
       e.preventDefault()
       cards[(index + (e.key === 'ArrowUp' ? -1 : 1) + cards.length) % cards.length]?.focus()
     }
-    container.replaceChildren(heading('hosts', refresh), syncOverview(targets, showDevices))
-    if (targets.length) container.append(searchbar, this.filter)
-    container.append(this.rows)
+    const summary = button(t('主机 ', 'Hosts ') + targets.length, Server, showDevices, 'sync-info')
+    const count = targets.filter(host => host.available).length
+    summary.title = t('已有凭据 ', 'With credentials ') + count
+    void request<SyncSummary>('sync-summary').then(info => {
+      summary.title += t(' · 同步记录 ', ' · Records ') + info.records
+      if (info.last_sync) summary.title += t(' · 上次同步 ', ' · Last sync ') + date(info.last_sync)
+    }).catch(() => {})
+    const tools = el('div', 'directory-tools', summary,
+      button(t('刷新', 'Refresh'), RefreshCw, refresh, 'solo'), this.filter)
+    container.replaceChildren(searchbar, tools, this.rows)
     this.draw()
   }
 
@@ -146,54 +142,63 @@ export class HostsView {
     filter.add(new Option(t('缺少凭据', 'Missing credentials'), 'missing'))
     filter.value = this.availability
     filter.onchange = () => { this.availability = filter.value as Availability; this.draw() }
-    const { matches, groups } = directory(this.targets, this.group, this.search, this.availability, this.descending)
+    const tags = el('select')
+    tags.setAttribute('aria-label', t('标签', 'Tags'))
+    tags.add(new Option(t('全部标签', 'All tags'), ''))
+    for (const label of new Set(this.targets.flatMap(h => h.tags ?? []))) tags.add(new Option(label, label))
+    tags.value = this.tag
+    tags.onchange = () => { this.tag = tags.value; this.draw() }
+    const tagButton = el('label', 'tag-filter', icon(Tags,16), tags)
+    tagButton.title = this.tag || t('标签', 'Tags')
+    const { matches, groups } = directory(this.targets, this.group, this.search, this.availability, this.descending, this.tag)
     this.matches = matches
-    this.launch.disabled = !matches.length
-    const path = el('div', 'breadcrumb')
-    if (this.group) path.append(button(t('全部分组', 'Groups'), Folder, () => changeGroup('')),
-      icon(ChevronRight, 15), el('bdi', 'truncate', this.group))
-    else path.append(el('span', 'hint', this.search
-      ? t('搜索结果', 'Search results')
-      : (this.descending ? t('名称降序', 'Name Z–A') : t('名称升序', 'Name A–Z'))))
-    this.filter.replaceChildren(path, filter, sort, toggle)
+    this.launch.disabled = !this.search.trim() || !matches.length
+    this.filter.replaceChildren(filter, toggle, ...(tags.length > 1 ? [tagButton] : []), sort)
     this.rows.replaceChildren()
+    this.rows.scrollTop = 0
+    this.rows.classList.toggle('list', this.list)
+    if (this.group) {
+      const selected = this.targets.find(h => groupKey(h) === this.group)
+      this.rows.append(el('div', 'breadcrumb', button(t('全部主机', 'All hosts'), Server, () => changeGroup('')),
+        icon(ChevronRight, 15), el('bdi', 'truncate', selected?.group ?? '')))
+    }
+    if (this.tag) this.rows.append(button(this.tag, X, () => { this.tag = ''; this.draw() }, 'muted-btn'))
     if (!this.targets.length) {
       this.rows.append(empty(Server, t('暂无主机', 'No hosts yet'),
         t('在桌面端添加主机并同步，然后刷新此页面。', 'Add a host in the desktop app, sync, then refresh this page.')))
       return
     }
-    if (!matches.length) {
+    if (!matches.length && !groups.length) {
       const msg = empty(Search, t('没有匹配的主机', 'No results found'),
         t('试试其他搜索词或筛选条件。', 'Try another search or filter.'))
-      msg.append(button(t('清除筛选', 'Clear filters'), X, () => { this.availability = 'all'; changeGroup('') }, 'muted-btn'))
+      msg.append(button(t('清除筛选', 'Clear filters'), X, () => { this.availability = 'all'; this.tag = ''; changeGroup('') }, 'muted-btn'))
       this.rows.append(msg)
       return
     }
-    if (!this.group && groups.length && !this.search.trim()) {
-      const folders = el('div', 'folder-grid')
-      for (const [name, count] of groups) {
-        const folder = button('', null, () => changeGroup(name), 'folder')
+    const section = (title:string, count:number) =>
+      el('h2', 'section-label', title, ...(this.list ? [el('span', 'count', String(count))] : []))
+    if (groups.length) {
+      const folders = el('div', 'host-grid')
+      for (const [id, { name, count }] of groups) {
+        const folder = button('', null, () => changeGroup(id), 'folder')
         folder.title = name
-        folder.append(el('span', 'folder-icon', icon(Folder, 22)), el('bdi', 'truncate', name),
-          el('span', 'count', String(count)))
+        folder.append(badge('group'), el('span','name',el('bdi','truncate',name),
+          el('span','hint', count + t(' 台主机',' hosts'))))
         folders.append(folder)
       }
-      this.rows.append(el('h2', 'section-label', t('分组', 'Groups'), el('span', 'count', String(groups.length))), folders)
+      this.rows.append(section(t('分组','Groups'),groups.length), folders)
     }
-    this.rows.append(el('h2', 'section-label', t('主机', 'Hosts'), el('span', 'count', String(matches.length))),
-      el('div', this.list ? 'host-list' : 'host-grid', ...matches.map(x => this.card(x))))
+    if (matches.length) this.rows.append(section(t('主机','Hosts'),matches.length),
+      el('div', 'host-grid', ...matches.map(x => this.card(x))))
   }
 
   private card(target: Target) {
     const missing = target.available === false
     const connect = button('', null, () => this.launchTarget(target), 'connect')
-    connect.title = (missing ? t('缺少凭据 · ', 'Missing credentials · ') : t('连接到 ', 'Connect to ')) + target.label
+    connect.title = target.label + ' · ' + remote(target)
     const name = el('bdi', 'truncate', target.label)
-    connect.append(el('span', 'server', icon(missing ? KeyRound : SquareTerminal, 22)),
-      el('span', 'name', name, el('bdi', 'hint truncate', remote(target))),
-      el('span', 'host-tail',
-        ...(target.group ? [icon(Folder, 13), el('bdi', 'truncate', target.group)] : []),
-        el('span', 'host-status', target.can_prompt ? t('连接时输入', 'Sign in on connect') : missing ? t('检查配置', 'Check settings') : 'SSH')))
+    const text = detail(target, this.list) + (missing ? (target.can_prompt ? t(' · 连接时输入',' · Sign in on connect') : t(' · 检查配置',' · Check settings')) : '')
+    connect.append(badge(target.icon), el('span', 'name', name, el('bdi', 'hint truncate', text)))
     const more = button(t('主机详情', 'Host details'), Ellipsis, () => {
       const details = el('div', 'pairs',
         pair(t('名称', 'Name'), target.label), pair(t('目标', 'Target'), remote(target)),

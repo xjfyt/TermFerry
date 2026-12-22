@@ -17,3 +17,7 @@
 **/*.log
 **/*.db
 **/*.sqlite*
+
+!assets/
+!assets/SourceCodePro-*.ttf
+!assets/LICENSE-SourceCodePro
