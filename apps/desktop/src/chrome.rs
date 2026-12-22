@@ -2,6 +2,7 @@
 use super::*;
 use crate::workspace::TabDrag;
 use gpui_kit::rgb as raw;
+pub(super) use termferry_icons::glyph as mark;
 
 pub(super) enum Closed {
     Local,
@@ -67,13 +68,6 @@ impl Tone {
         }
     }
 }
-pub(super) fn mark(icon: I, color: Rgba, size: f32) -> impl IntoElement {
-    svg()
-        .path(icon.path())
-        .size(px(size))
-        .flex_shrink_0()
-        .text_color(color)
-}
 pub(super) fn tip(label: impl Into<SharedString>) -> impl Fn(&mut Window, &mut App) -> AnyView {
     let label = label.into();
     move |_, cx| {
@@ -119,22 +113,26 @@ fn moved(index: usize, from: usize, to: usize) -> usize {
 
 impl Desktop {
     fn reorder(&mut self, from: usize, to: usize, cx: &mut Cx) {
-        if from == to || from.max(to) >= self.tabs.len() || self.pending.is_some() {
+        if from == to || from.max(to) >= self.tabs.len() {
             return;
         }
-        let tab = self.tabs.remove(from);
-        self.tabs.insert(to, tab);
-        self.last_tab = moved(self.last_tab, from, to);
-        for view in [&mut self.view, &mut self.return_view] {
-            if let View::Terminal(i) = view {
-                *i = moved(*i, from, to);
-            }
+        // Keep pane indices stable even when handshakes completed out of order.
+        let mut indices: Vec<_> = (0..self.tabs.len()).collect();
+        indices.sort_unstable_by_key(|i| self.tabs[*i].order);
+        let slots = indices
+            .iter()
+            .map(|i| self.tabs[*i].order)
+            .collect::<Vec<_>>();
+        let a = indices.iter().position(|i| *i == from).unwrap();
+        let b = indices.iter().position(|i| *i == to).unwrap();
+        for (index, tab) in indices.into_iter().enumerate() {
+            self.tabs[tab].order = slots[moved(index, a, b)];
         }
-        self.tab_scroll.scroll_to_item(to);
+        self.scroll_tab(View::Terminal(from));
         cx.notify();
     }
     fn show_menu(&mut self, i: usize, x: Pixels, w: &mut Window, cx: &mut Cx) {
-        if self.edit_guard(cx) || self.pending.is_some() {
+        if self.edit_guard(cx) {
             return;
         }
         self.renaming = None;
@@ -369,9 +367,11 @@ impl Desktop {
             12.
         };
         let compact = f32::from(w.viewport_size().width) < 1020.;
-        let available =
-            f32::from(w.viewport_size().width) - left - if compact { 344. } else { 450. };
-        let count = self.tabs.len() + usize::from(self.view == View::Launcher);
+        let available = f32::from(w.viewport_size().width)
+            - left
+            - if cfg!(target_os = "macos") { 0. } else { 36. }
+            - if compact { 344. } else { 450. };
+        let count = self.tabs.len() + self.pending.len() + usize::from(self.view == View::Launcher);
         let width = ((available - 54.) / count.max(1) as f32 - 5.).clamp(116., 180.);
         let crowded = count as f32 * (width + 5.) + 54. > available;
         let mut tabs = row()
@@ -380,7 +380,89 @@ impl Desktop {
             .min_w_0()
             .overflow_x_scroll()
             .gap(px(5.));
-        for (i, tab) in self.tabs.iter().enumerate() {
+        for view in self.tab_views() {
+            if let View::Connecting(id) = view {
+                let Some(p) = self.attempt(id) else { continue };
+                let selected = self.view == view;
+                let label = p.host.display_name().to_owned();
+                let (status, color) = if p.error.is_some() {
+                    (self.t("连接失败", "Connection failed"), 0xff8c9b)
+                } else if p.waiting_for_input() {
+                    (self.t("等待确认", "Needs input"), AMBER)
+                } else {
+                    (self.t("正在连接", "Connecting"), ACCENT)
+                };
+                let title = format!("{label} · {status}");
+                tabs = tabs.child(
+                    row()
+                        .id(("attempt", id))
+                        .role(Role::Button)
+                        .aria_label(title.clone())
+                        .h(px(30.))
+                        .w(px(width))
+                        .px(px(6.))
+                        .gap(px(6.))
+                        .rounded(px(10.))
+                        .flex_shrink_0()
+                        .cursor_pointer()
+                        .bg(if selected {
+                            tone.selected
+                        } else {
+                            tone.surface
+                        })
+                        .text_color(if selected { tone.fg } else { tone.muted })
+                        .hover(move |s| s.bg(if selected { tone.selected } else { tone.hover }))
+                        .tooltip(tip(title))
+                        .on_mouse_down(
+                            MouseButton::Middle,
+                            cx.listener(move |this, _, w, cx| this.cancel_attempt(id, w, cx)),
+                        )
+                        .on_click(cx.listener(move |this, _, w, cx| this.select(view, w, cx)))
+                        .child(
+                            row()
+                                .size(px(20.))
+                                .relative()
+                                .flex_shrink_0()
+                                .child(termferry_icons::badge(&self.os_for(&p.host), 19.))
+                                .child(
+                                    div()
+                                        .absolute()
+                                        .right(px(-2.))
+                                        .bottom(px(-2.))
+                                        .size(px(10.))
+                                        .rounded_full()
+                                        .bg(rgb(color))
+                                        .border_2()
+                                        .border_color(tone.bg),
+                                ),
+                        )
+                        .child(div().flex_1().min_w_0().truncate().child(label))
+                        .child(
+                            control(
+                                ("stop-attempt", id),
+                                I::X,
+                                if p.error.is_some() {
+                                    self.t("关闭", "Close")
+                                } else {
+                                    self.t("取消连接", "Cancel connection")
+                                },
+                                tone,
+                                false,
+                            )
+                            .size(px(21.))
+                            .rounded(px(7.))
+                            .on_click(cx.listener(
+                                move |this, _, w, cx| {
+                                    cx.stop_propagation();
+                                    this.cancel_attempt(id, w, cx)
+                                },
+                            )),
+                        ),
+                );
+                continue;
+            }
+            let View::Terminal(i) = view else { continue };
+            let tab = &self.tabs[i];
             let name = tab.label(self.prefs.zh);
             let selected = self.view == View::Terminal(i);
             let pane = &tab.panes[tab.active];
@@ -538,6 +620,28 @@ impl Desktop {
             .bg(tone.bg)
             .text_color(tone.muted)
             .text_size(px(14.))
+            .when(!cfg!(target_os = "macos"), |bar| {
+                bar.child(
+                    col()
+                        .id("app-menu")
+                        .size(px(31.))
+                        .rounded(px(10.))
+                        .cursor_pointer()
+                        .role(Role::Button)
+                        .aria_label(self.t("主菜单", "Main menu"))
+                        .items_center()
+                        .justify_center()
+                        .gap(px(3.))
+                        .hover(move |e| e.bg(tone.hover))
+                        .active(move |e| e.bg(tone.selected))
+                        .children(
+                            (0..3).map(move |_| {
+                                div().w(px(15.)).h(px(2.)).rounded_full().bg(tone.muted)
+                            }),
+                        )
+                        .on_click(cx.listener(|this, _, w, cx| this.show_app_menu(w, cx))),
+                )
+            })
             .child(
                 row()
                     .id("vault")
@@ -559,14 +663,14 @@ impl Desktop {
                             control(
                                 "vault-menu",
                                 I::ChevronDown,
-                                self.t("快速操作", "Quick actions"),
+                                self.t("主菜单", "Main menu"),
                                 tone,
                                 false,
                             )
                             .size(px(22.))
                             .on_click(cx.listener(|this, _, w, cx| {
                                 cx.stop_propagation();
-                                this.actions(w, cx)
+                                this.show_app_menu(w, cx)
                             })),
                         )
                     })
@@ -644,47 +748,80 @@ impl Desktop {
             );
         if let View::Terminal(i) = self.view {
             header = header.child(self.tools_bar(i, tone, cx));
-        } else {
-            if !self.sync_label.0.is_empty() {
-                header = header.child(
-                    button("synced", I::Cloud, self.sync_label.0.clone())
-                        .text_sm()
-                        .text_color(rgb(self.sync_label.1))
-                        .on_click(cx.listener(|this, _, w, cx| this.show_settings(true, w, cx))),
-                );
-            }
-            if self.view == View::Launcher && !self.closed.is_empty() {
-                header = header.child(
-                    control(
-                        "restore",
-                        I::RotateCw,
-                        self.t("重新打开上个会话", "Reopen last session"),
-                        tone,
-                        false,
-                    )
-                    .on_click(cx.listener(|this, _, w, cx| this.reopen(w, cx))),
-                );
-            }
+        } else if self.view == View::Launcher && !self.closed.is_empty() {
+            header = header.child(
+                control(
+                    "restore",
+                    I::RotateCw,
+                    self.t("重新打开上个会话", "Reopen last session"),
+                    tone,
+                    false,
+                )
+                .on_click(cx.listener(|this, _, w, cx| this.reopen(w, cx))),
+            );
         }
         header
     }
-    fn cycle(&mut self, back: bool, w: &mut Window, cx: &mut Cx) {
-        let n = self.tabs.len();
+    // Network completion must not reshuffle tab positions or number shortcuts.
+    pub(super) fn tab_views(&self) -> Vec<View> {
+        ordered_views(
+            self.tabs.iter().map(|t| t.order),
+            self.pending.iter().map(|p| (p.order, p.attempt)),
+        )
+    }
+    pub(super) fn tab_view(&self, index: usize) -> Option<View> {
+        self.tab_views().get(index).copied()
+    }
+    pub(super) fn scroll_tab(&self, view: View) {
+        if let Some(i) = self.tab_views().iter().position(|v| *v == view) {
+            self.tab_scroll.scroll_to_item(i)
+        }
+    }
+    pub(super) fn cycle(&mut self, back: bool, w: &mut Window, cx: &mut Cx) {
+        let tabs = self.tab_views();
+        let n = tabs.len();
         if n == 0 {
             return;
         }
-        let k = match self.view {
-            View::Terminal(i) => (i + if back { n - 1 } else { 1 }) % n,
-            _ if back => n - 1,
+        let k = match tabs.iter().position(|v| *v == self.view) {
+            Some(i) => (i + if back { n - 1 } else { 1 }) % n,
+            None if back => n - 1,
             _ => 0,
         };
-        self.select(View::Terminal(k), w, cx);
+        self.select(tabs[k], w, cx)
     }
+}
+
+fn ordered_views(
+    tabs: impl Iterator<Item = usize>,
+    pending: impl Iterator<Item = (usize, usize)>,
+) -> Vec<View> {
+    let mut items = tabs
+        .enumerate()
+        .map(|(i, n)| (n, View::Terminal(i)))
+        .chain(pending.map(|(order, id)| (order, View::Connecting(id))))
+        .collect::<Vec<_>>();
+    items.sort_unstable_by_key(|(n, _)| *n);
+    items.into_iter().map(|(_, v)| v).collect()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[::core::prelude::v1::test]
+    fn slow_connections_keep_their_slot_after_out_of_order_completion() {
+        let views = |tabs: &[usize], pending: &[usize]| {
+            ordered_views(tabs.iter().copied(), pending.iter().map(|&id| (id, id)))
+        };
+        use View::*;
+        assert!(
+            ordered_views([2, 3].into_iter(), [(1, 4)].into_iter())
+                == [Connecting(4), Terminal(0), Terminal(1)]
+        );
+        assert!(views(&[2], &[1, 3]) == [Connecting(1), Terminal(0), Connecting(3)]);
+        assert!(views(&[2, 3, 1], &[]) == [Terminal(2), Terminal(0), Terminal(1)]);
+        assert!(views(&[3], &[1]) == [Connecting(1), Terminal(0)]);
+    }
     #[::core::prelude::v1::test]
     fn reordering_preserves_selected_session() {
         for a in 0..6 {

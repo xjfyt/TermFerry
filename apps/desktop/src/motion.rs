@@ -7,11 +7,7 @@ pub(super) fn enter(ms: u64) -> Animation {
 }
 
 pub(super) fn glyph(name: I, size: f32, color: u32) -> impl IntoElement {
-    svg()
-        .path(name.path())
-        .size(px(size))
-        .flex_shrink_0()
-        .text_color(rgb(color))
+    crate::chrome::mark(name, rgb(color), size)
 }
 
 /// Terminal with a file and a host on either side. The dots suggest the
@@ -90,7 +86,6 @@ impl Desktop {
     pub(super) fn pressed(&mut self, e: &MouseDownEvent, _: &mut Window, cx: &mut Cx) {
         let pos = e.position;
         if self.closing.is_some()
-            || self.pending.is_some()
             || !matches!(self.overlay, Overlay::None)
             || !(pos.y < px(51.) || self.view == View::Vault && pos.x < px(185.))
         {

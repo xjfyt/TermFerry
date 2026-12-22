@@ -288,7 +288,31 @@ impl Desktop {
                 }
             }
         }
-        for (index, tab) in self.tabs.iter().enumerate() {
+        for (index, view) in self.tab_views().into_iter().enumerate() {
+            if let View::Connecting(id) = view
+                && let Some(p) = self.attempt(id)
+            {
+                let title = p.host.display_name().to_owned();
+                if matches(&format!("{} {}", title, address(&p.host))) {
+                    suggestions.push(Suggestion {
+                        section: self.t("已打开的标签页", "Open tabs"),
+                        title,
+                        detail: if p.error.is_some() {
+                            self.t("连接失败", "Connection failed")
+                        } else if p.waiting_for_input() {
+                            self.t("等待确认", "Needs input")
+                        } else {
+                            self.t("正在连接", "Connecting")
+                        }
+                        .to_owned(),
+                        mark: Mark::System(self.os_for(&p.host)),
+                        action: Launch::View(view),
+                    });
+                }
+                continue;
+            }
+            let View::Terminal(i) = view else { continue };
+            let tab = &self.tabs[i];
             let Some(pane) = tab.panes.get(tab.active) else {
                 continue;
             };
@@ -333,7 +357,7 @@ impl Desktop {
     }
 
     fn launch_run(&mut self, action: &Launch, w: &mut Window, cx: &mut Cx) {
-        if self.pending.is_some() || self.launch.read(cx).is_composing() {
+        if self.launch.read(cx).is_composing() {
             return;
         }
         match action {

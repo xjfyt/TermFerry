@@ -58,6 +58,14 @@ fn matches(h: &Host, query: &str, group: Option<&str>, tag: Option<&str>) -> boo
         .any(|s| s.to_lowercase().contains(query))
 }
 
+fn first_host_button(label: &'static str) -> Stateful<Div> {
+    button_with_hover("first", I::Plus, label, rgb(0x478eff))
+        .px_4()
+        .h(px(35.))
+        .bg(rgb(BLUE))
+        .text_color(gpui_kit::rgb(0xffffff))
+}
+
 fn sort_hosts(rows: &mut [(&str, &Host)], recent: &[String], recent_sort: bool, descending: bool) {
     if recent_sort {
         let ranks: HashMap<_, _> = recent
@@ -140,7 +148,7 @@ impl Desktop {
     }
 
     pub(super) fn launch_selection(&mut self, w: &mut Window, cx: &mut Cx) {
-        if self.pending.is_some() || self.search.read(cx).is_composing() {
+        if self.search.read(cx).is_composing() {
             return;
         }
         let text = self.search.read(cx).value();
@@ -716,16 +724,19 @@ impl Desktop {
             - 185.
             - if self.panel.is_some() { 340. } else { 0. };
         let inset = if available < 500. { 12. } else { 30. };
+        let gap = 12.;
         let columns = if self.list {
             1
         } else {
-            (((available - 2. * inset + 10.) / 256.) as u16).clamp(1, 8)
+            // Reserve space for a full badge, two lines of text and hover controls.
+            const MIN_CARD_WIDTH: f32 = 300.;
+            (((available - 2. * inset + gap) / (MIN_CARD_WIDTH + gap)) as u16).clamp(1, 8)
         };
         let grid = || {
             div()
                 .grid()
                 .grid_cols(columns)
-                .gap_x(px(10.))
+                .gap_x(px(gap))
                 .gap_y(px(if self.list { 5. } else { 13. }))
                 .w_full()
         };
@@ -801,7 +812,11 @@ impl Desktop {
                             this.move_host(&drag.0, Some(id.clone()), cx)
                         }))
                         .drag_over::<HostDrag>(|el, _, _, _| el.bg(rgb(0x365780)))
-                        .child(self.badge(I::FolderOpen, AMBER, RAISED))
+                        .child(termferry_icons::group_badge(if self.list {
+                            30.
+                        } else {
+                            40.
+                        }))
                         .child(self.labels(
                             record.label(),
                             format!("{} {}", count, self.t("台主机", "hosts")),
@@ -832,6 +847,8 @@ impl Desktop {
         let creating = preview.is_some() && edit_id.is_none();
         let mut cards = grid()
             .id("cards")
+            .bg(rgb(BG))
+            .rounded_tl(px(16.))
             .content_start()
             .px(px(inset))
             .pt(px(25.))
@@ -959,15 +976,11 @@ impl Desktop {
                                 row()
                                     .mt_2()
                                     .child(
-                                        button("first", I::Plus, self.t("新建主机", "New host"))
-                                            .px_4()
-                                            .h(px(35.))
-                                            .hover(|s| s.bg(rgb(0x478eff)))
-                                            .bg(rgb(BLUE))
-                                            .text_color(gpui_kit::rgb(0xffffff))
-                                            .on_click(cx.listener(|this, _, w, cx| {
+                                        first_host_button(self.t("新建主机", "New host")).on_click(
+                                            cx.listener(|this, _, w, cx| {
                                                 this.open(Page::Host(None), w, cx)
-                                            })),
+                                            }),
+                                        ),
                                     )
                                     .child(
                                         button("import", I::FileUp, self.t("导入配置", "Import"))
@@ -989,6 +1002,7 @@ impl Desktop {
         col()
             .flex_1()
             .h_full()
+            .bg(rgb(SIDE))
             .child(self.tools(w, cx))
             .child(
                 cards.with_animation(("hosts", self.list as usize), enter(200), |el, p| {
@@ -998,7 +1012,7 @@ impl Desktop {
             .when_some(
                 self.host_menu
                     .as_ref()
-                    .filter(|_| self.pending.is_none() && matches!(self.overlay, Overlay::None)),
+                    .filter(|_| matches!(self.overlay, Overlay::None)),
                 |el, menu| el.child(self.host_popup(menu, w, cx)),
             )
     }
@@ -1026,7 +1040,7 @@ impl Desktop {
             .id(id)
             .group("tile")
             .gap(px(10.))
-            .px(px(8.))
+            .px(px(10.))
             .h(px(if self.list { 49. } else { 60. }))
             .min_w_0()
             .w_full()
@@ -1040,16 +1054,6 @@ impl Desktop {
                     .border_color(rgb(if selected { BLUE } else { 0x32384d }))
             })
             .active(|s| s.bg(rgb(RAISED)).relative().top(px(1.)).opacity(0.85))
-    }
-    fn badge(&self, name: I, fg: u32, bg: u32) -> Div {
-        row()
-            .flex_shrink_0()
-            .justify_center()
-            .size(px(if self.list { 29. } else { 38. }))
-            .rounded(px(10.))
-            .text_color(rgb(fg))
-            .bg(rgb(bg))
-            .child(glyph(name, if self.list { 15. } else { 19. }, fg))
     }
     fn labels(&self, name: &str, detail: String) -> Div {
         col()
@@ -1084,6 +1088,12 @@ impl Desktop {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[::core::prelude::v1::test]
+    fn empty_vault_create_action_builds_without_duplicate_hover() {
+        let first = first_host_button("新建主机");
+        assert_eq!(Element::id(&first), Some("first".into()));
+    }
+
     #[::core::prelude::v1::test]
     fn recent_sort_uses_saved_ids_then_alphabetical_fallback() {
         let alpha = Host {

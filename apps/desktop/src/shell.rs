@@ -126,9 +126,18 @@ impl Desktop {
         self.host_menu = None;
         self.no_match = false;
         self.view = view;
+        if let View::Connecting(id) = view {
+            if self.attempt(id).is_none() {
+                self.view = View::Vault;
+                self.restore_focus(w, cx);
+                cx.notify();
+                return;
+            };
+            self.scroll_tab(view);
+        }
         if let View::Terminal(i) = view {
             self.last_tab = i;
-            self.tab_scroll.scroll_to_item(i);
+            self.scroll_tab(view);
         }
         self.restore_focus(w, cx);
         cx.notify();
@@ -224,7 +233,8 @@ impl Desktop {
             self.return_view = self.view;
         }
         self.select(View::Launcher, w, cx);
-        self.tab_scroll.scroll_to_item(self.tabs.len());
+        self.tab_scroll
+            .scroll_to_item(self.tabs.len() + self.pending.len());
         self.reset_launch(w, cx);
     }
     pub(super) fn leave_launcher(&mut self, w: &mut Window, cx: &mut Cx) {
@@ -272,8 +282,26 @@ impl Desktop {
             if !e.is_held && self.ask_quit(w, cx) {
                 w.remove_window();
             }
+        } else if let Overlay::Menu(index) = self.overlay {
+            self.app_menu_key(index, &k.key, w, cx);
+        } else if !cfg!(target_os = "macos")
+            && m.control
+            && !m.shift
+            && !m.alt
+            && matches!(self.overlay, Overlay::None)
+            && !matches!(self.view, View::Terminal(_))
+            && matches!(k.key.as_str(), "1" | "2" | ",")
+        {
+            self.select(
+                match k.key.as_str() {
+                    "1" => View::Vault,
+                    "2" => View::Files,
+                    _ => View::Settings,
+                },
+                w,
+                cx,
+            );
         } else if self.view == View::Files
-            && self.pending.is_none()
             && matches!(self.overlay, Overlay::None)
             && ((cmd && matches!(k.key.as_str(), "f" | "r")) || k.key == "escape")
             && self
@@ -281,29 +309,22 @@ impl Desktop {
                 .update(cx, |f, cx| f.file_shortcut(&k.key, w, cx))
         {
             // Consumed by the focused file pane.
-        } else if self.host_menu.is_some()
-            && self.pending.is_none()
-            && matches!(self.overlay, Overlay::None)
-        {
+        } else if self.host_menu.is_some() && matches!(self.overlay, Overlay::None) {
             self.host_menu_key(&k.key, w, cx);
-        } else if self.tab_menu.is_some() && self.pending.is_none() {
+        } else if self.tab_menu.is_some() {
             if !self.menu_key(&k.key, w, cx) {
                 return;
             }
-        } else if self.renaming.is_some() && self.pending.is_none() {
+        } else if self.renaming.is_some() {
             if k.key != "escape" {
                 return;
             }
             self.renaming = None;
             self.restore_focus(w, cx);
             cx.notify();
-        } else if launch
-            && self.pending.is_none()
-            && !cmd
-            && matches!(k.key.as_str(), "up" | "down")
-        {
+        } else if launch && !cmd && matches!(k.key.as_str(), "up" | "down") {
             self.launch_step(k.key == "up", cx)
-        } else if self.pending.is_some() || !matches!(self.overlay, Overlay::None) {
+        } else if !matches!(self.overlay, Overlay::None) {
             if k.key == "escape" {
                 self.cancel(w, cx)
             } else {
@@ -338,15 +359,8 @@ impl Desktop {
                 "s" if m.shift => self.open(Page::Snippets, w, cx),
                 "enter" if m.shift => self.zoom(w, cx),
                 "t" if cfg!(target_os = "macos") && m.shift => self.reopen(w, cx),
-                "[" | "]" | "{" | "}" if m.shift && !self.tabs.is_empty() => {
-                    let len = self.tabs.len();
-                    let prev = matches!(k.key.as_str(), "[" | "{");
-                    let idx = match self.view {
-                        View::Terminal(i) => (i + if prev { len - 1 } else { 1 }) % len,
-                        _ if prev => len - 1,
-                        _ => 0,
-                    };
-                    self.select(View::Terminal(idx), w, cx)
+                "[" | "]" | "{" | "}" if m.shift => {
+                    self.cycle(matches!(k.key.as_str(), "[" | "{"), w, cx)
                 }
                 "k" => self.actions(w, cx),
                 "t" => self.new_tab(w, cx),
@@ -376,6 +390,11 @@ impl Desktop {
                 "f" if matches!(self.view, View::Terminal(_)) => {
                     self.toggle_tool(Tool::Find, w, cx)
                 }
+                "w" if matches!(self.view, View::Connecting(_)) => {
+                    if !e.is_held {
+                        self.cancel(w, cx)
+                    }
+                }
                 "w" => {
                     if let View::Terminal(i) = self.view {
                         self.request_close(i, None, w, cx)
@@ -391,8 +410,8 @@ impl Desktop {
                 "right" | "down" if m.alt => self.step_pane(false, w, cx),
                 "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" => {
                     let i = (k.key.as_bytes()[0] - b'1') as usize;
-                    if i < self.tabs.len() {
-                        self.select(View::Terminal(i), w, cx)
+                    if let Some(view) = self.tab_view(i) {
+                        self.select(view, w, cx)
                     }
                 }
                 _ => return,
@@ -405,6 +424,7 @@ impl Desktop {
                     self.dashboard.escape(w, cx)
                 }
                 "escape" if search && self.panel.is_none() => self.escape_search(w, cx),
+                "escape" if matches!(self.view, View::Connecting(_)) => self.cancel(w, cx),
                 "escape" if self.view == View::Launcher => self.leave_launcher(w, cx),
                 "escape" if self.pane_preview.is_some() => {
                     self.pane_preview = None;
@@ -532,51 +552,13 @@ impl Desktop {
                     })),
             );
         }
-        let mut nav = nav
-            .child(div().flex_1())
-            .child(div().h(px(1.)).mx_2().mb_1().bg(rgb(RAISED)));
-        for (id, icon, label, hint) in [
-            ("palette", I::Command, self.t("命令面板", "Commands"), "⌘ K"),
-            (
-                "preferences",
-                I::Settings,
-                self.t("设置与同步", "Settings"),
-                "⌘ ,",
-            ),
-        ] {
-            nav = nav.child(
-                row()
-                    .id(id)
-                    .h(px(34.))
-                    .px(px(12.))
-                    .gap_3()
-                    .rounded(px(10.))
-                    .text_color(rgb(MUTED))
-                    .cursor_pointer()
-                    .hover(|s| s.bg(rgb(0x32384d)).text_color(rgb(TEXT)))
-                    .active(|s| s.bg(rgb(RAISED)).relative().top(px(1.)).opacity(0.85))
-                    .child(glyph(icon, 17., MUTED))
-                    .child(label)
-                    .child(div().flex_1())
-                    .when(cfg!(target_os = "macos"), |el| {
-                        el.child(div().text_size(px(12.)).child(hint))
-                    })
-                    .on_click(cx.listener(move |this, _, w, cx| {
-                        if id == "palette" {
-                            this.actions(w, cx)
-                        } else {
-                            this.show_settings(false, w, cx)
-                        }
-                    })),
-            );
-        }
         nav
     }
 
     fn modal_body(&self, cx: &Cx) -> Div {
         let body = col().gap_3();
         match &self.overlay {
-            Overlay::None => self.connection_view(cx),
+            Overlay::None | Overlay::Menu(_) => unreachable!(),
             Overlay::Actions => unreachable!("palette rendered separately"),
             Overlay::Error(message) => body
                 .child(
@@ -621,6 +603,10 @@ impl Render for Desktop {
     fn render(&mut self, w: &mut Window, cx: &mut Cx) -> impl IntoElement {
         let title = match self.view {
             View::Terminal(i) => format!("{} — TermFerry", self.tabs[i].label(self.prefs.zh)),
+            View::Connecting(id) => self
+                .attempt(id)
+                .map(|p| format!("{} — TermFerry", p.host.display_name()))
+                .unwrap_or_else(|| "TermFerry".into()),
             View::Launcher => self.t("新标签页 — TermFerry", "New tab — TermFerry").into(),
             View::Files => "SFTP — TermFerry".into(),
             _ => "TermFerry".into(),
@@ -630,6 +616,7 @@ impl Render for Desktop {
             self.session_title = title;
         }
         let body = match self.view {
+            View::Connecting(id) => self.connection_view(id, cx).into_any_element(),
             View::Launcher => self
                 .launcher(w, cx, false)
                 .relative()
@@ -701,24 +688,13 @@ impl Render for Desktop {
                 .child(self.close_sheet(dialog, cx));
         }
         if let Some(menu) = &self.tab_menu
-            && self.pending.is_none()
             && matches!(self.overlay, Overlay::None)
         {
             root = root.child(self.session_menu(menu, w, cx));
         }
-        if self
-            .pending
-            .as_ref()
-            .is_some_and(|p| !p.waiting_for_input())
-            && matches!(self.overlay, Overlay::None)
-        {
-            root = root.child(
-                div().absolute().inset_0().occlude().pt(px(51.)).child(
-                    self.connecting(cx)
-                        .with_animation("connect-enter", enter(160), |el, p| el.opacity(p)),
-                ),
-            );
-        } else if matches!(self.overlay, Overlay::Actions) && self.pending.is_none() {
+        if let Overlay::Menu(index) = self.overlay {
+            root = root.child(self.app_menu(index, w, cx));
+        } else if matches!(self.overlay, Overlay::Actions) {
             root = root.child(
                 div()
                     .absolute()
@@ -746,7 +722,7 @@ impl Render for Desktop {
                             }),
                     ),
             );
-        } else if self.pending.is_some() || !matches!(self.overlay, Overlay::None) {
+        } else if !matches!(self.overlay, Overlay::None) {
             root = root.child(
                 div()
                     .absolute()
@@ -760,11 +736,7 @@ impl Render for Desktop {
                         col()
                             .id("dialog")
                             .role(Role::Dialog)
-                            .aria_label(if self.pending.is_some() {
-                                self.t("SSH 连接", "SSH connection")
-                            } else {
-                                self.t("操作未完成", "Action could not be completed")
-                            })
+                            .aria_label(self.t("操作未完成", "Action could not be completed"))
                             .w(px(458.))
                             .max_h(w.viewport_size().height - px(70.))
                             .overflow_y_scroll()
