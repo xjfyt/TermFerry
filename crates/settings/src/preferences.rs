@@ -25,16 +25,18 @@ pub(super) fn switch(
         .p(px(2.))
         .rounded_full()
         .flex_shrink_0()
-        .bg(rgb(if value { PRIMARY } else { 0x555b70 }))
         .group_hover(id, |el| el.bg(rgb(if value { 0x42a7fa } else { 0x67728c })))
         .group_active(id, |el| el.bg(rgb(if value { 0x1468c8 } else { 0x424962 })))
-        .when(value, |el| el.justify_end())
-        .child(
-            div()
-                .rounded_full()
-                .size(px(17.))
-                .bg(gpui_kit::rgb(0xffffff)),
-        );
+        .with_spring("switch-position", selection(value), |track, t| {
+            track.bg(tint(0x555b70, PRIMARY, t)).child(
+                div()
+                    .relative()
+                    .left(px(15. * t))
+                    .rounded_full()
+                    .size(px(17.))
+                    .bg(gpui_kit::rgb(0xffffff)),
+            )
+        });
     line(label, track)
         .id(id)
         .group(id)
@@ -272,19 +274,21 @@ impl Settings {
                         .rounded(px(10.))
                         .p(px(10.))
                         .cursor_pointer()
-                        .bg(rgb(if selected { BG } else { CARD }))
                         .hover(move |el| el.bg(rgb(if selected { BG } else { HOVER })))
                         .active(|el| el.bg(rgb(PRESSED)))
                         .child(preview)
-                        .child(
-                            div()
-                                .text_center()
-                                .text_color(rgb(if selected { ACCENT_TEXT } else { TEXT }))
-                                .child(label),
-                        )
+                        .child(div().text_center().child(label))
                         .on_click(cx.listener(move |s, _, _, cx| {
                             s.change(cx, |p| p.theme = name.to_owned());
-                        })),
+                        }))
+                        .with_spring(
+                            format!("theme-selection-{name}"),
+                            selection(selected),
+                            |el, t| {
+                                el.bg(tint(CARD, BG, t))
+                                    .text_color(tint(TEXT, ACCENT_TEXT, t))
+                            },
+                        ),
                 );
             }
             if pair.len() == 1 {
@@ -423,7 +427,7 @@ fn choice(
     label: &'static str,
     active: bool,
     action: impl Fn(&mut Settings, &mut Context<Settings>) + 'static,
-) -> Stateful<Div> {
+) -> impl IntoElement {
     button(
         cx,
         id,
@@ -431,6 +435,9 @@ fn choice(
         if active { RAISED } else { BG },
         move |s, _, cx| action(s, cx),
     )
+    .with_spring(format!("choice-{id}"), selection(active), |el, t| {
+        el.bg(tint(BG, RAISED, t)).text_color(tint(MUTED, TEXT, t))
+    })
 }
 fn segmented() -> Div {
     row()

@@ -517,7 +517,7 @@ impl Desktop {
                     .rounded(px(8.))
                     .cursor_pointer()
                     .hover(|s| s.bg(rgb(RAISED)))
-                    .active(|s| s.bg(rgb(0x32496c)))
+                    .active(|s| s.bg(rgb(0x32496c)).relative().top(px(1.)).opacity(0.85))
                     .child(glyph(icon, 15., if selected { ACCENT } else { TEXT }))
                     .child(div().min_w_0().flex_1().truncate().child(label))
                     .when(selected, |e| {
@@ -1039,7 +1039,7 @@ impl Desktop {
                 s.bg(rgb(0x32384d))
                     .border_color(rgb(if selected { BLUE } else { 0x32384d }))
             })
-            .active(|s| s.bg(rgb(RAISED)))
+            .active(|s| s.bg(rgb(RAISED)).relative().top(px(1.)).opacity(0.85))
     }
     fn badge(&self, name: I, fg: u32, bg: u32) -> Div {
         row()

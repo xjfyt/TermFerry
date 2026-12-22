@@ -97,7 +97,7 @@ pub(super) fn control(
         .rounded(px(10.))
         .when(selected, |e| e.bg(tone.selected))
         .hover(move |s| s.bg(tone.hover))
-        .active(move |s| s.bg(tone.selected))
+        .active(move |s| s.bg(tone.selected).relative().top(px(1.)).opacity(0.85))
         .child(mark(name, if selected { tone.fg } else { tone.muted }, 17.))
         .tooltip(tip(label.into()))
 }

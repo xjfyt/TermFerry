@@ -6,13 +6,14 @@ mod web;
 
 use anyhow::Result;
 use gpui_kit::{
-    Animation, AnimationExt, Context, Div, Entity, EventEmitter, FontWeight, Stateful, Window,
+    Animation, AnimationExt, Context, Div, Entity, EventEmitter, FontWeight, ScrollHandle,
+    SpringAnimation, SpringConfig, Stateful, Window,
     component::input::{Input, InputContentType, InputEvent, InputState},
     div,
     prelude::*,
     px,
 };
-use std::time::Duration;
+use std::{collections::HashMap, time::Duration};
 use termferry_model::{Record, RecordData};
 use termferry_vault::{Device, Status, Store};
 use web::Target;
@@ -58,7 +59,7 @@ pub enum Event {
     Changed,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
 enum Tab {
     Terminal,
     Sftp,
@@ -91,6 +92,7 @@ pub struct Settings {
     focus: gpui_kit::FocusHandle,
     store: Store,
     tab: Tab,
+    scroll: HashMap<Tab, ScrollHandle>,
     zh: bool,
     server: Entity<InputState>,
     name: Entity<InputState>,
@@ -140,6 +142,21 @@ const ACCENT_TEXT: u32 = 0x84b7ff;
 const PRIMARY: u32 = 0x2196f3;
 const CONTROL_RADIUS: f32 = 8.;
 const ALERT: u32 = 0x873747;
+
+fn enter(ms: u64) -> Animation {
+    Animation::new(Duration::from_millis(ms)).with_easing(|t| 1. - (1. - t).powi(3))
+}
+
+// Start mounted controls at the saved value. Only a change of target starts motion.
+fn selection(active: bool) -> SpringAnimation<f32> {
+    SpringAnimation::new(SpringConfig::new(1600., 80., 1.))
+        .to(if active { 1. } else { 0. })
+        .with_epsilon(0.005)
+}
+
+fn tint(from: u32, to: u32, amount: f32) -> gpui_kit::Rgba {
+    rgb(from).blend(rgb(to).alpha(amount.clamp(0., 1.)))
+}
 
 fn row() -> Div {
     div().flex().items_center().gap_2().min_w_0()
@@ -201,6 +218,7 @@ fn button(
     let id: String = id.into();
     div()
         .id(id)
+        .group("settings-button")
         .bg(rgb(normal))
         .text_color(ink)
         .text_size(px(13.))
@@ -216,7 +234,13 @@ fn button(
                 .text_color(if color == BG { rgb(TEXT) } else { ink })
         })
         .active(move |s| s.bg(rgb(pressed)))
-        .child(label)
+        .child(
+            div()
+                .id("label")
+                .relative()
+                .group_active("settings-button", |el| el.top(px(1.)).opacity(0.9))
+                .child(label),
+        )
         .on_click(cx.listener(move |s, _, window, cx| {
             action(s, window, cx);
             cx.notify();
@@ -242,6 +266,7 @@ impl Settings {
             zh,
             store,
             tab: Tab::Terminal,
+            scroll: HashMap::new(),
             server: input(status.server, false),
             name: input(name, false),
             recovery: input(String::new(), true),
@@ -383,9 +408,11 @@ impl Settings {
         }
     }
     fn switch(&mut self, tab: Tab, window: &mut Window, cx: &mut Context<Self>) {
-        if self.busy.is_some() {
+        if self.busy.is_some() || self.tab == tab {
             return;
         }
+        // Release the outgoing editor once, before its blur handler leaves the tree.
+        window.focus(&self.focus, cx);
         self.tab = tab;
         self.highlight = None;
         self.message = None;
@@ -393,12 +420,14 @@ impl Settings {
         self.to_confirm = None;
         self.recovery
             .update(cx, |r, cx| r.set_value("", window, cx));
-        let status = self.store.status();
-        if status.logged_in && status.approved {
-            match tab {
-                Tab::Devices => self.fetch_devices(cx),
-                Tab::Web => self.web_request(web::Request::List, cx),
-                _ => {}
+        if matches!(tab, Tab::Devices | Tab::Web) {
+            let status = self.store.status();
+            if status.logged_in && status.approved {
+                if tab == Tab::Devices {
+                    self.fetch_devices(cx);
+                } else {
+                    self.web_request(web::Request::List, cx);
+                }
             }
         }
     }
@@ -417,16 +446,15 @@ fn nav_link(id: &'static str, label: &'static str, selected: bool) -> Stateful<D
         .px(px(10.))
         .rounded(px(10.))
         .cursor_pointer()
-        .bg(rgb(if selected { RAISED } else { SIDE }))
-        .hover(move |el| el.bg(rgb(if selected { RAISED } else { HOVER })))
+        .when(!selected, |el| el.hover(|style| style.bg(rgb(HOVER))))
         .active(|el| el.bg(rgb(PRESSED)))
         .child(label)
 }
 
 impl Render for Settings {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let status = self.store.status();
-        let compact = window.viewport_size().height < px(570.);
+        let room = ((f32::from(window.viewport_size().height) - 540.) / 40.).clamp(0., 1.);
+        let gap = 5. + room * 3.;
         let mut bar = column()
             .id("settings-nav")
             .w(px(220.))
@@ -434,9 +462,10 @@ impl Render for Settings {
             .flex_shrink_0()
             .overflow_y_scroll()
             .p(px(10.))
-            .gap(px(if compact { 5. } else { 8. }))
+            .gap(px(gap))
+            .relative()
             .bg(rgb(SIDE));
-        for (id, tab, label) in [
+        let links = [
             ("account", Tab::Sync, self.t("账户与同步", "Account & sync")),
             ("devices", Tab::Devices, self.t("设备", "Devices")),
             ("terminal", Tab::Terminal, self.t("终端", "Terminal")),
@@ -449,7 +478,25 @@ impl Render for Settings {
                 self.t("外观与语言", "Appearance & language"),
             ),
             ("web", Tab::Web, "Web SSH"),
-        ] {
+        ];
+        // Animate in row units so a resize changes the geometry without retargeting the spring.
+        if let Some(index) = links.iter().position(|(_, tab, _)| *tab == self.tab) {
+            bar = bar.child(
+                div()
+                    .absolute()
+                    .left(px(10.))
+                    .right(px(10.))
+                    .h(px(36.))
+                    .bg(rgb(RAISED))
+                    .rounded(px(10.))
+                    .with_spring(
+                        "settings-selection",
+                        SpringAnimation::new(SpringConfig::new(900., 60., 1.)).to(index as f32),
+                        move |el, row| el.top(px(10. + (36. + gap) * row)),
+                    ),
+            );
+        }
+        for (id, tab, label) in links {
             bar = bar.child(nav_link(id, label, self.tab == tab).on_click(cx.listener(
                 move |s, _, w, cx| {
                     s.switch(tab, w, cx);
@@ -532,11 +579,7 @@ impl Render for Settings {
             .text_color(rgb(TEXT))
             .text_size(px(14.))
             .child(header);
-        let mut content =
-            section()
-                .mx_auto()
-                .max_w(px(600.))
-                .py(px(if compact { 18. } else { 30. }));
+        let mut content = section().mx_auto().max_w(px(600.)).py(px(18. + 12. * room));
         if let Some((text, err)) = &self.message {
             content = content.child(
                 caption(text.clone())
@@ -590,26 +633,32 @@ impl Render for Settings {
             self.logs(cx)
         } else if self.tab == Tab::Shortcuts {
             self.shortcuts(cx)
-        } else if self.tab == Tab::Sync {
-            self.account(&status, cx)
-        } else if !status.logged_in || !status.approved {
-            card()
-                .child(self.t(
-                    "请先完成登录和设备授权。",
-                    "Sign in and approve this device first.",
-                ))
-                .child(row().child(button(
-                    cx,
-                    "go-login",
-                    self.t("账户与同步", "Account & sync"),
-                    PRIMARY,
-                    |s, w, cx| s.switch(Tab::Sync, w, cx),
-                )))
-        } else if self.tab == Tab::Devices {
-            self.devices(&status, cx)
         } else {
-            self.publication(cx)
+            let status = self.store.status();
+            if self.tab == Tab::Sync {
+                self.account(&status, cx)
+            } else if !status.logged_in || !status.approved {
+                card()
+                    .child(self.t(
+                        "请先完成登录和设备授权。",
+                        "Sign in and approve this device first.",
+                    ))
+                    .child(row().child(button(
+                        cx,
+                        "go-login",
+                        self.t("账户与同步", "Account & sync"),
+                        PRIMARY,
+                        |s, w, cx| s.switch(Tab::Sync, w, cx),
+                    )))
+            } else if self.tab == Tab::Devices {
+                self.devices(&status, cx)
+            } else {
+                self.publication(cx)
+            }
         };
+        // Transient pages must not clamp the offset of the underlying, longer page.
+        let transient = self.busy.is_some() || self.to_confirm.is_some() || self.revealed.is_some();
+        let scroll = self.scroll.entry(self.tab).or_default();
         page.child(
             div()
                 .flex()
@@ -620,7 +669,15 @@ impl Render for Settings {
                 .child(bar)
                 .child(
                     div()
-                        .id(("settings-scroll", self.tab as usize))
+                        .id((
+                            if transient {
+                                "settings-overlay"
+                            } else {
+                                "settings-scroll"
+                            },
+                            self.tab as usize,
+                        ))
+                        .when(!transient, |el| el.track_scroll(scroll))
                         .bg(rgb(BG))
                         .min_w_0()
                         .h_full()
@@ -630,11 +687,14 @@ impl Render for Settings {
                         .px(px(20.))
                         .child(content.child(body).with_animation(
                             ("settings-tab", self.tab as usize),
-                            Animation::new(Duration::from_millis(160)),
-                            |el, t| el.opacity(0.5 + 0.5 * t).top(px(5. * (1. - t) * (1. - t))),
+                            enter(145),
+                            |el, t| el.opacity(0.64 + 0.36 * t),
                         )),
                 ),
         )
+        .with_animation("settings-open", enter(185), |el, t| {
+            el.opacity(0.76 + 0.24 * t)
+        })
     }
 }
 
