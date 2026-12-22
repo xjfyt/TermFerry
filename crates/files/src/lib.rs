@@ -1,6 +1,7 @@
 //! Native SFTP panel. The desktop owns authentication and the shared SSH transport.
 //! Each listing and transfer opens its own channel; dropping this pane never
 //! disconnects a terminal on the same transport.
+mod actions;
 mod fs;
 mod transfer;
 mod view;
@@ -61,6 +62,7 @@ impl Pane {
         .detach();
         cx.subscribe(&filter, move |this, _, event: &InputEvent, cx| {
             if matches!(event, InputEvent::Change) {
+                this.prompt = None;
                 this.pane_mut(side).selected = None;
                 cx.notify();
             }
@@ -116,6 +118,7 @@ struct HostRow {
     id: String,
     label: String,
     address: String,
+    icon: String,
 }
 
 pub struct Files {
@@ -133,6 +136,12 @@ pub struct Files {
     status: String,
     mkdir: Option<Side>,
     new_name: Entity<InputState>,
+    prompt: Option<actions::Prompt>,
+    answer: Entity<InputState>,
+    working: bool,
+    show_hidden: bool,
+    confirm_delete: bool,
+    associations: std::collections::BTreeMap<String, String>,
 }
 
 impl Files {
@@ -163,6 +172,12 @@ impl Files {
             status: String::new(),
             mkdir: None,
             new_name,
+            prompt: None,
+            answer: cx.new(|cx| InputState::new(window, cx)),
+            working: false,
+            show_hidden: false,
+            confirm_delete: true,
+            associations: Default::default(),
         };
         this.refresh_hosts(cx);
         let path = std::env::home_dir()
@@ -173,7 +188,7 @@ impl Files {
     }
 
     pub fn busy(&self) -> bool {
-        self.current.is_some() || !self.queue.is_empty()
+        self.working || self.current.is_some() || !self.queue.is_empty()
     }
 
     pub fn cancel_all(&mut self, cx: &mut Context<Self>) {
@@ -203,6 +218,15 @@ impl Files {
                             return None;
                         };
                         Some(HostRow {
+                            icon: if h.os_icon.is_empty() {
+                                self.store
+                                    .preference(&termferry_model::os_cache_key(&h))
+                                    .ok()
+                                    .flatten()
+                                    .unwrap_or_default()
+                            } else {
+                                h.os_icon.clone()
+                            },
                             id: record.id,
                             label: h.display_name().to_owned(),
                             address: format!("{}:{}", h.host, h.port),
@@ -228,6 +252,7 @@ impl Files {
         if self.busy() {
             return;
         }
+        self.prompt = None;
         self.remote.reset(window, cx);
         self.host_id = Some(id);
         self.session = Some(session);
@@ -255,6 +280,7 @@ impl Files {
         }
         self.session = None;
         self.host_id = None;
+        self.prompt = None;
         self.remote.reset(window, cx);
         self.retry = None;
         self.mkdir = None;
@@ -293,6 +319,7 @@ impl Files {
         } else {
             None
         };
+        self.prompt = None;
         let pane = self.pane_mut(side);
         pane.serial += 1;
         pane.loading = true;
@@ -407,6 +434,10 @@ impl Files {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.working {
+            return;
+        }
+        self.prompt = None;
         let target = self.pane(side.other());
         if self.session.is_none() || target.listing.path.is_empty() || target.loading {
             self.status = self

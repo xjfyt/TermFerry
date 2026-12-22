@@ -175,6 +175,7 @@ pub async fn remote_stat(sftp: &SftpSession, path: &str) -> Result<Option<Stamp>
 
 #[derive(Clone, Debug)]
 pub struct Entry {
+    pub hidden: bool,
     pub name: String,
     pub meta: Stamp,
 }
@@ -201,6 +202,7 @@ pub async fn list(sftp: Option<&SftpSession>, path: String) -> Result<Listing> {
             {
                 entries.push(Entry {
                     name: name.into(),
+                    hidden: name.starts_with('.'),
                     meta: f.metadata().into(),
                 });
             } else {
@@ -219,6 +221,17 @@ pub async fn list(sftp: Option<&SftpSession>, path: String) -> Result<Listing> {
             {
                 entries.push(Entry {
                     name: name.into(),
+                    hidden: name.starts_with('.') || {
+                        #[cfg(windows)]
+                        {
+                            use std::os::windows::fs::MetadataExt;
+                            meta.file_attributes() & 2 != 0
+                        }
+                        #[cfg(not(windows))]
+                        {
+                            false
+                        }
+                    },
                     meta: meta.into(),
                 });
                 continue;

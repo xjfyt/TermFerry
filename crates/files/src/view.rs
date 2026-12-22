@@ -2,14 +2,14 @@ use super::*;
 use gpui_kit::{assets::IconName as I, component::input::Input, prelude::FluentBuilder};
 use std::{ops::Range, time::Duration};
 
-const BG: u32 = 0x151821;
-const PANEL: u32 = 0x1c202c;
-const RAISED: u32 = 0x242a39;
-const TEXT: u32 = 0xe8edf7;
-const MUTED: u32 = 0x99a6bf;
-const BLUE: u32 = 0x86b6ff;
-const PRIMARY: u32 = 0x307cf3;
-const BORDER: u32 = 0x303747;
+const BG: u32 = 0x1c2031;
+const PANEL: u32 = 0x282c3e;
+const RAISED: u32 = 0x3c4256;
+const TEXT: u32 = 0xffffff;
+const MUTED: u32 = 0x969bb0;
+const BLUE: u32 = 0x2196f3;
+const PRIMARY: u32 = 0x2196f3;
+const BORDER: u32 = 0x3c4256;
 const AMBER: u32 = 0xf8bd7a;
 const OK: u32 = 0x83ddc1;
 
@@ -71,7 +71,7 @@ fn btn(id: impl Into<ElementId>, name: I, label: &'static str) -> Stateful<Div> 
         .px_2()
         .h(px(30.))
         .hover(|s| s.bg(rgba(0xffffff11)))
-        .active(|s| s.bg(rgba(0x307cf333)))
+        .active(|s| s.bg(rgba(0x2196f333)))
         .child(icon(name))
         .when(!label.is_empty(), |s| s.child(label))
 }
@@ -149,13 +149,9 @@ impl Files {
                     .border_1()
                     .border_color(rgb(BORDER))
                     .hover(|s| s.bg(rgb(RAISED)).border_color(rgb(PRIMARY)))
-                    .active(|s| s.bg(rgb(0x223c63)))
+                    .active(|s| s.bg(rgb(0x254365)))
                     .cursor_pointer()
-                    .child(row().p_2().bg(rgb(RAISED)).rounded_md().child(tinted(
-                        I::Server,
-                        BLUE,
-                        17.,
-                    )))
+                    .child(termferry_icons::badge(&h.icon, 32.))
                     .child(
                         col()
                             .flex_1()
@@ -250,11 +246,17 @@ impl Files {
             .border_b_1()
             .border_color(rgb(BORDER));
         let mut line = row()
-            .child(tinted(
-                if local { I::HardDrive } else { I::Network },
-                BLUE,
-                18.,
-            ))
+            .child(
+                if let Some(h) = self
+                    .hosts
+                    .iter()
+                    .find(|h| !local && self.host_id.as_ref() == Some(&h.id))
+                {
+                    termferry_icons::badge(&h.icon, 22.).into_any_element()
+                } else {
+                    tinted(if local { I::HardDrive } else { I::Network }, BLUE, 18.)
+                },
+            )
             .child(
                 div()
                     .truncate()
@@ -282,6 +284,7 @@ impl Files {
                     if this.pane(side).listing.path.is_empty() {
                         return;
                     }
+                    this.prompt = None;
                     this.mkdir = Some(side);
                     this.new_name.update(cx, |f, cx| {
                         f.set_value("", w, cx);
@@ -324,7 +327,18 @@ impl Files {
         header = header.child(
             row()
                 .child(muted().flex_shrink_0().child(filter_label))
-                .child(div().flex_1().min_w_0().child(filter)),
+                .child(div().flex_1().min_w_0().child(filter))
+                .when(!picker, |line| {
+                    line.child(
+                        btn(
+                            "hidden",
+                            if self.show_hidden { I::Eye } else { I::EyeOff },
+                            self.tr("隐藏项", "Hidden"),
+                        )
+                        .when(self.show_hidden, |s| s.bg(rgb(0x254365)))
+                        .on_click(cx.listener(|this, _, _, cx| this.toggle_hidden(cx))),
+                    )
+                }),
         );
         if self.mkdir == Some(side) {
             header = header.child(
@@ -382,7 +396,7 @@ impl Files {
             .px_3()
             .rounded_md()
             .when(pane.selected == Some(i), |s| {
-                s.bg(rgb(0x223c63)).text_color(rgb(0xffffff))
+                s.bg(rgb(0x254365)).text_color(rgb(0xffffff))
             })
             .when(enabled, |s| {
                 s.cursor_pointer()
@@ -392,6 +406,7 @@ impl Files {
                         if this.pane(side).serial != serial {
                             return;
                         }
+                        this.prompt = None;
                         this.pane_mut(side).selected = Some(i);
                         if e.click_count() >= 2 {
                             this.activate(side, i, w, cx)
@@ -419,7 +434,9 @@ impl Files {
             .iter()
             .enumerate()
             .filter_map(|(i, e)| {
-                (filter.is_empty() || e.name.to_lowercase().contains(&filter)).then_some(i)
+                ((self.show_hidden || !e.hidden)
+                    && (filter.is_empty() || e.name.to_lowercase().contains(&filter)))
+                .then_some(i)
             })
             .collect::<Vec<_>>();
         if pane.sort != Sort::Name {
@@ -482,6 +499,8 @@ impl Files {
                 self.tr("目录不可用", "Folder unavailable")
             } else if !filter.is_empty() {
                 self.tr("没有匹配项", "No matches")
+            } else if !entries.is_empty() {
+                self.tr("所有项目均已隐藏", "All items hidden")
             } else {
                 self.tr("空文件夹", "Empty folder")
             };
@@ -546,6 +565,38 @@ impl Files {
                     .px_3()
                     .flex_shrink_0()
                     .child(muted().flex_1().child(footer))
+                    .when(
+                        selected.is_some()
+                            && !pane.loading
+                            && !self.busy()
+                            && self.retry.is_none()
+                            && self.prompt.is_none(),
+                        |bar| {
+                            bar.when(
+                                upload
+                                    && selected.is_some_and(|i| entries[i].meta.kind == Kind::File),
+                                |bar| {
+                                    bar.child(
+                                        btn(
+                                            "open",
+                                            I::ExternalLink,
+                                            self.tr("打开方式", "Open with"),
+                                        )
+                                        .on_click(
+                                            cx.listener(move |this, _, w, cx| {
+                                                this.ask(side, false, w, cx)
+                                            }),
+                                        ),
+                                    )
+                                },
+                            )
+                            .child(
+                                btn("delete", I::Trash, self.tr("删除", "Delete")).on_click(
+                                    cx.listener(move |this, _, w, cx| this.ask(side, true, w, cx)),
+                                ),
+                            )
+                        },
+                    )
                     .child(
                         btn(
                             "send",
@@ -597,6 +648,51 @@ impl Files {
         }
         if picker {
             return panel.child(self.render_picker(cx)).into_any_element();
+        }
+        if let Some(p) = self.prompt.as_ref().filter(|p| p.side == side) {
+            let mut card = col().gap_2().p_3().bg(rgb(PANEL)).border_b_1().border_color(rgb(BORDER))
+                .child(div().text_color(rgb(if p.delete {AMBER} else {TEXT})).child(
+                    if p.delete {
+                        self.tr("永久删除？仅支持文件或空目录，无法恢复。","Delete permanently? Only files or empty folders. This cannot be undone.")
+                    } else {
+                        self.tr("打开方式 · 输入可信应用的完整路径","Open with · Enter a trusted application's full path")
+                    }))
+                .child(div().child(p.name.clone()));
+            if !p.delete || self.confirm_delete {
+                if p.delete {
+                    card = card.child(muted().child(self.tr(
+                        "输入上方完整名称以确认",
+                        "Type the exact name above to confirm",
+                    )));
+                }
+                card = card.child(Input::new(&self.answer));
+            }
+            card = card.child(
+                row()
+                    .justify_end()
+                    .child(
+                        btn("cancel-action", I::Close, self.tr("取消", "Cancel")).on_click(
+                            cx.listener(|this, _, _, cx| {
+                                this.prompt = None;
+                                cx.notify()
+                            }),
+                        ),
+                    )
+                    .child(
+                        btn(
+                            "accept-action",
+                            if p.delete { I::Trash } else { I::ExternalLink },
+                            if p.delete {
+                                self.tr("永久删除", "Delete permanently")
+                            } else {
+                                self.tr("打开", "Open")
+                            },
+                        )
+                        .bg(rgb(if p.delete { 0xbd4050 } else { PRIMARY }))
+                        .on_click(cx.listener(|this, _, w, cx| this.accept(w, cx))),
+                    ),
+            );
+            panel = panel.child(enter("file-action", card));
         }
         panel
             .child(self.render_list(side, cx))
@@ -812,3 +908,5 @@ impl Render for Files {
             ))
     }
 }
+
+use termferry_icons::palette::ui_rgb as rgb;
