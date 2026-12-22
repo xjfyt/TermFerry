@@ -58,15 +58,20 @@
 
 ### 1、按需采样
 
-[会话侧栏](../../apps/desktop/src/session_panel.rs)绑定当前终端实体。打开[资源监控](../../apps/desktop/src/monitor.rs)后，每次从相同 SSH 连接新开独立 exec 通道调用一次 [Session::resource_sample](../../crates/ssh/src/resources.rs)。上一次成功后等待两秒，最多保留 31 个点。采样失败暂停，重试时丢弃旧基线，关闭时取消任务。不安装代理，不要求 sudo，不收集进程参数，数据只保留在客户端内存。终端 PTY 不会收到采样命令或输出。
+[会话侧栏](../../apps/desktop/src/session_panel.rs)绑定当前终端实体。打开[资源监控](../../apps/desktop/src/monitor.rs)后，每次从相同 SSH 连接新开独立 exec 通道调用一次 [Session::resource_sample](../../crates/ssh/src/resources.rs)。上一次成功后等待两秒，最多保留 31 个点。采样失败暂停，重试时丢弃旧基线，最后一个使用者关闭时取消任务。不安装代理，不要求 sudo，不收集进程参数，数据只保留在客户端内存。终端 PTY 不会收到采样命令或输出。
 
 | 指标 | 来源与边界 |
 |---|---|
 | CPU 和负载 | Linux /proc/stat 总计数差分，idle 和 iowait 计为空闲。/proc/loadavg 提供 1、5、15 分钟均值 |
 | 内存和磁盘 | MemTotal 减 MemAvailable，根分区读取 `df -Pk /`。容器内结果可能反映宿主机 |
+| 磁盘读写 | 从 /proc/diskstats 读取常见整盘的读写扇区差，按每扇区 512 字节折算每秒速率。忽略分区、loop、dm、md 层，设备变化后重新建立基线。这里统计所有匹配磁盘，区别于根分区容量 |
+| GPU | 可读的 DRM gpu_busy_percent 和具有 timeout 的 nvidia-smi。取有有效读数的设备平均利用率。额外采样上限 1.5 秒和 1 KiB，失败时省略 |
+| 进程 | 远端 ps 支持时分别按 CPU 和常驻内存取前五，仅返回 PID、简短进程名、CPU 百分比和 RSS。进程 CPU 是自启动以来的平均值，单核满载计作 100%，多线程可超过 100% |
 | 上下行和运行时间 | /proc/net/dev 汇总除 lo 外的接口，包含虚拟网卡，可能重复计量。按 /proc/uptime 差计算速率。接口集合改变或计数回退时跳过对应差分 |
 
-固定探针依赖 sh、uname、awk、df 和 procfs，每次限制 3 秒、16 KiB、64 个通道消息。非 Linux 主机不保证运行这些工具，禁用 exec 的账号只使用终端或 SFTP。监控不经过同步服务和 Web 网关。
+[基础探针](../../crates/ssh/src/resources.sh)依赖 sh、uname、awk、df 和 procfs，每次限制 3 秒、16 KiB、64 个通道消息。非 Linux 主机不保证运行这些工具，禁用 exec 的账号只使用终端或 SFTP。监控不经过同步服务和 Web 网关。
+
+[多机仪表盘](../../apps/desktop/src/dashboard.rs)通过 `Placement::Monitor` 复用连接认证、跳板和指纹校验流程。只在明确启动时创建采样任务，不请求 PTY。状态保存在本次运行的窗口内。页面按保存的主机 ID 管理任务，复用采样时同时检查底层 SSH 连接。任务不随页面切换结束，失败后不后台重试。工作区退出确认包含独立的监控数量。
 
 ### 2、终端目录报告
 
