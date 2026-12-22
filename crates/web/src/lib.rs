@@ -1,5 +1,5 @@
 //! Protocol shared by the API process and a separate SSH gateway. Only the
-//! former needs PostgreSQL. No desktop vault material crosses this boundary.
+//! former needs PostgreSQL. Managed leases carry sealed per-route credentials, never a records key.
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
@@ -70,6 +70,8 @@ pub struct Redeem {
 
 #[derive(Serialize, Deserialize)]
 pub struct Lease {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub managed: Option<String>,
     pub trace: Uuid,
     pub target: Target,
 }
@@ -116,4 +118,51 @@ pub fn gateway_secret() -> Option<String> {
     std::env::var("TF_GATEWAY_SECRET")
         .ok()
         .filter(|v| v.len() >= 32 && v.bytes().all(|c| c.is_ascii_graphic()))
+}
+
+#[cfg(feature = "api")]
+mod managed;
+#[cfg(feature = "api")]
+pub use managed::{device_envelope, managed_enabled, managed_public, managed_ready, provision};
+
+#[derive(Serialize, Deserialize)]
+pub struct ManagedRoute {
+    pub target: Target,
+    pub password: String,
+    pub private_key: String,
+    pub passphrase: String,
+    pub jump: Option<Box<Self>>,
+}
+impl Drop for ManagedRoute {
+    fn drop(&mut self) {
+        use zeroize::Zeroize;
+        self.password.zeroize();
+        self.private_key.zeroize();
+        self.passphrase.zeroize();
+    }
+}
+fn gateway_key(secret: &str) -> zeroize::Zeroizing<[u8; 32]> {
+    zeroize::Zeroizing::new(termferry_record_crypto::derive(
+        &Sha256::digest(secret.as_bytes()).into(),
+        b"managed SSH route v1",
+    ))
+}
+#[cfg(feature = "api")]
+fn seal_route(secret: &str, trace: &Uuid, route: &ManagedRoute) -> anyhow::Result<String> {
+    use termferry_record_crypto as crypto;
+    let clear = zeroize::Zeroizing::new(serde_json::to_vec(route)?);
+    Ok(crypto::encoded(crypto::encrypt(
+        &gateway_key(secret),
+        trace.as_bytes(),
+        &clear,
+    )?))
+}
+pub fn open_route(secret: &str, trace: &Uuid, encrypted: &str) -> anyhow::Result<ManagedRoute> {
+    use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
+    let clear = termferry_record_crypto::decrypt(
+        &gateway_key(secret),
+        trace.as_bytes(),
+        &URL_SAFE_NO_PAD.decode(encrypted)?,
+    )?;
+    Ok(serde_json::from_slice(&clear)?)
 }

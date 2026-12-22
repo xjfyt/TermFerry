@@ -1,4 +1,4 @@
-use crate::{Event, Lease, Redeem, Report, Target, digest, gateway_secret};
+use crate::{Event, Lease, Redeem, Report, Target, digest, gateway_secret, managed::Catalog};
 use axum::{
     Router,
     extract::{Extension, Json, Path, State},
@@ -44,6 +44,8 @@ pub fn router(pool: PgPool) -> Router {
     Router::new()
         .route("/v1/web-targets", get(targets).post(publish))
         .route("/v1/web-targets/{id}", delete(revoke))
+        .route("/v1/web-targets/{id}/enable", post(enable))
+        .route("/v1/web-disabled", get(disabled))
         .route("/v1/web-targets/{id}/tickets", post(issue))
         .route("/v1/web-events", get(events))
         .with_state(state(pool))
@@ -54,6 +56,7 @@ pub fn internal_router(pool: PgPool) -> Router {
         .route("/internal/web/redeem", post(redeem))
         .route("/internal/web/heartbeat", post(heartbeat))
         .route("/internal/web/report", post(report))
+        .route("/internal/web/pin", post(pin))
         .with_state(state(pool))
 }
 
@@ -136,6 +139,9 @@ async fn events(
 
 #[derive(Serialize, sqlx::FromRow)]
 struct ListedTarget {
+    managed: bool,
+    available: bool,
+    can_prompt: bool,
     version: Uuid,
     #[sqlx(flatten)]
     #[serde(flatten)]
@@ -146,15 +152,76 @@ async fn targets(
     State(s): State<App>,
     Extension(p): Extension<Principal>,
 ) -> ResultWeb<Json<Vec<ListedTarget>>> {
+    let mut conn = s.db.acquire().await?;
+    let catalog = Catalog::load(&mut conn, &p.subject)
+        .await
+        .map_err(|_| DENIED)?;
+    let mut list=sqlx::query_as::<_,ListedTarget>(
+        "SELECT id,version,label,group_name,host,port,username,fingerprint,identity,false as managed,true as available,false as can_prompt
+        FROM tf_web_targets WHERE subject=$1")
+        .bind(&p.subject).fetch_all(&mut *conn).await?;
+    list.retain(|t| !catalog.contains(&t.target.id));
+    list.extend(catalog.entries().map(|entry| ListedTarget {
+        version: entry.version,
+        managed: true,
+        available: entry.available,
+        can_prompt: entry.can_prompt,
+        target: entry.route.target.clone(),
+    }));
+    list.sort_by(|a, b| {
+        (&a.target.group_name, &a.target.label, &a.target.id).cmp(&(
+            &b.target.group_name,
+            &b.target.label,
+            &b.target.id,
+        ))
+    });
+    Ok(Json(list))
+}
+
+async fn disabled(
+    State(s): State<App>,
+    Extension(p): Extension<Principal>,
+) -> ResultWeb<Json<Vec<String>>> {
+    if p.device_id.is_none() {
+        return Err(DENIED);
+    }
     Ok(Json(
-        sqlx::query_as(
-            "SELECT id,version,label,group_name,host,port,username,fingerprint,identity
-        FROM tf_web_targets WHERE subject=$1 ORDER BY group_name,label,id",
-        )
-        .bind(p.subject)
-        .fetch_all(&s.db)
-        .await?,
+        sqlx::query_scalar("SELECT target_id FROM tf_web_disabled WHERE subject=$1")
+            .bind(p.subject)
+            .fetch_all(&s.db)
+            .await?,
     ))
+}
+
+async fn enable(
+    State(s): State<App>,
+    Extension(p): Extension<Principal>,
+    Path(id): Path<String>,
+) -> ResultWeb<StatusCode> {
+    let device = p
+        .device_id
+        .as_deref()
+        .and_then(|id| Uuid::parse_str(id).ok())
+        .ok_or(DENIED)?;
+    let mut tx = s.db.begin().await?;
+    sqlx::query("SELECT 1 FROM tf_devices d JOIN tf_sessions u ON u.device_id=d.id
+       WHERE d.subject=$1 AND d.status='trusted' AND d.id=$2 AND u.id=$3::text::uuid AND u.expires_at>now() FOR SHARE")
+        .bind(&p.subject).bind(device).bind(&p.session_id).fetch_optional(&mut *tx).await?.ok_or(DENIED)?;
+    if !Catalog::load(&mut tx, &p.subject)
+        .await
+        .map_err(|_| DENIED)?
+        .contains(&id)
+    {
+        return Err(DENIED);
+    }
+    sqlx::query("DELETE FROM tf_web_disabled WHERE subject=$1 AND target_id=$2")
+        .bind(&p.subject)
+        .bind(&id)
+        .execute(&mut *tx)
+        .await?;
+    record(&mut tx, &p.subject, &id, Uuid::new_v4(), "published").await?;
+    tx.commit().await?;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 async fn publish(
@@ -214,6 +281,20 @@ async fn revoke(
     Path(id): Path<String>,
 ) -> ResultWeb<StatusCode> {
     let mut tx = s.db.begin().await?;
+    if Catalog::load(&mut tx, &p.subject)
+        .await
+        .map_err(|_| DENIED)?
+        .contains(&id)
+    {
+        sqlx::query(
+            "INSERT INTO tf_web_disabled(subject,target_id) VALUES($1,$2) ON CONFLICT DO NOTHING",
+        )
+        .bind(&p.subject)
+        .bind(&id)
+        .execute(&mut *tx)
+        .await?;
+        record(&mut tx, &p.subject, &id, Uuid::new_v4(), "revoked").await?;
+    }
     invalidate(&mut tx, &p.subject, &id).await?;
     tx.commit().await?;
     Ok(StatusCode::NO_CONTENT)
@@ -263,15 +344,33 @@ async fn issue(
         INSERT INTO tf_web_events(subject,target_id,session_id,event)
         SELECT subject,target_id,trace,'expired' FROM stale")
         .bind(&p.subject).execute(&mut *tx).await?;
-    let version: Uuid = sqlx::query_scalar(
-        "SELECT version FROM tf_web_targets
+    let catalog = Catalog::load(&mut tx, &p.subject)
+        .await
+        .map_err(|_| DENIED)?;
+    let managed = catalog.contains(&id);
+    let mut dependencies = Vec::new();
+    let version: Uuid = if managed {
+        let entry = catalog.get(&id).ok_or(DENIED)?;
+        if !entry.available && !entry.can_prompt {
+            return Err(DENIED);
+        }
+        let mut next = entry.route.jump.as_deref();
+        while let Some(hop) = next {
+            dependencies.push(hop.target.id.clone());
+            next = hop.jump.as_deref();
+        }
+        entry.version
+    } else {
+        sqlx::query_scalar(
+            "SELECT version FROM tf_web_targets
         WHERE subject=$1 AND id=$2 FOR SHARE",
-    )
-    .bind(&p.subject)
-    .bind(&id)
-    .fetch_optional(&mut *tx)
-    .await?
-    .ok_or(DENIED)?;
+        )
+        .bind(&p.subject)
+        .bind(&id)
+        .fetch_optional(&mut *tx)
+        .await?
+        .ok_or(DENIED)?
+    };
     if seen.is_some_and(|Json(selected)| selected.version != version) {
         return Err(Failure(StatusCode::CONFLICT, "target_changed"));
     }
@@ -284,9 +383,9 @@ async fn issue(
     }
     let ticket = format!("{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple());
     let trace = Uuid::new_v4();
-    sqlx::query("INSERT INTO tf_web_tickets(trace,ticket_hash,subject,target_id,target_version,auth_session)
-         VALUES ($1,$2,$3,$4,$5,$6)")
-        .bind(trace).bind(digest(&ticket)).bind(&p.subject).bind(&id).bind(version).bind(session)
+    sqlx::query("INSERT INTO tf_web_tickets(trace,ticket_hash,subject,target_id,target_version,auth_session,managed,dependencies)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8)")
+        .bind(trace).bind(digest(&ticket)).bind(&p.subject).bind(&id).bind(version).bind(session).bind(managed).bind(dependencies)
         .execute(&mut *tx).await?;
     record(&mut tx, &p.subject, &id, trace, "issued").await?;
     tx.commit().await?;
@@ -301,6 +400,11 @@ pub async fn invalidate(
     subject: &str,
     target_id: &str,
 ) -> Result<(), sqlx::Error> {
+    sqlx::query("DELETE FROM tf_web_tickets WHERE subject=$1 AND (target_id=$2 OR $2=ANY(dependencies)) AND managed")
+        .bind(subject)
+        .bind(target_id)
+        .execute(&mut *conn)
+        .await?;
     sqlx::query(
         "WITH removed AS (
         DELETE FROM tf_web_targets WHERE subject=$1 AND id=$2 RETURNING id,subject)
@@ -324,46 +428,128 @@ async fn redeem(
     let mut tx = s.db.begin().await?;
     // One conditional mutation binds the opaque ticket to both the cookie and
     // the precise publication. Competing redemptions cannot both succeed.
-    let (trace, subject, id, version): (Uuid, String, String, Uuid) = sqlx::query_as(
-        "UPDATE tf_web_tickets t SET redeemed_at=now(),last_seen=now()
+    let (trace, subject, id, version, managed): (Uuid, String, String, Uuid, bool) =
+        sqlx::query_as(
+            "UPDATE tf_web_tickets t SET redeemed_at=now(),last_seen=now()
         FROM tf_sessions u WHERE t.ticket_hash=$1 AND t.redeemed_at IS NULL
         AND t.expires_at>now() AND u.id=t.auth_session AND u.subject=t.subject
         AND u.kind='web' AND u.expires_at>now() AND u.token_hash=$2
-        RETURNING t.trace,t.subject,t.target_id,t.target_version",
-    )
-    .bind(digest(&req.ticket))
-    .bind(req.cookie_hash)
-    .fetch_optional(&mut *tx)
-    .await?
-    .ok_or(EXPIRED)?;
-    let target = sqlx::query_as(
-        "SELECT id,label,group_name,host,port,username,fingerprint,identity
+        RETURNING t.trace,t.subject,t.target_id,t.target_version,t.managed",
+        )
+        .bind(digest(&req.ticket))
+        .bind(req.cookie_hash)
+        .fetch_optional(&mut *tx)
+        .await?
+        .ok_or(EXPIRED)?;
+    let (target, managed) = if managed {
+        let entry = Catalog::load(&mut tx, &subject)
+            .await
+            .map_err(|_| DENIED)?
+            .get(&id)
+            .ok_or(EXPIRED)?;
+        if (!entry.available && !entry.can_prompt) || entry.version != version {
+            return Err(EXPIRED);
+        }
+        let sealed = crate::seal_route(s.secret.as_deref().ok_or(DENIED)?, &trace, &entry.route)
+            .map_err(|_| DENIED)?;
+        (entry.route.target.clone(), Some(sealed))
+    } else {
+        let target = sqlx::query_as(
+            "SELECT id,label,group_name,host,port,username,fingerprint,identity
         FROM tf_web_targets WHERE subject=$1 AND id=$2 AND version=$3 FOR SHARE",
-    )
-    .bind(&subject)
-    .bind(&id)
-    .bind(version)
-    .fetch_optional(&mut *tx)
-    .await?
-    .ok_or(EXPIRED)?;
+        )
+        .bind(&subject)
+        .bind(&id)
+        .bind(version)
+        .fetch_optional(&mut *tx)
+        .await?
+        .ok_or(EXPIRED)?;
+        (target, None)
+    };
     record(&mut tx, &subject, &id, trace, "connecting").await?;
     tx.commit().await?;
-    Ok(Json(Lease { trace, target }))
+    Ok(Json(Lease {
+        trace,
+        target,
+        managed,
+    }))
 }
 
 async fn renew(db: &mut PgConnection, trace: Uuid) -> ResultWeb<()> {
     let n = sqlx::query(
         "UPDATE tf_web_tickets t SET last_seen=now()
-       FROM tf_sessions u, tf_web_targets h
+       FROM tf_sessions u
        WHERE t.trace=$1 AND t.redeemed_at IS NOT NULL AND t.last_seen>now()-interval '20 seconds'
        AND u.id=t.auth_session AND u.subject=t.subject AND u.kind='web' AND u.expires_at>now()
-       AND h.subject=t.subject AND h.id=t.target_id AND h.version=t.target_version",
+       AND ((t.managed AND NOT EXISTS(SELECT FROM tf_web_disabled d WHERE d.subject=t.subject AND (d.target_id=t.target_id OR d.target_id=ANY(t.dependencies))))
+          OR (NOT t.managed AND EXISTS(SELECT FROM tf_web_targets h WHERE h.subject=t.subject AND h.id=t.target_id AND h.version=t.target_version)))",
     )
     .bind(trace)
     .execute(db)
     .await?
     .rows_affected();
     if n == 1 { Ok(()) } else { Err(EXPIRED) }
+}
+
+#[derive(serde::Deserialize)]
+struct Pin {
+    trace: Uuid,
+    host: String,
+    port: i32,
+    fingerprint: String,
+}
+async fn pin(
+    State(s): State<App>,
+    headers: HeaderMap,
+    Json(q): Json<Pin>,
+) -> ResultWeb<StatusCode> {
+    internal(&s, &headers)?;
+    let mut tx = s.db.begin().await?;
+    renew(&mut tx, q.trace).await?;
+    let (subject, id): (String, String) = sqlx::query_as(
+        "SELECT subject,target_id FROM tf_web_tickets
+        WHERE trace=$1 AND managed AND opened_at IS NULL",
+    )
+    .bind(q.trace)
+    .fetch_optional(&mut *tx)
+    .await?
+    .ok_or(EXPIRED)?;
+    let entry = Catalog::load(&mut tx, &subject)
+        .await
+        .map_err(|_| DENIED)?
+        .get(&id)
+        .ok_or(DENIED)?;
+    let mut cursor = Some(&entry.route);
+    let mut matched = false;
+    while let Some(hop) = cursor {
+        let t = &hop.target;
+        if t.host.eq_ignore_ascii_case(&q.host)
+            && t.port == q.port
+            && (t.fingerprint.is_empty() || t.fingerprint == q.fingerprint)
+        {
+            matched = true;
+            break;
+        }
+        cursor = hop.jump.as_deref();
+    }
+    if !matched
+        || !q.fingerprint.strip_prefix("SHA256:").is_some_and(|f| {
+            f.len() == 43
+                && f.bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"+/".contains(&b))
+        })
+    {
+        return Err(DENIED);
+    }
+    let written=sqlx::query("INSERT INTO tf_web_pins(subject,host,port,fingerprint) VALUES($1,$2,$3,$4)
+        ON CONFLICT(subject,host,port) DO UPDATE SET fingerprint=EXCLUDED.fingerprint WHERE tf_web_pins.fingerprint=EXCLUDED.fingerprint")
+        .bind(&subject).bind(q.host.to_ascii_lowercase()).bind(q.port).bind(q.fingerprint).execute(&mut *tx).await?;
+    if written.rows_affected() != 1 {
+        return Err(DENIED);
+    }
+    record(&mut tx, &subject, &id, q.trace, "fingerprint_verified").await?;
+    tx.commit().await?;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 async fn heartbeat(

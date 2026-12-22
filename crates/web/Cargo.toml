@@ -11,6 +11,12 @@ default = ["api"]
 api = ["dep:axum", "dep:sqlx", "dep:subtle"]
 
 [dependencies]
+termferry-model = {path="../model"}
+termferry-record-crypto = {path="../record-crypto"}
+anyhow = "1"
+base64 = "0.22"
+serde_json = "1"
+zeroize = "1"
 axum = { version = "0.8", optional = true }
 serde = { version = "1", features = ["derive"] }
 sha2 = "0.10"
