@@ -1,7 +1,7 @@
 # TermFerry
 
 > **维护提示** — 更新入口、平台、分发方式或验证状态时同步本页
-> **最后验证** — 2026-12-22（0.2.2 开发预览，验证范围见迭代台账）
+> **最后验证** — 2026-12-22（0.3.0，验证范围见迭代台账）
 
 <img src="assets/TermFerry.png" alt="TermFerry" width="104">
 
@@ -9,7 +9,7 @@ TermFerry 是一款原生 SSH 与 SFTP 桌面客户端。主机配置可以保�
 
 Native SSH and SFTP with self-hosted sync, device approval and browser SSH. Built with Rust, GPUI and GPUI Kit. The desktop runs independently of the server. Use the [build instructions](docs/02-getting-started/02-run.md) or [GitHub Actions](https://github.com/xjfyt/TermFerry/actions/workflows/ci.yml) for unsigned development builds.
 
-**开发预览 · MIT**。首轮只使用测试主机和独立凭据。还没有经过独立安全评审、四平台真机验收或长期数据恢复验证。发布状态见[迭代台账](docs/08-progress/04-iteration-ledger.md)。
+**[下载 TermFerry 0.3.0](https://github.com/xjfyt/TermFerry/releases/tag/v0.3.0) · MIT**。桌面包未做发行签名或公证。首轮只使用测试主机和独立凭据。还没有经过独立安全评审、四平台真机验收或长期数据恢复验证。发布状态见[迭代台账](docs/08-progress/04-iteration-ledger.md)。
 
 ## 一、先在本机试用
 
@@ -21,7 +21,9 @@ cargo run --locked -p termferry-desktop
 
 使用系统密钥库保护本地资料。支持中文、英语、主机与分组、身份、标签和分屏、本地终端、文件传输、命令片段、SSH Config 导入及转发。
 
-0.2.2 精简了 SFTP 双栏，支持拖入与拖出文件、调整栏宽，并在连接时显示实际进展。各平台的拖放差异见[文件传输](docs/04-modules/05-files.md)。见[桌面操作](docs/11-hosts/01-desktop/01-overview.md)。
+在「连接管理 → 仪表盘」逐台开启 Linux 资源监控。竖版主机卡片展示 CPU、内存、磁盘、网络和可用的 GPU。可在详情中查看进程。
+
+SFTP 使用精简双栏，支持拖入与拖出文件、调整栏宽，并在连接时显示实际进展。各平台的拖放差异见[文件传输](docs/04-modules/05-files.md)。见[桌面操作](docs/11-hosts/01-desktop/01-overview.md)。
 
 支持独立[设置窗口](docs/11-hosts/01-desktop/02-settings.md)、系统图标识别、单层跳板机和主机专属主题。默认深色，终端采用 Homebrew 和 [Adobe Source Code Pro](https://github.com/adobe-fonts/source-code-pro) 20 号字体。字体按 [SIL OFL](assets/LICENSE-SourceCodePro) 分发。已保存的外观可在「外观与语言」恢复默认。
 

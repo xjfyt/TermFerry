@@ -5,7 +5,7 @@
 
 ## 一、按任务阅读
 
-首轮代码处于开发预览阶段。`CURRENT` 表示当前需求或首选计划有效，`DRAFT` 表示方案待验证。实际进度以台账为准。
+当前版本为 [TermFerry 0.3.0](https://github.com/xjfyt/TermFerry/releases/tag/v0.3.0)，桌面包未做发行签名。`CURRENT` 表示当前需求或首选计划有效，`DRAFT` 表示方案待验证。实际进度以台账为准。
 
 | 分区 | 入口 | 使用场景 |
 |---|---|---|
@@ -24,4 +24,4 @@
 
 ## 二、当前建议路线
 
-0.2.2 的主机配置、会话工具、文件传输和分屏操作见[桌面操作](11-hosts/01-desktop/01-overview.md)。先按[本地构建与验证](02-getting-started/02-run.md)启动桌面端，按[设置说明](11-hosts/01-desktop/02-settings.md)配置设备。自建参考[部署说明](06-build/01-deployment.md)及[网关配置](03-config/02-gateway.md)。开发时参考[实施计划](09-archive/plans/2026-12-22-first-release.md)，再按任务编号进入模块页。开始实现后，已验证行为随代码落入所属模块，历史快照不反向覆盖当前合同。
+0.3.0 的仪表盘、主机配置、会话工具、文件传输和分屏操作见[桌面操作](11-hosts/01-desktop/01-overview.md)。先按[本地构建与验证](02-getting-started/02-run.md)启动桌面端，按[设置说明](11-hosts/01-desktop/02-settings.md)配置设备。自建参考[部署说明](06-build/01-deployment.md)及[网关配置](03-config/02-gateway.md)。开发时参考[实施计划](09-archive/plans/2026-12-22-first-release.md)，再按任务编号进入模块页。开始实现后，已验证行为随代码落入所属模块，历史快照不反向覆盖当前合同。

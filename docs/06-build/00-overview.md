@@ -6,7 +6,7 @@
 >
 > **最后验证** — 2026-12-22（脚本与上游要求复核，作业结果以对应提交的 Actions 日志为准）
 
-**CURRENT**。TermFerry 提供无发行签名的测试包。工作流只把制品保存在本次运行下，不会自动发布 Release、上传镜像仓库、登录测试机或获取生产凭据。部署步骤见[自建服务与恢复](01-deployment.md)。
+**CURRENT**。TermFerry 提供无发行签名的[版本下载](https://github.com/xjfyt/TermFerry/releases)。工作流只把制品保存在本次运行下，不会自动发布 Release、上传镜像仓库、登录测试机或获取生产凭据。部署步骤见[自建服务与恢复](01-deployment.md)。
 
 ## 一、按任务选择入口
 
@@ -49,6 +49,8 @@ python3 packaging/desktop.py
 桌面品牌图标使用 [Orbit 矢量源](../../assets/TermFerry.svg)。macOS 和 Linux 从 [1024 像素 PNG](../../assets/TermFerry.png) 取图，Windows 资源与压缩包使用 [多尺寸 ICO](../../assets/TermFerry.ico)。修改时同步三份。仅更新资源不会刷新已经安装的应用。
 
 工作流使用 [GitHub 托管运行器](https://docs.github.com/en/actions/reference/runners/github-hosted-runners)和固定提交的外部 Action，默认只有仓库读取权限。源文件与依赖锁随提交保存，运行器与基础镜像标签可能滚动更新。硬件加速、输入法、签名和两周日用观察未由 CI 自动证明。正式分发前需要额外审核发行证书、公证、第三方许可、凭据恢复和实际升级结果。
+
+发布时，维护者从同一提交的成功运行下载桌面与服务制品，按各目录的 SHA256SUMS 校验，再汇总文件生成发行校验表。为该提交创建版本草稿，核对附件名称、大小与摘要后公开。构建通过不代表完成各平台真机验收。
 
 ---
 
