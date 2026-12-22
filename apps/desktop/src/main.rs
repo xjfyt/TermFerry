@@ -19,6 +19,7 @@ use termferry_terminal::Terminal;
 use termferry_vault::Store;
 use tokio::task::JoinHandle;
 
+mod app_menu;
 mod chrome;
 mod closing;
 mod connect;
@@ -60,6 +61,17 @@ fn icon(name: I) -> impl IntoElement {
     glyph(name, 16., TEXT)
 }
 fn button(id: impl Into<ElementId>, name: I, label: impl Into<SharedString>) -> Stateful<Div> {
+    button_with_hover(id, name, label, rgba(0xffffff12))
+}
+
+// Supply the hover colour here. Adding a second hover style to a button
+// violates GPUI's InteractiveElement contract.
+fn button_with_hover(
+    id: impl Into<ElementId>,
+    name: I,
+    label: impl Into<SharedString>,
+    hover: Rgba,
+) -> Stateful<Div> {
     let label = label.into();
     row()
         .id(id)
@@ -68,7 +80,7 @@ fn button(id: impl Into<ElementId>, name: I, label: impl Into<SharedString>) -> 
         .rounded(px(10.))
         .px(px(9.))
         .cursor_pointer()
-        .hover(|s| s.bg(rgba(0xffffff12)))
+        .hover(|s| s.bg(hover))
         .active(|s| s.bg(rgba(0xffffff21)).relative().top(px(1.)).opacity(0.85))
         .child(icon(name))
         .when(!label.is_empty(), |el| el.child(label))
@@ -81,6 +93,7 @@ enum View {
     Files,
     Settings,
     Terminal(usize),
+    Connecting(usize),
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -98,7 +111,7 @@ enum Side {
 enum Overlay {
     None,
     Actions,
-
+    Menu(usize),
     Error(String),
 }
 
@@ -151,11 +164,11 @@ struct Desktop {
     find: Field,
 
     no_match: bool,
-    pending: Option<Pending>,
+    pending: Vec<Pending>,
+    next_attempt: usize,
     pool: ssh::SessionPool,
     tunnels: HashMap<String, ssh::Tunnel>,
     root: FocusHandle,
-    sync_label: (String, u32),
 }
 
 impl Drop for Desktop {
@@ -226,9 +239,7 @@ impl Desktop {
                     this.launch_scroll.set_offset(Default::default());
                     cx.notify()
                 }
-                InputEvent::PressEnter { .. }
-                    if !this.launch.read(cx).is_composing() && this.pending.is_none() =>
-                {
+                InputEvent::PressEnter { .. } if !this.launch.read(cx).is_composing() => {
                     this.launch_execute(w, cx)
                 }
                 _ => {}
@@ -384,10 +395,10 @@ impl Desktop {
             session_title: String::new(),
             press: None,
             no_match: false,
-            pending: None,
+            pending: Vec::new(),
+            next_attempt: 0,
             pool: ssh::SessionPool::default(),
             tunnels: HashMap::new(),
-            sync_label: (String::new(), MUTED),
         };
         this.reload(cx);
         this.tick(window, cx);
@@ -407,29 +418,9 @@ impl Desktop {
             self.update_close(w, cx);
             return;
         }
+        self.advance_monitors(w, cx);
         self.check_exits(w, cx);
         self.sync_panel(w, cx);
-        let s = self.store.status();
-        let status = if s.error.is_some() {
-            (self.t("同步异常", "Sync error").into(), AMBER)
-        } else if !s.logged_in {
-            (String::new(), MUTED)
-        } else if !s.approved {
-            (self.t("等待授权", "Pending approval").into(), AMBER)
-        } else if s.conflicts > 0 {
-            (
-                format!("{} · {}", self.t("待处理", "Conflicts"), s.conflicts),
-                AMBER,
-            )
-        } else if s.pending > 0 || s.last_sync == 0 {
-            (self.t("等待同步", "Pending sync").into(), ACCENT)
-        } else {
-            (self.t("已同步", "Synced").into(), MINT)
-        };
-        if status != self.sync_label {
-            self.sync_label = status;
-            cx.notify()
-        }
     }
 
     fn reload(&mut self, cx: &mut Cx) {
@@ -451,6 +442,7 @@ impl Desktop {
                     original.is_some_and(|r| records.contains(r))
                 });
                 self.update_forwards(cx);
+                self.reconcile_attempts(&records, cx);
                 self.dashboard.reconcile(&records);
                 self.records = records;
                 self.selected = None;
@@ -596,8 +588,8 @@ impl Render for Entry {
                         .p_5()
                         .child("无法打开本地加密数据 · Cannot open local data")
                         .child(div().text_sm().text_color(rgb(MUTED)).child(error))
-                        .child("请检查系统密钥库和数据目录权限后重试。")
-                        .child("Check keychain and data directory access, then retry.")
+                        .child("请检查设备解锁文件和资料目录权限。旧版首次升级需要一次系统授权。")
+                        .child("Check device key and profile access. Upgrading an old profile may require one system approval.")
                         .child(
                             row().child(
                                 button("retry", I::RefreshCw, "重试 · Retry")

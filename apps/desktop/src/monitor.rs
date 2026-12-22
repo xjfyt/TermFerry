@@ -5,6 +5,9 @@ use ssh::{ResourceMetrics as Metrics, ResourceSample};
 use std::collections::VecDeque;
 
 const POINTS: usize = 31;
+// Bound remote exec fan-out even for a fleet of already-open transports.
+// Dropping a queued probe also releases its place in the semaphore.
+static SAMPLE_SLOTS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(8);
 pub(super) struct Monitor {
     session: ssh::Session,
     zh: bool,
@@ -45,6 +48,10 @@ impl Monitor {
         self.history.back().copied().filter(|_| !self.failed())
     }
 
+    pub(super) fn samples(&self) -> &VecDeque<Metrics> {
+        &self.history
+    }
+
     pub(super) fn failed(&self) -> bool {
         self.failure.is_some()
     }
@@ -72,7 +79,10 @@ impl Monitor {
             loop {
                 let Ok(job) = this.update(cx, |panel, _| {
                     let session = panel.session.clone();
-                    let job = tokio::spawn(async move { session.resource_sample().await });
+                    let job = tokio::spawn(async move {
+                        let _permit = SAMPLE_SLOTS.acquire().await?;
+                        session.resource_sample().await
+                    });
                     panel.probe = Some(job.abort_handle());
                     job
                 }) else {
