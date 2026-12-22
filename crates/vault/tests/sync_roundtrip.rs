@@ -25,10 +25,14 @@ async fn login(store: &Store, origin: &str, device: &str) -> Result<()> {
 async fn sync_roundtrip() -> Result<()> {
     let origin = std::env::var("TF_E2E_URL")?;
     ensure!(origin.starts_with("http://127.0.0.1:"));
+    let managed = std::env::var("TF_EXPECT_MANAGED").as_deref() == Ok("1");
     let a = Store::ephemeral()?;
     let b = Store::ephemeral()?;
     login(&a, &origin, "Mac").await?;
     ensure!(a.status().approved);
+    ensure!(a.status().sync_secrets);
+    ensure!(a.status().managed == managed);
+    ensure!(!a.status().delegated);
     let mut office = Record::new(RecordData::Host(Host {
         label: "开发端".into(),
         host: "dev.example.org".into(),
@@ -39,27 +43,85 @@ async fn sync_roundtrip() -> Result<()> {
         password: "test-only-marker".into(),
         ..Default::default()
     }));
+    if let RecordData::Host(h) = &mut office.data {
+        h.username = "dev".into();
+        h.identity_id = Some(identity.id.clone());
+    }
     a.put_many(&[office.clone(), identity.clone()])?;
     a.sync().await?;
+    ensure!(a.sync_counts().hosts == (1, 1));
+    ensure!(a.sync_counts().paused == 0);
+    ensure!(a.sync_counts().identities == (1, 1));
+    let http = reqwest::Client::new();
+    let targets = http
+        .get(format!("{origin}/v1/web-targets"))
+        .bearer_auth(a.bearer()?)
+        .send()
+        .await?
+        .error_for_status()?
+        .json::<Vec<serde_json::Value>>()
+        .await?;
+    if managed {
+        let target = targets
+            .iter()
+            .find(|t| t["id"] == office.id.as_str())
+            .expect("managed host is listed");
+        ensure!(target["managed"] == true && target["host"] == "dev.example.org");
+        ensure!(
+            target["group"].is_string()
+                && target["label"] == "开发端"
+                && target["username"] == "dev"
+        );
+        ensure!(target["available"] == true && target["can_prompt"] == false);
+        let empty = Record::new(RecordData::Host(Host {
+            host: "login.example.org".into(),
+            ..Default::default()
+        }));
+        a.put(&empty)?;
+        a.sync().await?;
+        let listed = http
+            .get(format!("{origin}/v1/web-targets"))
+            .bearer_auth(a.bearer()?)
+            .send()
+            .await?
+            .error_for_status()?
+            .json::<Vec<serde_json::Value>>()
+            .await?;
+        ensure!(
+            listed
+                .iter()
+                .any(|t| t["id"] == empty.id && t["available"] == false && t["can_prompt"] == true)
+        );
+        a.delete(&empty.id)?;
+        a.sync().await?;
+        ensure!(target.get("password").is_none() && target.get("private_key").is_none());
+        ensure!(!serde_json::to_string(&targets)?.contains("test-only-marker"));
+    } else {
+        ensure!(targets.is_empty());
+    }
     login(&b, &origin, "Arm").await?;
-    ensure!(!b.status().approved);
+    ensure!(b.status().approved == managed);
+    ensure!(b.status().delegated == managed);
+    if managed {
+        ensure!(b.list()?.contains(&identity) && b.list()?.contains(&office));
+    }
     let peer = a
         .devices()
         .await?
         .into_iter()
         .find(|d| d.id == b.status().device_id)
         .unwrap();
-    ensure!(!peer.approved && peer.pairing_code == b.status().pairing_code);
-    a.approve(&peer).await?;
+    ensure!(peer.approved == managed && peer.pairing_code == b.status().pairing_code);
+    if !managed {
+        a.approve(&peer).await?;
+    }
     b.sync().await?;
     ensure!(b.status().approved);
     ensure!(b.list()?.contains(&office));
-    ensure!(!b.list()?.contains(&identity));
-    a.set_sync_secrets(true)?;
-    b.set_sync_secrets(true)?;
-    a.sync().await?;
-    b.sync().await?;
+    ensure!(b.status().sync_secrets);
     ensure!(b.list()?.contains(&identity));
+    ensure!(a.sync_counts().identities == (1, 1));
+    ensure!(b.sync_counts().identities == (1, 1));
 
     let mut other = office.clone();
     if let RecordData::Host(h) = &mut office.data {
@@ -71,20 +133,75 @@ async fn sync_roundtrip() -> Result<()> {
     a.put(&office)?;
     b.put(&other)?;
     a.sync().await?;
-    let _ = b.sync().await;
     b.sync().await?;
-    ensure!(b.conflicts()?.iter().any(|c| c.id == office.id));
-    b.resolve(&office.id, false)?;
-    b.sync().await?;
+    ensure!(b.conflicts()?.is_empty());
+    ensure!(b.sync_counts().hosts == (2, 2));
     ensure!(b.list()?.contains(&office));
-    a.delete(&office.id)?;
+    a.sync().await?;
+    let fork = a.list()?.into_iter().find(|r| r.id!=office.id &&
+        matches!(&r.data,RecordData::Host(h) if h.label.starts_with("other · ⧉ ") && h.identity_id.as_ref()==Some(&identity.id)))
+        .expect("concurrent host edit is recoverable");
+    ensure!(b.list()?.contains(&fork));
+    // Divergent passwords also converge without plaintext in web metadata.
+    let mut left = identity.clone();
+    let mut right = identity.clone();
+    if let RecordData::Identity(i) = &mut left.data {
+        i.password = "fixture-left".into();
+    }
+    if let RecordData::Identity(i) = &mut right.data {
+        i.password = "fixture-right".into();
+    }
+    a.put(&left)?;
+    b.put(&right)?;
     a.sync().await?;
     b.sync().await?;
-    ensure!(!b.list()?.iter().any(|r| r.id == office.id));
+    a.sync().await?;
+    ensure!(a.sync_counts().identities == (2, 2));
+    ensure!(b.sync_counts().identities == (2, 2));
+    let other_identity = a
+        .list()?
+        .into_iter()
+        .find(|r| {
+            r.id != identity.id
+                && matches!(&r.data,RecordData::Identity(i) if i.password=="fixture-right")
+        })
+        .expect("concurrent identity edit is recoverable");
+    ensure!(b.list()?.contains(&other_identity));
+    ensure!(a.list()?.contains(&left) && b.list()?.contains(&left));
+    let generation = b.generation();
+    b.sync().await?;
+    ensure!(
+        generation == b.generation(),
+        "a clean pull must not rewrite the local store"
+    );
+    ensure!(a.list()? == b.list()?);
+    // Restore exactly the one identity expected by the script's web checks.
+    a.put(&identity)?;
+    a.delete(&other_identity.id)?;
+    a.delete(&office.id)?;
+    a.delete(&fork.id)?;
+    a.sync().await?;
+    b.sync().await?;
+    ensure!(b.list()? == vec![identity.clone()]);
+    ensure!(b.sync_counts().hosts == (0, 0));
+    ensure!(
+        http.get(format!("{origin}/v1/web-targets"))
+            .bearer_auth(a.bearer()?)
+            .send()
+            .await?
+            .error_for_status()?
+            .json::<Vec<serde_json::Value>>()
+            .await?
+            .is_empty()
+    );
     let replacement = Store::ephemeral()?;
     login(&replacement, &origin, "Restore").await?;
-    replacement.recover(&a.recovery_code()?).await?;
-    replacement.set_sync_secrets(true)?;
+    if managed {
+        ensure!(replacement.status().delegated && replacement.status().approved);
+    } else {
+        ensure!(!replacement.status().approved);
+        replacement.recover(&a.recovery_code()?).await?;
+    }
     replacement.sync().await?;
     ensure!(replacement.list()?.contains(&identity));
     ensure!(!replacement.list()?.iter().any(|r| r.id == office.id));
@@ -97,6 +214,10 @@ async fn sync_roundtrip() -> Result<()> {
         .send()
         .await?
         .error_for_status()?;
+    if managed {
+        a.put(&office)?;
+        a.sync().await?;
+    }
     a.revoke(&peer.id).await?;
     ensure!(b.sync().await.is_err());
     Ok(())

@@ -37,7 +37,7 @@ cargo build --release --locked -p termferry-desktop
 python3 packaging/desktop.py
 ```
 
-桌面制品默认在 `dist/desktop/`。同一提交再次打包可用 `--out dist/repack` 指定新目录。Windows 把 `python3` 换为 `python`。CLI 仅支持当前系统构建，必须使用对应的本机 Rust 主机工具链。终端、键盘、系统密钥库和安装升级仍需[真机验收](../05-maintenance/01-acceptance.md)。
+桌面制品默认在 `dist/desktop/`。同一提交再次打包可用 `--out dist/repack` 指定新目录。Windows 把 `python3` 换为 `python`。CLI 仅支持当前系统构建，必须使用对应的本机 Rust 主机工具链。终端、键盘、旧资料迁移和安装升级仍需[真机验收](../05-maintenance/01-acceptance.md)。
 
 - macOS 需要 Xcode 和 Metal 编译工具。若未安装，按 [GPUI macOS 指南](https://gpui.rs/docs/platforms/macos/) 配置。分发签名与公证暂缓。测试包可能被 Gatekeeper 拦截。
 - Windows 要求本机架构的 MSVC、Windows SDK 及资源工具。工作流查找 `fxc.exe` 并通过 `GPUI_FXC_PATH` 指定。即使着色器编译工具本身使用兼容模式，目标 Rust 和最终程序也必须是原生架构。详见 [GPUI Windows 指南](https://gpui.rs/docs/platforms/windows/)。
