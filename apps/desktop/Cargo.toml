@@ -1,0 +1,23 @@
+[package]
+repository.workspace = true
+rust-version.workspace = true
+name = "termferry-desktop"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "TermFerry"
+
+[dependencies]
+gpui-kit = "=1.1.0"
+termferry-model = { path = "../../crates/model" }
+termferry-vault = { path = "../../crates/vault" }
+termferry-ssh = { path = "../../crates/ssh" }
+termferry-forms = { path = "../../crates/forms" }
+termferry-files = { path = "../../crates/files" }
+termferry-settings = { path = "../../crates/settings" }
+termferry-terminal = { path = "../../crates/terminal" }
+tokio = { version = "1", features = ["rt-multi-thread", "sync", "time"] }
+anyhow = "1"
+
+[target.'cfg(windows)'.build-dependencies]
+winresource = "0.1.31"

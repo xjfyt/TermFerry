@@ -1,0 +1,504 @@
+#![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
+
+use gpui_kit::{
+    assets::IconName as I,
+    component::{
+        self, Theme, ThemeMode,
+        input::{Input, InputEvent, InputState},
+    },
+    prelude::FluentBuilder as _,
+    *,
+};
+use std::{collections::HashMap, time::Duration};
+use termferry_files::Files;
+use termferry_forms::{Page, Panel};
+use termferry_model::{Host, Record, RecordData as Data};
+use termferry_settings::Settings;
+use termferry_ssh as ssh;
+use termferry_terminal::Terminal;
+use termferry_vault::Store;
+use tokio::task::JoinHandle;
+
+mod connect;
+mod hosts;
+mod shell;
+mod workspace;
+use connect::Pending;
+use workspace::{Placement, Workspace};
+
+const BG: u32 = 0x1c2031;
+const SIDE: u32 = 0x282c3e;
+const RAISED: u32 = 0x3c4256;
+const MUTED: u32 = 0xa4acc5;
+const TEXT: u32 = 0xeff1fb;
+const BLUE: u32 = 0x2186e6;
+const ACCENT: u32 = 0x91caff;
+const MINT: u32 = 0x83ddc1;
+const AMBER: u32 = 0xf8bd7a;
+
+type Cx<'a> = Context<'a, Desktop>;
+type Field = Entity<InputState>;
+
+fn row() -> Div {
+    div().flex().items_center().gap_2()
+}
+fn col() -> Div {
+    div().flex().flex_col().min_w_0().min_h_0()
+}
+fn icon(name: I) -> impl IntoElement {
+    svg().path(name.path()).size(px(17.)).flex_shrink_0()
+}
+fn button(id: impl Into<ElementId>, name: I, label: impl Into<SharedString>) -> Stateful<Div> {
+    let label = label.into();
+    row()
+        .id(id)
+        .flex_shrink_0()
+        .h(px(31.))
+        .rounded(px(8.))
+        .px(px(9.))
+        .cursor_pointer()
+        .hover(|s| s.bg(rgba(0xffffff19)))
+        .child(icon(name))
+        .when(!label.is_empty(), |el| el.child(label))
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum View {
+    Vault,
+    Files,
+    Settings,
+    Terminal(usize),
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Side {
+    Hosts,
+    Keys,
+    Forwards,
+    Snippets,
+    Known,
+    Logs,
+    Import,
+}
+
+enum Overlay {
+    None,
+    Actions,
+    HostMenu(String),
+    Tags,
+    AboutToClose(usize, Option<usize>),
+    Quit,
+    Error(String),
+}
+
+struct Desktop {
+    store: Store,
+    ephemeral: bool,
+    sync: JoinHandle<()>,
+    revision: u64,
+    credentials_epoch: u64,
+    records: Vec<Record>,
+    prefs: termferry_settings::Preferences,
+    view: View,
+    side: Side,
+    files: Entity<Files>,
+    settings: Option<Entity<Settings>>,
+    panel: Option<Entity<Panel>>,
+    overlay: Overlay,
+    search: Field,
+    selected: Option<usize>,
+    group: Option<String>,
+    tag: Option<String>,
+    list: bool,
+    descending: bool,
+    tabs: Vec<Workspace>,
+    last_tab: usize,
+    find: Field,
+    finding: bool,
+    no_match: bool,
+    pending: Option<Pending>,
+    pool: ssh::SessionPool,
+    tunnels: HashMap<String, ssh::Tunnel>,
+    root: FocusHandle,
+    sync_label: (String, u32),
+}
+
+impl Drop for Desktop {
+    fn drop(&mut self) {
+        self.sync.abort();
+    }
+}
+
+fn tr(zh: bool, chinese: &'static str, english: &'static str) -> &'static str {
+    if zh { chinese } else { english }
+}
+
+impl Desktop {
+    fn t(&self, chinese: &'static str, english: &'static str) -> &'static str {
+        tr(self.prefs.zh, chinese, english)
+    }
+
+    fn new(store: Store, ephemeral: bool, window: &mut Window, cx: &mut Cx) -> Self {
+        let prefs = termferry_settings::prefs(&store);
+        component::set_locale(if prefs.zh { "zh-CN" } else { "en" });
+        let search = cx.new(|cx| {
+            InputState::new(window, cx).placeholder(tr(
+                prefs.zh,
+                "搜索主机或输入 ssh user@hostname…",
+                "Find a host or ssh user@hostname…",
+            ))
+        });
+        let find = cx.new(|cx| {
+            InputState::new(window, cx).placeholder(tr(
+                prefs.zh,
+                "查找终端内容…",
+                "Find in terminal…",
+            ))
+        });
+        cx.subscribe_in(
+            &search,
+            window,
+            |this, _, ev: &InputEvent, w, cx| match ev {
+                InputEvent::Change => {
+                    this.selected = None;
+                    cx.notify()
+                }
+                InputEvent::PressEnter { .. } => this.launch_selection(w, cx),
+                _ => {}
+            },
+        )
+        .detach();
+        cx.subscribe_in(&find, window, |this, _, ev: &InputEvent, _, cx| match ev {
+            InputEvent::PressEnter { shift, .. } => this.find_next(*shift, cx),
+            InputEvent::Change => {
+                this.no_match = false;
+                cx.notify()
+            }
+            _ => {}
+        })
+        .detach();
+        let files = cx.new(|cx| Files::new(store.clone(), prefs.zh, window, cx));
+        cx.subscribe_in(
+            &files,
+            window,
+            |this, _, ev: &termferry_files::Event, w, cx| {
+                let termferry_files::Event::Connect(id) = ev;
+                this.connect_id(id, Placement::Files, w, cx);
+            },
+        )
+        .detach();
+        let me = cx.weak_entity();
+        window.on_window_should_close(cx, move |w, cx| {
+            me.update(cx, |this, cx| this.ask_quit(w, cx))
+                .unwrap_or(true)
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(Duration::from_millis(225))
+                    .await;
+                if !matches!(
+                    cx.update(|w, cx| this.update(cx, |this, cx| this.tick(w, cx))),
+                    Ok(Ok(()))
+                ) {
+                    break;
+                }
+            }
+        })
+        .detach();
+        let sync = store.start_background();
+        let root = cx.focus_handle();
+        window.focus(&search.focus_handle(cx), cx);
+        let group = store
+            .preference("desktop.last_group")
+            .ok()
+            .flatten()
+            .filter(|id| !id.is_empty());
+        let list = store.preference("desktop.list").ok().flatten().as_deref() == Some("true");
+        let descending = store
+            .preference("desktop.descending")
+            .ok()
+            .flatten()
+            .as_deref()
+            == Some("true");
+        let mut this = Self {
+            store,
+            ephemeral,
+            sync,
+            prefs,
+            search,
+            find,
+            files,
+            root,
+            revision: 0,
+            credentials_epoch: 0,
+            records: vec![],
+            view: View::Vault,
+            side: Side::Hosts,
+            settings: None,
+            panel: None,
+            overlay: Overlay::None,
+            selected: None,
+            group,
+            tag: None,
+            list,
+            descending,
+            tabs: vec![],
+            last_tab: 0,
+            finding: false,
+            no_match: false,
+            pending: None,
+            pool: ssh::SessionPool::default(),
+            tunnels: HashMap::new(),
+            sync_label: (String::new(), MUTED),
+        };
+        this.reload(cx);
+        this.tick(window, cx);
+        this
+    }
+
+    fn tick(&mut self, w: &mut Window, cx: &mut Cx) {
+        if self.store.generation() != self.revision {
+            self.reload(cx);
+        }
+        let previous = self.tunnels.len();
+        self.tunnels.retain(|_, t| !t.is_finished());
+        if previous != self.tunnels.len() {
+            self.update_forwards(cx);
+        }
+        self.check_connection(w, cx);
+        self.check_exits(w, cx);
+        let s = self.store.status();
+        let status = if self.ephemeral {
+            (self.t("临时会话", "Temporary").into(), AMBER)
+        } else if s.error.is_some() {
+            (self.t("同步异常", "Sync error").into(), AMBER)
+        } else if !s.logged_in {
+            (self.t("本地保险库", "Local vault").into(), MUTED)
+        } else if !s.approved {
+            (self.t("等待授权", "Pending approval").into(), AMBER)
+        } else if s.conflicts > 0 {
+            (
+                format!("{} · {}", self.t("待处理", "Conflicts"), s.conflicts),
+                AMBER,
+            )
+        } else if s.pending > 0 || s.last_sync == 0 {
+            (self.t("等待同步", "Pending sync").into(), ACCENT)
+        } else {
+            (self.t("已同步", "Synced").into(), MINT)
+        };
+        if status != self.sync_label {
+            self.sync_label = status;
+            cx.notify()
+        }
+    }
+
+    fn reload(&mut self, cx: &mut Cx) {
+        self.revision = self.store.generation();
+        match self.store.list() {
+            Ok(records) => {
+                let sensitive =
+                    |r: &&Record| matches!(r.data, Data::Identity(_) | Data::KnownHost(_));
+                if !self
+                    .records
+                    .iter()
+                    .filter(sensitive)
+                    .eq(records.iter().filter(sensitive))
+                {
+                    self.credentials_epoch += 1;
+                }
+                self.tunnels.retain(|id, _| {
+                    let original = self.records.iter().find(|r| r.id == *id);
+                    original.is_some_and(|r| records.contains(r))
+                });
+                self.update_forwards(cx);
+                self.records = records;
+                self.selected = None;
+                if self
+                    .group
+                    .as_ref()
+                    .is_some_and(|id| !self.records.iter().any(|r| &r.id == id))
+                {
+                    self.group = None;
+                }
+                self.files.update(cx, |files, cx| files.refresh_hosts(cx));
+            }
+            Err(e) => self.overlay = Overlay::Error(e.to_string()),
+        }
+        cx.notify();
+    }
+
+    fn preferences(&mut self, w: &mut Window, cx: &mut Cx) {
+        self.prefs = termferry_settings::prefs(&self.store);
+        let zh = self.prefs.zh;
+        component::set_locale(if zh { "zh-CN" } else { "en" });
+        self.search.update(cx, |field, cx| {
+            field.set_placeholder(
+                tr(
+                    zh,
+                    "搜索主机或输入 ssh user@hostname…",
+                    "Find a host or ssh user@hostname…",
+                ),
+                w,
+                cx,
+            )
+        });
+        self.find.update(cx, |field, cx| {
+            field.set_placeholder(tr(zh, "查找终端内容…", "Find in terminal…"), w, cx)
+        });
+        self.files
+            .update(cx, |files, cx| files.set_language(zh, cx));
+        for workspace in &self.tabs {
+            for pane in &workspace.panes {
+                self.configure_terminal(&pane.term, cx);
+            }
+        }
+        self.reload(cx);
+        w.refresh();
+    }
+
+    fn ask_quit(&mut self, w: &mut Window, cx: &mut Cx) -> bool {
+        if !self
+            .panel
+            .as_ref()
+            .is_some_and(|p| p.read(cx).has_pending_edits())
+            && self.tabs.is_empty()
+            && self.pending.is_none()
+            && self.tunnels.is_empty()
+            && !self.files.read(cx).busy()
+        {
+            return true;
+        }
+        self.overlay = Overlay::Quit;
+        w.focus(&self.root, cx);
+        cx.notify();
+        false
+    }
+}
+
+struct Entry {
+    desktop: Option<Entity<Desktop>>,
+    error: Option<String>,
+}
+
+impl Entry {
+    fn open(&mut self, ephemeral: bool, w: &mut Window, cx: &mut Context<Self>) {
+        self.error = None;
+        cx.notify();
+        let task = tokio::task::spawn_blocking(move || {
+            if ephemeral {
+                Store::ephemeral()
+            } else {
+                Store::open()
+            }
+        });
+        cx.spawn_in(w, async move |me, cx| {
+            let result = task.await.map_err(anyhow::Error::from).and_then(|v| v);
+            let _ = cx.update(|w, cx| {
+                me.update(cx, move |this, cx| {
+                    match result {
+                        Ok(store) => {
+                            this.desktop = Some(cx.new(|cx| Desktop::new(store, ephemeral, w, cx)))
+                        }
+                        Err(e) => this.error = Some(e.to_string()),
+                    }
+                    cx.notify();
+                })
+            });
+        })
+        .detach()
+    }
+}
+impl Render for Entry {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if let Some(desktop) = &self.desktop {
+            return desktop.clone().into_any_element();
+        }
+        col()
+            .size_full()
+            .items_center()
+            .justify_center()
+            .gap_4()
+            .bg(rgb(BG))
+            .text_color(rgb(TEXT))
+            .child(row().text_xl().child(icon(I::Vault)).child("TermFerry"))
+            .when_some(self.error.clone(), |e, error| {
+                e.child(
+                    col()
+                        .max_w(px(550.))
+                        .gap_3()
+                        .child("无法打开本地保险库 · Vault unavailable")
+                        .child(div().text_sm().text_color(rgb(MUTED)).child(error))
+                        .child(
+                            "临时模式不会保存本机数据。Temporary mode does not persist local data.",
+                        )
+                        .child(
+                            row()
+                                .child(
+                                    button("retry", I::RefreshCw, "重试 · Retry")
+                                        .bg(rgb(RAISED))
+                                        .on_click(
+                                            cx.listener(|this, _, w, cx| this.open(false, w, cx)),
+                                        ),
+                                )
+                                .child(
+                                    button("temporary", I::Terminal, "临时模式 · Temporary")
+                                        .bg(rgb(BLUE))
+                                        .on_click(
+                                            cx.listener(|this, _, w, cx| this.open(true, w, cx)),
+                                        ),
+                                ),
+                        ),
+                )
+            })
+            .into_any_element()
+    }
+}
+
+fn main() -> anyhow::Result<()> {
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()?;
+    let _guard = runtime.enter();
+    gpui_kit::application()
+        .with_assets(gpui_kit::assets::Assets)
+        .run(|cx| {
+            gpui_kit::init(cx);
+            Theme::change(ThemeMode::Dark, None, cx);
+            cx.on_window_closed(|cx, _| {
+                if cx.windows().is_empty() {
+                    cx.quit()
+                }
+            })
+            .detach();
+            let options = WindowOptions {
+                titlebar: Some(TitlebarOptions {
+                    title: Some("TermFerry".into()),
+                    appears_transparent: cfg!(target_os = "macos"),
+                    traffic_light_position: cfg!(target_os = "macos")
+                        .then_some(point(px(11.), px(18.))),
+                }),
+                window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
+                    None,
+                    size(px(1170.), px(780.)),
+                    cx,
+                ))),
+                window_min_size: Some(size(px(890.), px(580.))),
+                app_id: Some("TermFerry".into()),
+                ..Default::default()
+            };
+            gpui_kit::open_window(options, cx, |w, cx| {
+                cx.activate(true);
+                cx.new(|cx| {
+                    let mut entry = Entry {
+                        desktop: None,
+                        error: None,
+                    };
+                    entry.open(std::env::args_os().any(|s| s == "--temporary"), w, cx);
+                    entry
+                })
+            })
+            .detach_and_log_err(cx);
+        });
+    Ok(())
+}

@@ -1,0 +1,553 @@
+use super::*;
+use crate::workspace::TabDrag;
+use termferry_forms::Event;
+
+impl Desktop {
+    pub(super) fn edit_guard(&mut self, cx: &mut Cx) -> bool {
+        if self
+            .panel
+            .as_ref()
+            .is_some_and(|p| p.read(cx).has_pending_edits())
+        {
+            self.overlay = Overlay::Error(
+                self.t(
+                    "请先保存编辑内容或在编辑器内取消。",
+                    "Save changes or cancel in the editor before leaving.",
+                )
+                .into(),
+            );
+            cx.notify();
+            true
+        } else {
+            false
+        }
+    }
+
+    pub(super) fn select(&mut self, view: View, w: &mut Window, cx: &mut Cx) {
+        if self.edit_guard(cx) {
+            return;
+        }
+        self.overlay = Overlay::None;
+        self.panel = None;
+        self.settings = None;
+        self.side = Side::Hosts;
+        self.finding = false;
+        self.view = view;
+        if let View::Terminal(i) = view {
+            self.last_tab = i;
+        }
+        if view == View::Settings {
+            let settings = cx.new(|cx| Settings::new(self.store.clone(), self.prefs.zh, w, cx));
+            cx.subscribe_in(
+                &settings,
+                w,
+                |this, _, ev: &termferry_settings::Event, w, cx| match ev {
+                    termferry_settings::Event::Close => this.select(View::Vault, w, cx),
+                    termferry_settings::Event::Changed => this.preferences(w, cx),
+                },
+            )
+            .detach();
+            self.settings = Some(settings);
+        }
+        self.restore_focus(w, cx);
+        cx.notify();
+    }
+
+    pub(super) fn open(&mut self, page: Page, w: &mut Window, cx: &mut Cx) {
+        if self.edit_guard(cx) {
+            return;
+        }
+        self.settings = None;
+        self.view = View::Vault;
+        self.overlay = Overlay::None;
+        self.side = match &page {
+            Page::Host(_) | Page::Group(_) => Side::Hosts,
+            Page::Keys => Side::Keys,
+            Page::Forwards => Side::Forwards,
+            Page::Snippets => Side::Snippets,
+            Page::KnownHosts => Side::Known,
+            Page::Logs => Side::Logs,
+            Page::Import => Side::Import,
+        };
+        w.focus(&self.root, cx);
+        let panel = cx.new(|cx| Panel::new(page, self.store.clone(), self.prefs.zh, w, cx));
+        panel.update(cx, |p, cx| p.set_defaults(self.group.clone(), cx));
+        cx.subscribe_in(&panel, w, |this, _, ev: &Event, w, cx| match ev {
+            Event::Close => {
+                this.panel = None;
+                this.select(View::Vault, w, cx)
+            }
+            Event::Changed => this.reload(cx),
+            Event::Connect(id) => {
+                this.reload(cx);
+                this.connect_id(id, Placement::New, w, cx)
+            }
+            Event::Paste(text) => {
+                if this.edit_guard(cx) {
+                    return;
+                }
+                if let Some(tab) = this.tabs.get(this.last_tab) {
+                    let terminal = tab.panes[tab.active].term.clone();
+                    this.select(View::Terminal(this.last_tab), w, cx);
+                    terminal.update(cx, |t, cx| t.paste(text, cx));
+                } else {
+                    this.overlay = Overlay::Error(
+                        this.t("请先打开一个终端会话。", "Open a terminal session first.")
+                            .into(),
+                    );
+                    cx.notify()
+                }
+            }
+            Event::Forward(id) => this.toggle_forward(id, w, cx),
+        })
+        .detach();
+        self.panel = Some(panel);
+        self.update_forwards(cx);
+        cx.notify();
+    }
+
+    pub(super) fn actions(&mut self, w: &mut Window, cx: &mut Cx) {
+        self.overlay = Overlay::Actions;
+        w.focus(&self.root, cx);
+        cx.notify();
+    }
+
+    fn key(&mut self, e: &KeyDownEvent, w: &mut Window, cx: &mut Cx) {
+        let k = &e.keystroke;
+        let m = k.modifiers;
+        let cmd = if cfg!(target_os = "macos") {
+            m.platform
+        } else {
+            m.control && m.shift
+        };
+        let search = self.search.focus_handle(cx).is_focused(w);
+        if search && self.search.read(cx).is_composing()
+            || self.find.focus_handle(cx).is_focused(w) && self.find.read(cx).is_composing()
+        {
+            return;
+        }
+        if self.pending.is_some() || !matches!(self.overlay, Overlay::None) {
+            if k.key == "escape" {
+                self.cancel(w, cx)
+            } else {
+                return;
+            }
+        } else if cmd {
+            match k.key.as_str() {
+                "k" => self.actions(w, cx),
+                "j" | "t" => self.select(View::Vault, w, cx),
+                "l" => self.spawn_local(Placement::New, w, cx),
+                "p" => self.open(Page::Forwards, w, cx),
+                "f" if matches!(self.view, View::Terminal(_)) => self.toggle_search(w, cx),
+                "w" => {
+                    if let View::Terminal(i) = self.view {
+                        self.request_close(i, None, w, cx)
+                    } else {
+                        self.select(View::Vault, w, cx)
+                    }
+                }
+                "q" => {
+                    if self.ask_quit(w, cx) {
+                        w.remove_window()
+                    }
+                }
+                "," => self.select(View::Settings, w, cx),
+                "d" => self.split(m.alt, w, cx),
+                "left" | "up" if m.alt => self.step_pane(true, w, cx),
+                "right" | "down" if m.alt => self.step_pane(false, w, cx),
+                "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" => {
+                    let i = (k.key.as_bytes()[0] - b'1') as usize;
+                    if i < self.tabs.len() {
+                        self.select(View::Terminal(i), w, cx)
+                    }
+                }
+                _ => return,
+            }
+        } else {
+            match k.key.as_str() {
+                "up" | "down" if search => self.step_selection(k.key == "up", cx),
+                "escape" if search => self.go_group(None, w, cx),
+                "escape" if self.finding => self.toggle_search(w, cx),
+                "escape" if self.view == View::Vault && self.panel.is_some() => {
+                    self.select(View::Vault, w, cx)
+                }
+                _ => return,
+            }
+        }
+        cx.stop_propagation();
+        w.prevent_default();
+    }
+
+    fn top(&self, w: &Window, cx: &Cx) -> Div {
+        let mut tabs = row()
+            .id("tabs")
+            .flex_1()
+            .min_w_0()
+            .overflow_x_scroll()
+            .gap_1();
+        for (i, tab) in self.tabs.iter().enumerate() {
+            let name = tab.label(self.prefs.zh);
+            tabs = tabs.child(
+                row()
+                    .id(("workspace", i))
+                    .gap_2()
+                    .px_2()
+                    .h(px(32.))
+                    .rounded_lg()
+                    .cursor_pointer()
+                    .flex_shrink_0()
+                    .max_w(px(212.))
+                    .bg(rgb(if self.view == View::Terminal(i) {
+                        0x53596a
+                    } else {
+                        0x434957
+                    }))
+                    .hover(|s| s.bg(rgb(0x575e70)))
+                    .on_drag(TabDrag(i, name.clone()), |drag, _, _, cx| {
+                        cx.new(|_| drag.clone())
+                    })
+                    .on_click(
+                        cx.listener(move |this, _, w, cx| this.select(View::Terminal(i), w, cx)),
+                    )
+                    .child(icon(I::Terminal))
+                    .child(div().min_w_0().truncate().child(name))
+                    .child(
+                        button(("close", i), I::X, "")
+                            .px_1()
+                            .h(px(23.))
+                            .on_click(cx.listener(move |this, _, w, cx| {
+                                cx.stop_propagation();
+                                this.request_close(i, None, w, cx);
+                            })),
+                    ),
+            );
+        }
+        row()
+            .w_full()
+            .h(px(52.))
+            .flex_shrink_0()
+            .px_3()
+            .gap_2()
+            .bg(rgb(0x3b3f4f))
+            .when(cfg!(target_os = "macos") && !w.is_fullscreen(), |e| {
+                e.pl(px(82.))
+            })
+            .child(
+                button("vault", I::Vault, self.t("保险库", "Vaults"))
+                    .bg(rgb(if self.view == View::Vault {
+                        0x53596a
+                    } else {
+                        0x454a59
+                    }))
+                    .on_click(cx.listener(|this, _, w, cx| this.select(View::Vault, w, cx))),
+            )
+            .child(
+                button("sftp", I::FolderOpen, "SFTP")
+                    .bg(rgb(if self.view == View::Files {
+                        0x53596a
+                    } else {
+                        0x454a59
+                    }))
+                    .on_click(cx.listener(|this, _, w, cx| this.select(View::Files, w, cx))),
+            )
+            .child(
+                button("addtab", I::Plus, "")
+                    .text_color(rgb(MUTED))
+                    .on_click(cx.listener(|this, _, w, cx| this.select(View::Vault, w, cx))),
+            )
+            .child(tabs)
+            .child(
+                div()
+                    .window_control_area(WindowControlArea::Drag)
+                    .w(px(50.))
+                    .h_full(),
+            )
+            .child(
+                button("synced", I::Cloud, self.sync_label.0.clone())
+                    .text_sm()
+                    .text_color(rgb(self.sync_label.1))
+                    .on_click(cx.listener(|this, _, w, cx| this.select(View::Settings, w, cx))),
+            )
+            .child(
+                button("settings", I::Settings, "")
+                    .on_click(cx.listener(|this, _, w, cx| this.select(View::Settings, w, cx))),
+            )
+    }
+
+    fn side_bar(&self, cx: &Cx) -> Div {
+        let items = [
+            (None, Side::Hosts, I::Server, self.t("主机", "Hosts")),
+            (
+                Some(Page::Keys),
+                Side::Keys,
+                I::KeyRound,
+                self.t("密钥与身份", "Keychain"),
+            ),
+            (
+                Some(Page::Forwards),
+                Side::Forwards,
+                I::ArrowRightLeft,
+                self.t("端口转发", "Port Forwarding"),
+            ),
+            (
+                Some(Page::Snippets),
+                Side::Snippets,
+                I::Braces,
+                self.t("命令片段", "Snippets"),
+            ),
+            (
+                Some(Page::KnownHosts),
+                Side::Known,
+                I::ShieldCheck,
+                self.t("已知主机", "Known Hosts"),
+            ),
+            (
+                Some(Page::Logs),
+                Side::Logs,
+                I::Clock,
+                self.t("日志", "Logs"),
+            ),
+        ];
+        let mut nav = col()
+            .flex_shrink_0()
+            .h_full()
+            .w(px(185.))
+            .p(px(10.))
+            .gap_2()
+            .bg(rgb(SIDE))
+            .border_r_1()
+            .border_color(rgb(0x363a4d));
+        for (idx, (page, side, name, label)) in items.into_iter().enumerate() {
+            nav = nav.child(
+                button(("nav", idx), name, label)
+                    .px(px(12.))
+                    .gap_3()
+                    .h(px(37.))
+                    .rounded(px(10.))
+                    .when(self.side == side, |s| s.bg(rgb(RAISED)))
+                    .on_click(cx.listener(move |this, _, w, cx| {
+                        if let Some(p) = page.as_ref() {
+                            this.open(p.clone(), w, cx)
+                        } else {
+                            this.go_group(None, w, cx)
+                        }
+                    })),
+            );
+        }
+        nav.child(div().flex_1())
+            .child(
+                button("palette", I::Command, self.t("命令面板", "Commands"))
+                    .text_color(rgb(MUTED))
+                    .on_click(cx.listener(|this, _, w, cx| this.actions(w, cx))),
+            )
+            .child(
+                button(
+                    "preferences",
+                    I::Settings,
+                    self.t("设置与同步", "Preferences"),
+                )
+                .text_color(rgb(MUTED))
+                .on_click(cx.listener(|this, _, w, cx| this.select(View::Settings, w, cx))),
+            )
+            .child(
+                div()
+                    .text_xs()
+                    .pl_2()
+                    .py_1()
+                    .text_color(rgb(MUTED))
+                    .child(concat!("TermFerry   ", env!("CARGO_PKG_VERSION"))),
+            )
+    }
+
+    fn action_menu(&self, cx: &Cx) -> Div {
+        let mut menu = col().gap_2().child(
+            div()
+                .text_color(rgb(MUTED))
+                .child(self.t("命令面板", "Command palette")),
+        );
+        for (i, (name, label, page)) in [
+            (I::Plus, self.t("新建主机", "New host"), Page::Host(None)),
+            (
+                I::FolderPlus,
+                self.t("新建分组", "New group"),
+                Page::Group(None),
+            ),
+            (
+                I::FileUp,
+                self.t("导入 SSH Config", "Import SSH Config"),
+                Page::Import,
+            ),
+            (I::KeyRound, self.t("密钥与身份", "Keychain"), Page::Keys),
+            (I::Braces, self.t("命令片段", "Snippets"), Page::Snippets),
+            (
+                I::ArrowRightLeft,
+                self.t("端口转发", "Port forwarding"),
+                Page::Forwards,
+            ),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            menu = menu.child(
+                button(("act", i), name, label)
+                    .on_click(cx.listener(move |this, _, w, cx| this.open(page.clone(), w, cx))),
+            );
+        }
+        menu.child(
+            button(
+                "act-local",
+                I::Terminal,
+                self.t("本地终端", "Local terminal"),
+            )
+            .on_click(cx.listener(Self::local)),
+        )
+        .child(
+            button("act-files", I::FolderOpen, "SFTP")
+                .on_click(cx.listener(|this, _, w, cx| this.select(View::Files, w, cx))),
+        )
+        .child(
+            button(
+                "act-settings",
+                I::Settings,
+                self.t("设置与同步", "Preferences"),
+            )
+            .on_click(cx.listener(|this, _, w, cx| this.select(View::Settings, w, cx))),
+        )
+    }
+
+    fn modal_body(&self, cx: &Cx) -> Div {
+        let cancel = button("cancel", I::X, self.t("取消", "Cancel"))
+            .on_click(cx.listener(|this, _, w, cx| this.cancel(w, cx)));
+        let body = col().gap_3();
+        match &self.overlay {
+            Overlay::None=>self.connection_view(cx),
+            Overlay::Quit=>body.child(self.t("要关闭所有会话并退出 TermFerry 吗？未完成的传输将取消。","Close all sessions and quit TermFerry? Unfinished transfers will be cancelled."))
+                .child(row().justify_end().child(cancel)
+                    .child(button("quit",I::X,self.t("退出","Quit")).bg(rgb(BLUE)).on_click(cx.listener(|this,_,w,cx|{
+                        this.pending=None;
+                        this.files.update(cx,|f,cx|f.cancel_all(cx));
+                        if this.files.read(cx).busy(){
+                            this.overlay=Overlay::Error(this.t("正在取消文件传输，完成后请再次退出。","Cancelling transfers. Quit again after cleanup.").into());
+                            cx.notify();
+                        }else{w.remove_window()}
+                    })))),
+            Overlay::AboutToClose(i,k)=>{
+                let i=*i;let k=*k;
+                body.child(self.t("关闭正在运行的会话？","Close the active session?"))
+                    .child(row().justify_end().child(cancel).child(button("close-session",I::X,self.t("断开","Disconnect")).bg(rgb(BLUE))
+                        .on_click(cx.listener(move|this,_,w,cx|this.close_term(i,k,w,cx)))))
+            }
+            Overlay::Actions=>self.action_menu(cx),
+            Overlay::Error(message)=>body.child(row().text_color(rgb(AMBER)).child(icon(I::CircleAlert)).child("TermFerry"))
+                .child(message.clone()).child(button("dismiss",I::X,self.t("关闭","Close")).bg(rgb(RAISED))
+                    .on_click(cx.listener(|this,_,w,cx|this.cancel(w,cx)))),
+            Overlay::Tags=>{
+                let tags:std::collections::BTreeSet<_>=self.records.iter().filter_map(|r|if let Data::Host(h)=&r.data {Some(&h.tags)}else{None}).flatten().collect();
+                let mut body=body.child(self.t("按标签筛选","Filter by tag"));
+                if tags.is_empty(){body=body.child(div().text_color(rgb(MUTED)).child(self.t("编辑主机时可添加标签。","Add tags by editing a host.")))}
+                for(idx,tag)in tags.into_iter().enumerate(){
+                    let tag=tag.clone();
+                    body=body.child(button(("tag",idx),I::Tags,tag.clone()).on_click(cx.listener(move|this,_,w,cx|{
+                        this.go_group(None,w,cx);
+                        this.tag=Some(tag.clone());cx.notify()
+                    })));
+                }
+                body
+            }
+            Overlay::HostMenu(id)=>{
+                let id=id.clone();
+                let edit=id.clone();
+                let files=id.clone();
+                body.child(button("open-host",I::SquareTerminal,self.t("在新标签中连接","Open in new tab"))
+                        .on_click(cx.listener(move|this,_,w,cx|this.connect_id(&id,Placement::New,w,cx))))
+                    .child(button("open-files",I::FolderOpen,"SFTP").on_click(cx.listener(move|this,_,w,cx|this.connect_id(&files,Placement::Files,w,cx))))
+                    .child(button("edit",I::Pencil,self.t("编辑主机","Edit host"))
+                        .on_click(cx.listener(move|this,_,w,cx|this.open(Page::Host(Some(edit.clone())),w,cx))))
+            }
+        }
+    }
+}
+
+impl Render for Desktop {
+    fn render(&mut self, w: &mut Window, cx: &mut Cx) -> impl IntoElement {
+        let body = match self.view {
+            View::Terminal(i) => self.workspace(i, cx).into_any_element(),
+            View::Files => self.files.clone().into_any_element(),
+            View::Settings => self
+                .settings
+                .as_ref()
+                .expect("settings view")
+                .clone()
+                .into_any_element(),
+            View::Vault => {
+                let mut body = div().flex().size_full().child(self.side_bar(cx));
+                if self.side == Side::Hosts {
+                    body = body.child(self.hosts(w, cx))
+                }
+                if let Some(panel) = self.panel.clone() {
+                    body = body.child(
+                        col()
+                            .h_full()
+                            .when(self.side == Side::Hosts, |e| e.w(px(380.)).flex_shrink_0())
+                            .when(self.side != Side::Hosts, |e| e.flex_1())
+                            .child(panel),
+                    );
+                }
+                body.into_any_element()
+            }
+        };
+        let mut root = col()
+            .relative()
+            .size_full()
+            .bg(rgb(BG))
+            .text_color(rgb(TEXT))
+            .text_size(px(14.))
+            .track_focus(&self.root)
+            .capture_key_down(cx.listener(Self::key))
+            .child(self.top(w, cx))
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .min_w_0()
+                    .overflow_hidden()
+                    .child(body),
+            );
+        if self.pending.is_some() || !matches!(self.overlay, Overlay::None) {
+            root = root.child(
+                div()
+                    .absolute()
+                    .inset_0()
+                    .occlude()
+                    .flex()
+                    .justify_center()
+                    .items_center()
+                    .bg(rgba(0x0c0e1aa0))
+                    .child(
+                        col()
+                            .id("dialog")
+                            .w(px(458.))
+                            .max_h(w.viewport_size().height - px(70.))
+                            .overflow_y_scroll()
+                            .p_5()
+                            .gap_2()
+                            .rounded_xl()
+                            .border_1()
+                            .border_color(rgb(0x4b5269))
+                            .shadow_lg()
+                            .bg(rgb(SIDE))
+                            .on_mouse_down_out(cx.listener(|this, _, w, cx| this.cancel(w, cx)))
+                            .child(
+                                row().justify_end().child(
+                                    button("x", I::X, "")
+                                        .text_color(rgb(MUTED))
+                                        .on_click(cx.listener(|this, _, w, cx| this.cancel(w, cx))),
+                                ),
+                            )
+                            .child(self.modal_body(cx)),
+                    ),
+            );
+        }
+        root
+    }
+}
