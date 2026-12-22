@@ -58,6 +58,21 @@ fn matches(h: &Host, query: &str, group: Option<&str>, tag: Option<&str>) -> boo
         .any(|s| s.to_lowercase().contains(query))
 }
 
+const LIST_HEIGHT: f32 = 49.;
+const LIST_GAP: f32 = 5.;
+
+// The group section is one child of the host scroller. Its rows must not
+// collapse to the remaining height when the combined directory overflows.
+fn section_height(count: usize, columns: u16, list: bool) -> f32 {
+    let rows = count.div_ceil(usize::from(columns));
+    let (height, gap) = if list {
+        (LIST_HEIGHT, LIST_GAP)
+    } else {
+        (60., 13.)
+    };
+    rows as f32 * height + rows.saturating_sub(1) as f32 * gap
+}
+
 fn first_host_button(label: &'static str) -> Stateful<Div> {
     button_with_hover("first", I::Plus, label, rgb(0x478eff))
         .px_4()
@@ -675,7 +690,11 @@ impl Desktop {
                             "desktop.list",
                             if this.list { "true" } else { "false" },
                         );
-                        this.scroll_to_selected(cx);
+                        if this.selected.is_some() {
+                            this.scroll_to_selected(cx);
+                        } else {
+                            this.host_scroll.set_offset(Default::default());
+                        }
                         cx.notify()
                     })),
                 )
@@ -733,16 +752,27 @@ impl Desktop {
             (((available - 2. * inset + gap) / (MIN_CARD_WIDTH + gap)) as u16).clamp(1, 8)
         };
         let grid = || {
-            div()
-                .grid()
-                .grid_cols(columns)
-                .gap_x(px(gap))
-                .gap_y(px(if self.list { 5. } else { 13. }))
-                .w_full()
+            if self.list {
+                col().w_full().gap(px(LIST_GAP))
+            } else {
+                div()
+                    .grid()
+                    .grid_cols(columns)
+                    .gap_x(px(gap))
+                    .gap_y(px(13.))
+                    .w_full()
+            }
         };
         let query = self.search.read(cx).value().trim().to_lowercase();
         let rows = self.visible(cx);
-        let mut content = col().gap(px(13.)).col_span_full();
+        let mut content = div()
+            .flex()
+            .flex_col()
+            .min_w_0()
+            .w_full()
+            .gap(px(13.))
+            .flex_shrink_0()
+            .when(!self.list, |el| el.col_span_full());
         if let Some(current) = self
             .group
             .as_ref()
@@ -797,7 +827,10 @@ impl Desktop {
                     *counts.entry(id).or_insert(0usize) += 1;
                 }
             }
-            let mut cards = grid();
+            let mut cards =
+                grid()
+                    .flex_shrink_0()
+                    .h(px(section_height(groups.len(), columns, self.list)));
             for (idx, record) in groups.iter().enumerate() {
                 let id = record.id.clone();
                 let open = id.clone();
@@ -1041,7 +1074,8 @@ impl Desktop {
             .group("tile")
             .gap(px(10.))
             .px(px(10.))
-            .h(px(if self.list { 49. } else { 60. }))
+            .flex_shrink_0()
+            .h(px(if self.list { LIST_HEIGHT } else { 60. }))
             .min_w_0()
             .w_full()
             .rounded(px(15.))
@@ -1088,6 +1122,14 @@ impl Desktop {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[::core::prelude::v1::test]
+    fn group_section_reserves_all_rows_in_short_windows() {
+        assert_eq!(section_height(0, 1, true), 0.);
+        assert_eq!(section_height(7, 1, true), 373.);
+        assert_eq!(section_height(7, 3, false), 206.);
+        assert_eq!(section_height(7, 4, false), 133.);
+    }
+
     #[::core::prelude::v1::test]
     fn empty_vault_create_action_builds_without_duplicate_hover() {
         let first = first_host_button("新建主机");
