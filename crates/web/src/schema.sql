@@ -30,3 +30,6 @@ CREATE TABLE IF NOT EXISTS tf_web_pins (
 );
 ALTER TABLE tf_web_tickets ADD COLUMN IF NOT EXISTS managed boolean NOT NULL DEFAULT false;
 ALTER TABLE tf_web_tickets ADD COLUMN IF NOT EXISTS dependencies text[] NOT NULL DEFAULT '{}';
+
+ALTER TABLE tf_managed_accounts ADD COLUMN IF NOT EXISTS terminal_style text;
+ALTER TABLE tf_managed_accounts ADD COLUMN IF NOT EXISTS os_icons jsonb NOT NULL DEFAULT '{}';

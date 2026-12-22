@@ -5,61 +5,7 @@ use alacritty_terminal::term::{cell::Flags, color::Colors};
 use ansi::{Color, CursorShape, Rgb};
 use unicode_width::UnicodeWidthStr;
 
-#[derive(Clone, Copy)]
-pub(super) struct Theme {
-    pub background: u32,
-    foreground: u32,
-    cursor: u32,
-    ansi: [u32; 16],
-}
-
-static DARK: Theme = Theme {
-    background: 0x161a29,
-    foreground: 0xdfe6f5,
-    cursor: 0x8fcaff,
-    ansi: [
-        0x242839, 0xf47d95, 0x94dba5, 0xffce80, 0x75afff, 0xc9a0f5, 0x75d5dd, 0xcdd4e2, 0x69748c,
-        0xff99ab, 0xbaf3bf, 0xffdf98, 0x98caff, 0xe3b4ff, 0x98f3e6, 0xffffff,
-    ],
-};
-static FOREST: Theme = Theme {
-    background: 0x101f20,
-    foreground: 0xd4eee1,
-    cursor: 0x86e8bd,
-    ansi: [
-        0x253b3c, 0xf88280, 0x7dd595, 0xe7cc89, 0x7cbad9, 0xd7a3e8, 0x68cdc3, 0xc7dcd7, 0x648381,
-        0xffa39b, 0xa9ecb3, 0xffe4aa, 0x9cd8f7, 0xecc1f6, 0x87efda, 0xf8fff9,
-    ],
-};
-static PAPER: Theme = Theme {
-    background: 0xfaf7ef,
-    foreground: 0x292e3b,
-    cursor: 0x2264a1,
-    ansi: [
-        0x232a30, 0x9e324a, 0x286a48, 0x8c5e0f, 0x2859a8, 0x733e8a, 0x006765, 0xc8c6c0, 0x656a74,
-        0xbe3549, 0x12794f, 0xb06012, 0x146bc3, 0x97499a, 0x007a80, 0xffffff,
-    ],
-};
-
-pub(super) fn theme(name: &str) -> Theme {
-    let (background, foreground, cursor) = termferry_model::terminal_palette(name);
-    let ansi = match name {
-        "forest" => FOREST.ansi,
-        "paper" | "light" | "tokyo-day" | "solarized-light" | "nord-light" | "gruvbox-light"
-        | "latte" => PAPER.ansi,
-        "homebrew" | "Homebrew" => [
-            0x000000, 0xbb0000, 0x00bb00, 0xbbbb00, 0x0000bb, 0xbb00bb, 0x00bbbb, 0xbbbbbb,
-            0x555555, 0xff5555, 0x55ff55, 0xffff55, 0x5555ff, 0xff55ff, 0x55ffff, 0xffffff,
-        ],
-        _ => DARK.ansi,
-    };
-    Theme {
-        background,
-        foreground,
-        cursor,
-        ansi,
-    }
-}
+pub(super) use termferry_model::{TerminalColors as Theme, terminal_colors as theme};
 
 fn dim(c: u32) -> u32 {
     ((c & 0xfefefe) >> 1) + ((c & 0xfcfcfc) >> 2)
@@ -481,9 +427,9 @@ mod tests {
     use super::*;
     #[::core::prelude::v1::test]
     fn theme_switch_preserves_indexed_colors() {
-        assert_eq!(palette(&PAPER, 196), palette(&DARK, 196));
-        assert_ne!(palette(&PAPER, 257), palette(&DARK, 257));
-        assert_ne!(palette(&FOREST, 2), palette(&DARK, 2));
+        assert_eq!(palette(&theme("paper"), 196), palette(&theme("dark"), 196));
+        assert_ne!(palette(&theme("paper"), 257), palette(&theme("dark"), 257));
+        assert_ne!(palette(&theme("forest"), 2), palette(&theme("dark"), 2));
         assert_eq!(
             theme("unknown").background,
             termferry_model::terminal_palette("unknown").0
@@ -538,10 +484,10 @@ mod tests {
 
     #[::core::prelude::v1::test]
     fn xterm_palette_boundaries() {
-        assert_eq!(palette(&DARK, 16), Rgb { r: 0, g: 0, b: 0 });
-        assert_eq!(palette(&DARK, 196), Rgb { r: 255, g: 0, b: 0 });
+        assert_eq!(palette(&theme("dark"), 16), Rgb { r: 0, g: 0, b: 0 });
+        assert_eq!(palette(&theme("dark"), 196), Rgb { r: 255, g: 0, b: 0 });
         assert_eq!(
-            palette(&DARK, 255),
+            palette(&theme("dark"), 255),
             Rgb {
                 r: 238,
                 g: 238,

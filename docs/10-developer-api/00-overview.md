@@ -49,7 +49,8 @@ Web 使用 HttpOnly、SameSite=Lax 的 `tf_session` Cookie，HTTPS 时设置 Sec
 | 操作 | 访问条件 | 行为 |
 |---|---|---|
 | `POST /v1/web-targets` | 可信桌面 | 创建或替换显式发布记录 |
-| `GET /v1/web-targets` | 本人 Web 或可信桌面 | 列出已发布主机 |
+| `GET /v1/web-targets` | 本人 Web 或可信桌面 | 列出可访问主机及其分组、标签、图标、终端外观和配色 |
+| `POST /v1/web-appearance` | 托管账户可信桌面 | 提交可选 `terminal`（主题、字体名、9 至 36 号字号、粗体亮色）并合并 `icons` 主机图标映射。成功返回 204 |
 | `DELETE /v1/web-targets/{id}` | 同上 | 撤销发布 |
 | `POST /v1/web-targets/{id}/tickets` | 浏览器 | 签发一次性短期票据 |
 | `GET /v1/web-events` | 本人 Web 或可信桌面 | 最近 200 条连接事件 |

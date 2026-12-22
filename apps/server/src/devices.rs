@@ -32,6 +32,8 @@ pub struct Device {
     managed_public: Option<String>,
     #[sqlx(skip)]
     managed_ready: bool,
+    #[sqlx(skip)]
+    web_appearance: bool,
 }
 
 #[derive(Serialize, sqlx::FromRow)]
@@ -108,6 +110,7 @@ async fn device(conn: &mut PgConnection, subject: &str, id: Uuid) -> Result<Json
         .fetch_one(&mut *conn)
         .await?;
     if termferry_web::managed_enabled() {
+        device.web_appearance = true;
         device.managed_public = termferry_web::managed_public();
         device.managed_ready = termferry_web::managed_ready(conn, subject).await?;
     }

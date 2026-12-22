@@ -27,6 +27,8 @@ pub(crate) struct RemoteDevice {
     #[serde(default)]
     managed_ready: bool,
     #[serde(default)]
+    pub(crate) web_appearance: bool,
+    #[serde(default)]
     managed_public: Option<String>,
     #[serde(default)]
     delegated: bool,

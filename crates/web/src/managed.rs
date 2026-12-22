@@ -171,6 +171,12 @@ impl Catalog {
             })
             .or_insert_with(|| fp.into());
     }
+    pub fn host(&self, id: &str) -> Option<&termferry_model::Host> {
+        match self.items.get(id) {
+            Some((_, Data::Host(h))) => Some(h),
+            _ => None,
+        }
+    }
     pub fn contains(&self, id: &str) -> bool {
         matches!(self.items.get(id), Some((_, Data::Host(_))))
     }

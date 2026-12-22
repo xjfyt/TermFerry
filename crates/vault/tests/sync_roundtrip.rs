@@ -36,6 +36,8 @@ async fn sync_roundtrip() -> Result<()> {
     let mut office = Record::new(RecordData::Host(Host {
         label: "开发端".into(),
         host: "dev.example.org".into(),
+        theme: "forest".into(),
+        tags: vec!["lab".into()],
         ..Default::default()
     }));
     let identity = Record::new(RecordData::Identity(Identity {
@@ -46,6 +48,9 @@ async fn sync_roundtrip() -> Result<()> {
     if let RecordData::Host(h) = &mut office.data {
         h.username = "dev".into();
         h.identity_id = Some(identity.id.clone());
+    }
+    if managed {
+        a.set_preference("os::22:dev.example.org", "ubuntu")?;
     }
     a.put_many(&[office.clone(), identity.clone()])?;
     a.sync().await?;
@@ -72,6 +77,9 @@ async fn sync_roundtrip() -> Result<()> {
                 && target["label"] == "开发端"
                 && target["username"] == "dev"
         );
+        ensure!(target["icon"] == "ubuntu" && target["tags"][0] == "lab");
+        ensure!(target["terminal"]["theme"] == "forest" && target["terminal"]["font_size"] == 20);
+        ensure!(target["colors"]["background"] == termferry_model::terminal_palette("forest").0);
         ensure!(target["available"] == true && target["can_prompt"] == false);
         let empty = Record::new(RecordData::Host(Host {
             host: "login.example.org".into(),

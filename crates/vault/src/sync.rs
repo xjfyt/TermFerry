@@ -254,6 +254,61 @@ fn rebuild_profile(
 }
 
 impl Store {
+    // Only forward the visual subset, never shell commands, local paths or
+    // other device preferences. A fresh default device must not reset the web.
+    async fn publish_appearance(&self, auth: &Auth) -> Result<()> {
+        use termferry_model::{TerminalAppearance, WebAppearance, os_cache_key};
+        let (patch, style, icons) = {
+            let db = self.db();
+            let p = &db.profile;
+            auth.check(p)?;
+            let mut patch = WebAppearance::default();
+            let mut terminal = TerminalAppearance::default();
+            for (id, item) in &p.items {
+                match item.current.as_ref().map(|r| &r.data) {
+                    Some(RecordData::Preferences(pref)) => terminal = pref.into(),
+                    Some(RecordData::Host(h)) if h.os_icon.is_empty() && item.revision > 0 => {
+                        if let Some(slug) = p.prefs.get(&os_cache_key(h)).filter(|v| !v.is_empty())
+                        {
+                            patch.icons.insert(id.clone(), slug.clone());
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            let style = serde_json::to_string(&terminal)?;
+            if p.prefs
+                .get("web.style")
+                .map_or(terminal != TerminalAppearance::default(), |s| s != &style)
+            {
+                patch.terminal = Some(terminal);
+            }
+            use sha2::Digest;
+            let icons = hex::encode(sha2::Sha256::digest(serde_json::to_vec(&patch.icons)?));
+            if p.prefs.get("web.icons") == Some(&icons) {
+                patch.icons.clear();
+            }
+            if patch.terminal.is_none() && patch.icons.is_empty() {
+                return Ok(());
+            }
+            (patch, style, icons)
+        };
+        self.0
+            .http
+            .post(format!("{}/v1/web-appearance", auth.server))
+            .bearer_auth(&auth.token)
+            .json(&patch)
+            .send()
+            .await?
+            .error_for_status()?;
+        self.update(|p| {
+            auth.check(p)?;
+            p.prefs.insert("web.style".into(), style);
+            p.prefs.insert("web.icons".into(), icons);
+            Ok(())
+        })
+    }
+
     pub fn start_background(&self) -> tokio::task::JoinHandle<()> {
         let weak = Arc::downgrade(&self.0);
         tokio::spawn(async move {
@@ -357,6 +412,10 @@ impl Store {
                 })?;
             }
             if self.push(&auth, &base, &key).await? {
+                if device.web_appearance && self.status().managed {
+                    // A cosmetic update must not hold up the record outbox.
+                    let _ = self.publish_appearance(&auth).await;
+                }
                 return Ok(());
             }
         }

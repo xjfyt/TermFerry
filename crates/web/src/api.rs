@@ -9,6 +9,7 @@ use axum::{
 use serde::Serialize;
 use sqlx::{PgConnection, PgPool};
 use subtle::ConstantTimeEq;
+use termferry_model::{TerminalAppearance, TerminalColors, WebAppearance, terminal_colors};
 use uuid::Uuid;
 
 /// Injected only by the server after session, CSRF and trusted-device checks.
@@ -45,6 +46,7 @@ pub fn router(pool: PgPool) -> Router {
         .route("/v1/web-targets", get(targets).post(publish))
         .route("/v1/web-targets/{id}", delete(revoke))
         .route("/v1/web-targets/{id}/enable", post(enable))
+        .route("/v1/web-appearance", post(appearance))
         .route("/v1/web-disabled", get(disabled))
         .route("/v1/web-targets/{id}/tickets", post(issue))
         .route("/v1/web-events", get(events))
@@ -139,6 +141,18 @@ async fn events(
 
 #[derive(Serialize, sqlx::FromRow)]
 struct ListedTarget {
+    #[sqlx(skip)]
+    icon: String,
+    #[sqlx(skip)]
+    tags: Vec<String>,
+    #[sqlx(skip)]
+    group_id: Option<String>,
+    #[sqlx(skip)]
+    terminal: TerminalAppearance,
+    #[sqlx(skip)]
+    colors: TerminalColors,
+    #[sqlx(skip)]
+    jump_icon: Option<String>,
     managed: bool,
     available: bool,
     can_prompt: bool,
@@ -146,6 +160,37 @@ struct ListedTarget {
     #[sqlx(flatten)]
     #[serde(flatten)]
     target: Target,
+}
+
+async fn appearance(
+    State(s): State<App>,
+    Extension(p): Extension<Principal>,
+    Json(patch): Json<WebAppearance>,
+) -> ResultWeb<StatusCode> {
+    if p.device_id.is_none()
+        || !crate::managed_enabled()
+        || patch.icons.len() > 10000
+        || patch.icons.iter().any(|(id, slug)| {
+            !crate::identifier(id) || slug.len() > 48 || slug.chars().any(char::is_control)
+        })
+        || patch.terminal.as_ref().is_some_and(|t| {
+            !(9..=36).contains(&t.font_size)
+                || t.font.len() > 128
+                || t.font.chars().any(char::is_control)
+                || t.theme.len() > 64
+        })
+    {
+        return Err(DENIED);
+    }
+    let terminal = patch
+        .terminal
+        .map(|t| serde_json::to_string(&t))
+        .transpose()
+        .map_err(|_| DENIED)?;
+    let icons = serde_json::to_string(&patch.icons).map_err(|_| DENIED)?;
+    sqlx::query("UPDATE tf_managed_accounts SET terminal_style=COALESCE($2,terminal_style),os_icons=os_icons || $3::text::jsonb WHERE subject=$1 RETURNING subject")
+        .bind(&p.subject).bind(terminal).bind(icons).fetch_optional(&s.db).await?.ok_or(DENIED)?;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 async fn targets(
@@ -161,12 +206,52 @@ async fn targets(
         FROM tf_web_targets WHERE subject=$1")
         .bind(&p.subject).fetch_all(&mut *conn).await?;
     list.retain(|t| !catalog.contains(&t.target.id));
-    list.extend(catalog.entries().map(|entry| ListedTarget {
-        version: entry.version,
-        managed: true,
-        available: entry.available,
-        can_prompt: entry.can_prompt,
-        target: entry.route.target.clone(),
+    for item in &mut list {
+        item.colors = terminal_colors(&item.terminal.theme);
+    }
+    let (style, icons): (Option<String>, Option<String>) = sqlx::query_as(
+        "SELECT terminal_style,os_icons::text FROM tf_managed_accounts WHERE subject=$1",
+    )
+    .bind(&p.subject)
+    .fetch_optional(&mut *conn)
+    .await?
+    .unwrap_or_default();
+    let style: TerminalAppearance = style
+        .and_then(|s| serde_json::from_str(&s).ok())
+        .unwrap_or_default();
+    let icons: std::collections::HashMap<String, String> = icons
+        .and_then(|s| serde_json::from_str(&s).ok())
+        .unwrap_or_default();
+    let icon = |id: &str, h: &termferry_model::Host| {
+        if !h.os_icon.is_empty() {
+            h.os_icon.clone()
+        } else {
+            icons.get(id).cloned().unwrap_or_default()
+        }
+    };
+    list.extend(catalog.entries().filter_map(|entry| {
+        let id = &entry.route.target.id;
+        let h = catalog.host(id)?;
+        let mut terminal = style.clone();
+        if !h.theme.is_empty() {
+            terminal.theme = h.theme.clone();
+        }
+        Some(ListedTarget {
+            version: entry.version,
+            managed: true,
+            available: entry.available,
+            can_prompt: entry.can_prompt,
+            target: entry.route.target.clone(),
+            icon: icon(id, h),
+            tags: h.tags.clone(),
+            group_id: h.group_id.clone(),
+            jump_icon: h
+                .jump_id
+                .as_deref()
+                .and_then(|j| catalog.host(j).map(|hop| icon(j, hop))),
+            colors: terminal_colors(&terminal.theme),
+            terminal,
+        })
     }));
     list.sort_by(|a, b| {
         (&a.target.group_name, &a.target.label, &a.target.id).cmp(&(
