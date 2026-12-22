@@ -2,6 +2,7 @@
 //! Each listing and transfer opens its own channel; dropping this pane never
 //! disconnects a terminal on the same transport.
 mod actions;
+mod drag;
 mod fs;
 mod transfer;
 mod view;
@@ -122,6 +123,10 @@ struct HostRow {
 }
 
 pub struct Files {
+    view: view::ViewState,
+    export: Option<drag::Activity>,
+    #[cfg(target_os = "linux")]
+    staged: Option<drag::Staged>,
     store: Store,
     zh: bool,
     local: Pane,
@@ -134,6 +139,7 @@ pub struct Files {
     current: Option<Active>,
     retry: Option<Job>,
     status: String,
+    success_timer: Option<Task<()>>,
     mkdir: Option<Side>,
     new_name: Entity<InputState>,
     prompt: Option<actions::Prompt>,
@@ -158,6 +164,10 @@ impl Files {
         )
         .detach();
         let mut this = Self {
+            view: view::ViewState::default(),
+            export: None,
+            #[cfg(target_os = "linux")]
+            staged: None,
             store,
             zh,
             local: Pane::new(window, cx, Side::Local),
@@ -170,6 +180,7 @@ impl Files {
             current: None,
             retry: None,
             status: String::new(),
+            success_timer: None,
             mkdir: None,
             new_name,
             prompt: None,
@@ -188,10 +199,13 @@ impl Files {
     }
 
     pub fn busy(&self) -> bool {
-        self.working || self.current.is_some() || !self.queue.is_empty()
+        self.working || self.export.is_some() || self.current.is_some() || !self.queue.is_empty()
     }
 
     pub fn cancel_all(&mut self, cx: &mut Context<Self>) {
+        if let Some(x) = &self.export {
+            x.cancel.cancel()
+        }
         self.queue.clear();
         self.retry = None;
         if let Some(active) = &self.current {
@@ -446,7 +460,7 @@ impl Files {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.working {
+        if self.working || self.export.is_some() {
             return;
         }
         self.prompt = None;
@@ -470,15 +484,34 @@ impl Files {
     }
 
     fn drop_path(&mut self, path: &Path, window: &mut Window, cx: &mut Context<Self>) {
-        if let (Some(dir), Some(name)) = (
-            path.parent().and_then(Path::to_str),
-            path.file_name().and_then(|f| f.to_str()),
-        ) {
+        if path.is_absolute()
+            && let (Some(dir), Some(name)) = (
+                path.parent().and_then(Path::to_str),
+                path.file_name()
+                    .and_then(|f| f.to_str())
+                    .filter(|n| fs::safe_name(n)),
+            )
+        {
             self.enqueue(Side::Local, dir.into(), name.into(), window, cx)
         } else {
             self.status = self.tr("不支持此路径", "Unsupported path").into();
             cx.notify();
         }
+    }
+
+    fn dismiss_success(&mut self, cx: &mut Context<Self>) {
+        let message = self.status.clone();
+        self.success_timer = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(std::time::Duration::from_millis(2600))
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                if this.status == message && this.retry.is_none() && !this.busy() {
+                    this.status.clear();
+                    cx.notify();
+                }
+            });
+        }));
     }
 
     fn begin_next(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -539,6 +572,7 @@ impl Files {
                         return;
                     };
                     let side = active.job.side.other();
+                    let complete = result.as_ref().is_ok_and(|s| s.skipped == 0);
                     this.status = match result {
                         Ok(s) => {
                             if this.zh {
@@ -569,6 +603,9 @@ impl Files {
                             format!("{} · {e:#}", active.job.name)
                         }
                     };
+                    if complete && this.queue.is_empty() {
+                        this.dismiss_success(cx);
+                    }
                     if this.pane(side).listing.path == active.job.to {
                         this.reload(side, window, cx)
                     }

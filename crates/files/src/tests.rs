@@ -273,3 +273,55 @@ async fn remote_partial_is_removed_on_cancel() {
     assert!(run.cancel.is_cancelled());
     assert!(storage.lock().unwrap().is_empty());
 }
+
+#[tokio::test]
+async fn drag_export_checks_stamp_cancellation_and_never_overwrites() {
+    use super::{drag::materialize, view::DragFile};
+    let (s, storage) = fixture(None).await;
+    let name = "目录 示例.txt";
+    let path = format!("/{name}");
+    let src = DragFile {
+        side: Side::Remote,
+        folder: "/".into(),
+        name: name.into(),
+        serial: 4,
+    };
+    let key = path.as_bytes().to_vec();
+    storage
+        .lock()
+        .unwrap()
+        .insert(key.clone(), b"data".to_vec());
+    let stamp = fs::remote_stat(&s, &path).await.unwrap().unwrap();
+    let folder = tempfile::tempdir().unwrap();
+    let (notify, _rx) = mpsc::channel(1);
+    let run = Run {
+        notify,
+        cancel: CancellationToken::new(),
+    };
+    let dest = materialize(&run, &s, &src, stamp, folder.path())
+        .await
+        .unwrap();
+    assert_eq!(std::fs::read(&dest).unwrap(), b"data");
+    std::fs::write(&dest, b"original").unwrap();
+    assert!(
+        materialize(&run, &s, &src, stamp, folder.path())
+            .await
+            .is_err()
+    );
+    assert_eq!(std::fs::read(&dest).unwrap(), b"original");
+    std::fs::remove_file(&dest).unwrap();
+    storage.lock().unwrap().insert(key, b"changed".to_vec());
+    assert!(
+        materialize(&run, &s, &src, stamp, folder.path())
+            .await
+            .is_err()
+    );
+    let current = fs::remote_stat(&s, &path).await.unwrap().unwrap();
+    run.cancel.cancel();
+    assert!(
+        materialize(&run, &s, &src, current, folder.path())
+            .await
+            .is_err()
+    );
+    assert_eq!(std::fs::read_dir(folder.path()).unwrap().count(), 0);
+}
