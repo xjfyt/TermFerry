@@ -340,7 +340,34 @@ impl Desktop {
                 .child(
                     row()
                         .child(glyph(I::KeyRound, 15., AMBER))
-                        .child(self.t("首次连接", "First connection")),
+                        .child(self.t("首次连接", "First connection"))
+                        .child(div().flex_1())
+                        .child(
+                            button(
+                                "copy-fingerprint",
+                                if prompt.copied { I::Check } else { I::Copy },
+                                if prompt.copied {
+                                    self.t("已复制", "Copied")
+                                } else {
+                                    self.t("复制指纹", "Copy fingerprint")
+                                },
+                            )
+                            .role(Role::Button)
+                            .aria_label(self.t("复制指纹", "Copy fingerprint"))
+                            .text_size(px(12.))
+                            .text_color(rgb(if prompt.copied { MINT } else { ACCENT }))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                if let Some(prompt) =
+                                    this.pending.as_mut().and_then(|p| p.prompt.as_mut())
+                                    && let Challenge::Fingerprint(value) =
+                                        &prompt.question.challenge
+                                {
+                                    cx.write_to_clipboard(ClipboardItem::new_string(value.clone()));
+                                    prompt.copied = true;
+                                    cx.notify();
+                                }
+                            })),
+                        ),
                 )
                 .child(
                     div()
@@ -371,11 +398,15 @@ impl Desktop {
                 .mt_1()
                 .child(
                     button("cancel-connect", I::X, self.t("取消", "Cancel"))
+                        .role(Role::Button)
+                        .aria_label(self.t("取消", "Cancel"))
                         .on_click(cx.listener(|this, _, w, cx| this.cancel(w, cx))),
                 )
                 .child(
                     row()
                         .id("answer")
+                        .role(Role::Button)
+                        .aria_label(action)
                         .cursor_pointer()
                         .px_3()
                         .h(px(33.))

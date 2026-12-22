@@ -38,6 +38,7 @@ enum Update {
     Ready(Result<Connected>),
 }
 struct Prompt {
+    copied: bool,
     question: Question,
     inputs: Vec<Field>,
 }
@@ -486,6 +487,14 @@ impl Desktop {
                             return false;
                         }
                         this.handle_update(update, window, cx);
+                        // Authentication may finish behind the quit prompt.
+                        // Return to the new target if the user stays.
+                        if let Some(dialog) = &mut this.closing
+                            && !this.root.is_focused(window)
+                        {
+                            dialog.previous = window.focused(cx);
+                            window.focus(&this.root, cx);
+                        }
                         true
                     })
                 });
@@ -575,7 +584,11 @@ impl Desktop {
                     w.focus(&f.focus_handle(cx), cx)
                 }
                 if let Some(p) = self.pending.as_mut() {
-                    p.prompt = Some(Prompt { question, inputs })
+                    p.prompt = Some(Prompt {
+                        question,
+                        inputs,
+                        copied: false,
+                    })
                 }
             }
             Update::Ready(result) => {

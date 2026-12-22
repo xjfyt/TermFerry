@@ -20,6 +20,7 @@ use termferry_vault::Store;
 use tokio::task::JoinHandle;
 
 mod chrome;
+mod closing;
 mod connect;
 mod hosts;
 mod launcher;
@@ -94,8 +95,6 @@ enum Overlay {
     None,
     Actions,
 
-    AboutToClose(usize, Option<usize>),
-    Quit,
     Error(String),
 }
 
@@ -113,6 +112,7 @@ struct Desktop {
     opening_settings: bool,
     panel: Option<Entity<Panel>>,
     overlay: Overlay,
+    closing: Option<closing::Dialog>,
     search: Field,
     host_menu: Option<hosts::HostMenu>,
     host_option: Option<usize>,
@@ -346,6 +346,7 @@ impl Desktop {
             opening_settings: false,
             panel: None,
             overlay: Overlay::None,
+            closing: None,
             selected: None,
             group,
             tag: None,
@@ -393,6 +394,10 @@ impl Desktop {
         self.tunnels.retain(|_, t| !t.is_finished());
         if previous != self.tunnels.len() {
             self.update_forwards(cx);
+        }
+        if self.closing.is_some() {
+            self.update_close(w, cx);
+            return;
         }
         self.check_exits(w, cx);
         let s = self.store.status();
@@ -525,24 +530,6 @@ impl Desktop {
         self.reload(cx);
         w.refresh();
     }
-
-    fn ask_quit(&mut self, w: &mut Window, cx: &mut Cx) -> bool {
-        if !self
-            .panel
-            .as_ref()
-            .is_some_and(|p| p.read(cx).has_pending_edits())
-            && self.tabs.is_empty()
-            && self.pending.is_none()
-            && self.tunnels.is_empty()
-            && !self.files.read(cx).busy()
-        {
-            return true;
-        }
-        self.overlay = Overlay::Quit;
-        w.focus(&self.root, cx);
-        cx.notify();
-        false
-    }
 }
 
 struct Entry {
@@ -657,6 +644,12 @@ fn main() -> anyhow::Result<()> {
         .with_assets(gpui_kit::assets::AllAssets)
         .run(|cx| {
             gpui_kit::init(cx);
+            // Suppress GPUI Base's window traversal only while the close sheet
+            // owns focus. Both directions cycle the two choices in close_key.
+            cx.bind_keys([
+                KeyBinding::new("tab", NoAction {}, Some("TermFerryClose")),
+                KeyBinding::new("shift-tab", NoAction {}, Some("TermFerryClose")),
+            ]);
             if let Err(err) = cx.text_system().add_fonts(vec![
                 std::borrow::Cow::Borrowed(
                     &include_bytes!("../../../assets/SourceCodePro-Regular.ttf")[..],

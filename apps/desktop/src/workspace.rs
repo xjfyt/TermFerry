@@ -277,9 +277,7 @@ impl Desktop {
             .enumerate()
             .any(|(idx, p)| pane.is_none_or(|k| idx == k) && !p.term.read(cx).exited())
         {
-            self.overlay = Overlay::AboutToClose(i, pane);
-            w.focus(&self.root, cx);
-            cx.notify();
+            self.confirm_session(i, pane, w, cx);
         } else {
             self.close_term(i, pane, w, cx)
         }

@@ -89,7 +89,8 @@ impl Desktop {
     // decoration never occludes a hit target or changes layout.
     pub(super) fn pressed(&mut self, e: &MouseDownEvent, _: &mut Window, cx: &mut Cx) {
         let pos = e.position;
-        if self.pending.is_some()
+        if self.closing.is_some()
+            || self.pending.is_some()
             || !matches!(self.overlay, Overlay::None)
             || !(pos.y < px(51.) || self.view == View::Vault && pos.x < px(185.))
         {

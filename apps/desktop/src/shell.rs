@@ -234,6 +234,12 @@ impl Desktop {
     }
 
     fn key(&mut self, e: &KeyDownEvent, w: &mut Window, cx: &mut Cx) {
+        if self.closing.is_some() {
+            self.close_key(e, w, cx);
+            cx.stop_propagation();
+            w.prevent_default();
+            return;
+        }
         let k = &e.keystroke;
         let m = k.modifiers;
         let cmd = if cfg!(target_os = "macos") {
@@ -259,7 +265,20 @@ impl Desktop {
         {
             return;
         }
-        if self.host_menu.is_some()
+        if cmd && k.key == "q" {
+            if !e.is_held && self.ask_quit(w, cx) {
+                w.remove_window();
+            }
+        } else if self.view == View::Files
+            && self.pending.is_none()
+            && matches!(self.overlay, Overlay::None)
+            && ((cmd && matches!(k.key.as_str(), "f" | "r")) || k.key == "escape")
+            && self
+                .files
+                .update(cx, |f, cx| f.file_shortcut(&k.key, w, cx))
+        {
+            // Consumed by the focused file pane.
+        } else if self.host_menu.is_some()
             && self.pending.is_none()
             && matches!(self.overlay, Overlay::None)
         {
@@ -342,11 +361,6 @@ impl Desktop {
                         self.leave_launcher(w, cx)
                     } else {
                         self.select(View::Vault, w, cx)
-                    }
-                }
-                "q" => {
-                    if self.ask_quit(w, cx) {
-                        w.remove_window()
                     }
                 }
                 "," => self.select(View::Settings, w, cx),
@@ -517,78 +531,44 @@ impl Desktop {
     }
 
     fn modal_body(&self, cx: &Cx) -> Div {
-        let cancel = row()
-            .id("cancel")
-            .cursor_pointer()
-            .rounded_md()
-            .px_3()
-            .h(px(31.))
-            .hover(|s| s.bg(rgb(RAISED)))
-            .child(self.t("取消", "Cancel"))
-            .on_click(cx.listener(|this, _, w, cx| this.cancel(w, cx)));
         let body = col().gap_3();
         match &self.overlay {
             Overlay::None => self.connection_view(cx),
-            Overlay::Quit => body
-                .child(
-                    div()
-                        .text_lg()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .child(self.t("退出 TermFerry？", "Quit TermFerry?")),
-                )
-                .child(div().text_color(rgb(MUTED)).child(self.t(
-                    "所有会话将断开，未完成的传输将取消。",
-                    "All sessions will close and unfinished transfers will be cancelled.",
-                )))
-                .child(
-                    row().justify_end().child(cancel).child(
-                        button("quit", I::LogOut, self.t("退出", "Quit"))
-                            .bg(rgb(BLUE))
-                            .on_click(cx.listener(|this, _, w, cx| {
-                                this.pending = None;
-                                this.files.update(cx, |f, cx| f.cancel_all(cx));
-                                if this.files.read(cx).busy() {
-                                    this.overlay = Overlay::Error(
-                                        this.t(
-                                            "正在取消文件传输，完成后请再次退出。",
-                                            "Cancelling transfers. Quit again after cleanup.",
-                                        )
-                                        .into(),
-                                    );
-                                    cx.notify();
-                                } else {
-                                    w.remove_window()
-                                }
-                            })),
-                    ),
-                ),
-            Overlay::AboutToClose(i, k) => {
-                let i = *i;
-                let k = *k;
-                body.child(self.t("关闭正在运行的会话？", "Close the active session?"))
-                    .child(
-                        row().justify_end().child(cancel).child(
-                            button("close-session", I::Unplug, self.t("断开", "Disconnect"))
-                                .bg(rgb(BLUE))
-                                .on_click(
-                                    cx.listener(move |this, _, w, cx| this.close_term(i, k, w, cx)),
-                                ),
-                        ),
-                    )
-            }
             Overlay::Actions => unreachable!("palette rendered separately"),
             Overlay::Error(message) => body
                 .child(
                     row()
-                        .text_color(rgb(AMBER))
-                        .child(icon(I::CircleAlert))
-                        .child("TermFerry"),
+                        .gap_3()
+                        .child(glyph(I::CircleAlert, 21., AMBER))
+                        .child(
+                            div()
+                                .text_size(px(17.))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .child(self.t("操作未完成", "Action could not be completed")),
+                        ),
                 )
-                .child(message.clone())
                 .child(
-                    button("dismiss", I::X, self.t("关闭", "Close"))
-                        .bg(rgb(RAISED))
-                        .on_click(cx.listener(|this, _, w, cx| this.cancel(w, cx))),
+                    div()
+                        .text_color(rgb(0xbac2d6))
+                        .line_height(px(21.))
+                        .child(message.clone()),
+                )
+                .child(
+                    row().justify_end().child(
+                        row()
+                            .id("dismiss")
+                            .role(Role::Button)
+                            .aria_label(self.t("关闭", "Close"))
+                            .cursor_pointer()
+                            .h(px(34.))
+                            .rounded(px(11.))
+                            .px_4()
+                            .bg(rgb(RAISED))
+                            .hover(|s| s.bg(rgb(0x495269)))
+                            .active(|s| s.opacity(0.8))
+                            .child(self.t("关闭", "Close"))
+                            .on_click(cx.listener(|this, _, w, cx| this.cancel(w, cx))),
+                    ),
                 ),
         }
     }
@@ -666,6 +646,11 @@ impl Render for Desktop {
                     .overflow_hidden()
                     .child(body),
             );
+        if let Some(dialog) = &self.closing {
+            return root
+                .key_context("TermFerryClose")
+                .child(self.close_sheet(dialog, cx));
+        }
         if let Some(menu) = &self.tab_menu
             && self.pending.is_none()
             && matches!(self.overlay, Overlay::None)
@@ -721,10 +706,16 @@ impl Render for Desktop {
                     .flex()
                     .justify_center()
                     .items_center()
-                    .bg(rgba(0x0c0e1aa0))
+                    .bg(rgba(0x070b1875))
                     .child(
                         col()
                             .id("dialog")
+                            .role(Role::Dialog)
+                            .aria_label(if self.pending.is_some() {
+                                self.t("SSH 连接", "SSH connection")
+                            } else {
+                                self.t("操作未完成", "Action could not be completed")
+                            })
                             .w(px(458.))
                             .max_h(w.viewport_size().height - px(70.))
                             .overflow_y_scroll()
@@ -732,17 +723,10 @@ impl Render for Desktop {
                             .gap_2()
                             .rounded(px(18.))
                             .border_1()
-                            .border_color(rgb(0x374052))
+                            .border_color(rgba(0xffffff1e))
                             .shadow_lg()
                             .bg(rgb(SIDE))
                             .on_mouse_down_out(cx.listener(|this, _, w, cx| this.cancel(w, cx)))
-                            .child(
-                                row().justify_end().child(
-                                    button("x", I::X, "")
-                                        .text_color(rgb(MUTED))
-                                        .on_click(cx.listener(|this, _, w, cx| this.cancel(w, cx))),
-                                ),
-                            )
                             .child(self.modal_body(cx))
                             .with_animation("modal-enter", enter(170), |el, p| {
                                 el.opacity(p).relative().top(px(11. * (1. - p)))
