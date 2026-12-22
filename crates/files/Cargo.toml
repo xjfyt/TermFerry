@@ -19,3 +19,9 @@ termferry-vault = { path = "../vault" }
 tokio = { version = "1", features = ["fs", "io-util", "macros", "rt", "sync"] }
 tokio-util = { version = "0.7", features = ["rt"] }
 uuid = { version = "1", features = ["v4"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+raw-window-handle = "0.6"
+
+[build-dependencies]
+cc = "1"
