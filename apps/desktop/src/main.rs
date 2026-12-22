@@ -65,7 +65,7 @@ fn button(id: impl Into<ElementId>, name: I, label: impl Into<SharedString>) -> 
         .px(px(9.))
         .cursor_pointer()
         .hover(|s| s.bg(rgba(0xffffff12)))
-        .active(|s| s.bg(rgba(0xffffff21)))
+        .active(|s| s.bg(rgba(0xffffff21)).relative().top(px(1.)).opacity(0.85))
         .child(icon(name))
         .when(!label.is_empty(), |el| el.child(label))
 }
@@ -134,6 +134,7 @@ struct Desktop {
     pane_preview: Option<bool>,
     zoomed: bool,
     session_title: String,
+    press: Option<(Point<Pixels>, usize)>,
     selected: Option<usize>,
     group: Option<String>,
     tag: Option<String>,
@@ -372,6 +373,7 @@ impl Desktop {
             pane_preview: None,
             zoomed: false,
             session_title: String::new(),
+            press: None,
             no_match: false,
             pending: None,
             pool: ssh::SessionPool::default(),
@@ -392,7 +394,6 @@ impl Desktop {
         if previous != self.tunnels.len() {
             self.update_forwards(cx);
         }
-        self.check_connection(w, cx);
         self.check_exits(w, cx);
         let s = self.store.status();
         let status = if s.error.is_some() {

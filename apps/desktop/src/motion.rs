@@ -83,3 +83,33 @@ pub(super) fn welcome(empty: bool) -> Div {
         });
     scene.child(shell)
 }
+
+impl Desktop {
+    // Keep presses off text fields, terminal grids and file drags. This
+    // decoration never occludes a hit target or changes layout.
+    pub(super) fn pressed(&mut self, e: &MouseDownEvent, _: &mut Window, cx: &mut Cx) {
+        let pos = e.position;
+        if self.pending.is_some()
+            || !matches!(self.overlay, Overlay::None)
+            || !(pos.y < px(51.) || self.view == View::Vault && pos.x < px(185.))
+        {
+            return;
+        }
+        let seq = self.press.map_or(0, |(_, n)| n.wrapping_add(1));
+        self.press = Some((pos, seq));
+        cx.notify();
+    }
+}
+pub(super) fn pulse((pos, id): (Point<Pixels>, usize)) -> impl IntoElement {
+    div()
+        .absolute()
+        .rounded_full()
+        .bg(rgba(0xc1dfff32))
+        .with_animation(("press", id), enter(260), move |el, p| {
+            let radius = px(4. + p * 16.);
+            el.size(radius * 2.)
+                .left(pos.x - radius)
+                .top(pos.y - radius)
+                .opacity(1. - p)
+        })
+}

@@ -3,23 +3,37 @@
 use super::*;
 use anyhow::{Result, ensure};
 use std::{
-    sync::{Arc, mpsc},
+    sync::Arc,
     time::{SystemTime, UNIX_EPOCH},
 };
 use termferry_model::{AuthKind, Forward, ForwardKind, Identity, KnownHost, Log};
-use tokio::sync::oneshot;
+use tokio::sync::{mpsc, oneshot};
+
+mod progress;
+use progress::{Phase, Stage};
+
+type Sender = mpsc::UnboundedSender<Update>;
 
 enum Connected {
     Terminal(ssh::Pty, ssh::Session),
     Files(ssh::Session),
     Tunnel(String, ssh::Tunnel, ssh::Session),
 }
+enum Challenge {
+    Fingerprint(String),
+    Username,
+    Password,
+    Interactive,
+}
+
 struct Question {
+    challenge: Challenge,
     description: String,
     fields: Vec<(String, bool)>,
     answer: oneshot::Sender<Vec<String>>,
 }
 enum Update {
+    Stage(Stage),
     Question(Question),
     Ready(Result<Connected>),
 }
@@ -28,14 +42,19 @@ struct Prompt {
     inputs: Vec<Field>,
 }
 pub(super) struct Pending {
-    title: String,
     host: Host,
     jump: Option<Host>,
     id: String,
     target: Placement,
     worker: JoinHandle<()>,
-    receiver: mpsc::Receiver<Update>,
+    attempt: Arc<()>,
+    stage: Stage,
     prompt: Option<Prompt>,
+}
+impl Pending {
+    pub(super) fn waiting_for_input(&self) -> bool {
+        self.prompt.is_some()
+    }
 }
 impl Drop for Pending {
     fn drop(&mut self) {
@@ -44,13 +63,15 @@ impl Drop for Pending {
 }
 
 async fn ask(
-    tx: &mpsc::Sender<Update>,
+    tx: &Sender,
+    challenge: Challenge,
     description: String,
     fields: Vec<(String, bool)>,
 ) -> Result<Vec<String>> {
     let (answer, rx) = oneshot::channel();
     ensure!(
         tx.send(Update::Question(Question {
+            challenge,
             description,
             fields,
             answer
@@ -128,7 +149,7 @@ impl Request {
         endpoint: Endpoint,
         via: Option<&ssh::Session>,
         is_jump: bool,
-        tx: &mpsc::Sender<Update>,
+        tx: &Sender,
     ) -> Result<ssh::Session> {
         let Endpoint {
             host: h,
@@ -141,6 +162,10 @@ impl Request {
         } else {
             tr(zh, "目标主机", "Destination")
         };
+        let progress = |phase| {
+            let _ = tx.send(Update::Stage(Stage { phase, is_jump }));
+        };
+        progress(Phase::KnownHosts);
         let pins = || -> Result<Vec<String>> {
             Ok(self
                 .store
@@ -171,29 +196,27 @@ impl Request {
         let fingerprint = if let Some(saved) = known.pop() {
             saved
         } else {
+            progress(Phase::Probe);
             let fingerprint = match via {
                 Some(jump) => jump.probe_via(&h.host, h.port).await?,
                 None => ssh::probe(&h.host, h.port).await?,
             };
             ask(
                 tx,
-                format!(
-                    "{}\n\n{role} · {}:{}\n{}",
-                    tr(
-                        zh,
-                        "首次连接，请独立核对主机指纹。继续将保存此指纹。",
-                        "First connection. Verify this fingerprint independently before saving it."
-                    ),
-                    h.host,
-                    h.port,
-                    fingerprint
-                ),
+                Challenge::Fingerprint(fingerprint.clone()),
+                format!("{role} · {}:{}", h.host, h.port),
                 vec![],
             )
             .await?;
+            progress(Phase::SaveKey);
             ensure!(
                 pins()?.is_empty(),
-                "Host keys changed. Reconnect to verify."
+                "{}",
+                tr(
+                    zh,
+                    "主机指纹有变更，请重新连接并核对。",
+                    "Host keys changed. Reconnect to verify."
+                )
             );
             self.store.put(&Record::new(Data::KnownHost(KnownHost {
                 host: h.host.clone(),
@@ -202,6 +225,7 @@ impl Request {
             })))?;
             fingerprint
         };
+        progress(Phase::Identity);
         let id = identity.unwrap_or_default();
         let mut username = if h.username.is_empty() {
             id.username
@@ -211,6 +235,7 @@ impl Request {
         if username.is_empty() {
             username = ask(
                 tx,
+                Challenge::Username,
                 format!("{role} · {}:{}", h.host, h.port),
                 vec![(tr(zh, "用户名", "Username").into(), true)],
             )
@@ -231,6 +256,7 @@ impl Request {
                 let password = if id.password.is_empty() {
                     ask(
                         tx,
+                        Challenge::Password,
                         format!("{role} · {}@{}:{}", username, h.host, h.port),
                         vec![(tr(zh, "密码", "Password").into(), false)],
                     )
@@ -258,6 +284,7 @@ impl Request {
                         let _ = answer.send(vec![]);
                     } else {
                         let _ = tx.send(Update::Question(Question {
+                            challenge: Challenge::Interactive,
                             description: format!(
                                 "{login}\n{}\n{}",
                                 challenge.name, challenge.instructions
@@ -273,7 +300,12 @@ impl Request {
         let current = pins()?;
         ensure!(
             current.iter().all(|p| p == &fingerprint) && !current.is_empty(),
-            "Host key changed while connecting."
+            "{}",
+            tr(
+                zh,
+                "连接过程中主机指纹发生变化，已停止连接。",
+                "Host key changed while connecting."
+            )
         );
         let config = ssh::Config {
             host: h.host,
@@ -282,6 +314,7 @@ impl Request {
             fingerprint,
             auth,
         };
+        progress(Phase::Session);
         match via {
             Some(jump) => jump.connect_via(&config, self.keepalive).await,
             None if temporary => ssh::connect_with_keepalive(&config, self.keepalive).await,
@@ -297,7 +330,7 @@ impl Request {
         self,
         destination: Endpoint,
         jump: Option<Endpoint>,
-        tx: &mpsc::Sender<Update>,
+        tx: &Sender,
     ) -> Result<Connected> {
         let via = match jump {
             Some(endpoint) => Some(self.login(endpoint, None, true, tx).await.map_err(|e| {
@@ -308,15 +341,27 @@ impl Request {
         let session = self.login(destination, via.as_ref(), false, tx).await?;
         match self.target {
             Placement::Files => Ok(Connected::Files(session)),
-            Placement::Forward(id, rule) => Ok(Connected::Tunnel(
-                id,
-                session.forward(forward(rule)?).await?,
-                session,
-            )),
-            _ => Ok(Connected::Terminal(
-                session.pty_with_term(80, 24, &self.term).await?,
-                session,
-            )),
+            Placement::Forward(id, rule) => {
+                let _ = tx.send(Update::Stage(Stage {
+                    phase: Phase::Forward,
+                    is_jump: false,
+                }));
+                Ok(Connected::Tunnel(
+                    id,
+                    session.forward(forward(rule)?).await?,
+                    session,
+                ))
+            }
+            _ => {
+                let _ = tx.send(Update::Stage(Stage {
+                    phase: Phase::Terminal,
+                    is_jump: false,
+                }));
+                Ok(Connected::Terminal(
+                    session.pty_with_term(80, 24, &self.term).await?,
+                    session,
+                ))
+            }
         }
     }
 }
@@ -386,7 +431,6 @@ impl Desktop {
                 return;
             }
         };
-        let title = format!("{} · {}:{}", host.display_name(), host.host, host.port);
         let req = Request {
             keepalive: self.prefs.keepalive,
             term: self.prefs.term.clone(),
@@ -396,22 +440,61 @@ impl Desktop {
             zh: self.prefs.zh,
         };
         let jump_snapshot = jump.as_ref().map(|j| j.host.clone());
-        let (tx, receiver) = mpsc::channel();
+        let (tx, mut receiver) = mpsc::unbounded_channel();
         let worker = tokio::spawn(async move {
             let result = req.run(destination, jump, &tx).await;
             let _ = tx.send(Update::Ready(result));
         });
         self.overlay = Overlay::None;
+        let attempt = Arc::new(());
+        let zh = self.prefs.zh;
         self.pending = Some(Pending {
-            title,
+            attempt: attempt.clone(),
+            stage: Stage {
+                phase: Phase::KnownHosts,
+                is_jump: jump_snapshot.is_some(),
+            },
             host,
             jump: jump_snapshot,
             id,
             target,
             worker,
-            receiver,
             prompt: None,
         });
+        // Drive the UI directly from the worker. Fast paths can complete in
+        // one frame, without a timer or an artificial animation delay.
+        cx.spawn_in(w, async move |desktop, cx| {
+            loop {
+                let update = receiver.recv().await.unwrap_or_else(|| {
+                    Update::Ready(Err(anyhow::anyhow!(tr(
+                        zh,
+                        "SSH 连接已中断",
+                        "SSH connection interrupted"
+                    ))))
+                });
+                let done = matches!(&update, Update::Ready(_));
+                let applied = cx.update(|window, cx| {
+                    desktop.update(cx, |this, cx| {
+                        // A cancelled connection may already have queued a prompt or
+                        // a session. Never apply it to the next attempt, even for
+                        // the same host and tab.
+                        if this
+                            .pending
+                            .as_ref()
+                            .is_none_or(|p| !Arc::ptr_eq(&p.attempt, &attempt))
+                        {
+                            return false;
+                        }
+                        this.handle_update(update, window, cx);
+                        true
+                    })
+                });
+                if done || !matches!(applied, Ok(Ok(true))) {
+                    return;
+                }
+            }
+        })
+        .detach();
         w.focus(&self.root, cx);
         cx.notify();
     }
@@ -448,16 +531,16 @@ impl Desktop {
         }
     }
 
-    pub(super) fn check_connection(&mut self, w: &mut Window, cx: &mut Cx) {
-        let Some(p) = &self.pending else { return };
-        let update = match p.receiver.try_recv() {
-            Ok(update) => update,
-            Err(mpsc::TryRecvError::Empty) => return,
-            Err(mpsc::TryRecvError::Disconnected) => {
-                Update::Ready(Err(anyhow::anyhow!("SSH connection cancelled")))
-            }
-        };
+    fn handle_update(&mut self, update: Update, w: &mut Window, cx: &mut Cx) {
         match update {
+            Update::Stage(stage) => {
+                if let Some(p) = self.pending.as_mut() {
+                    if p.stage == stage {
+                        return;
+                    }
+                    p.stage = stage;
+                }
+            }
             Update::Question(question) => {
                 let mut inputs = Vec::new();
                 for (label, visible) in &question.fields {
@@ -467,16 +550,18 @@ impl Desktop {
                             .masked(!*visible)
                     });
                     cx.subscribe_in(&field, w, |this, field, ev: &InputEvent, w, cx| {
-                        if matches!(ev, InputEvent::PressEnter { .. }) {
-                            if let Some(next) = this
-                                .pending
-                                .as_ref()
-                                .and_then(|p| p.prompt.as_ref())
-                                .and_then(|p| {
-                                    let idx = p.inputs.iter().position(|i| i == field)?;
-                                    p.inputs.get(idx + 1)
-                                })
-                            {
+                        if matches!(ev, InputEvent::PressEnter { .. })
+                            && !field.read(cx).is_composing()
+                        {
+                            let Some(prompt) =
+                                this.pending.as_ref().and_then(|p| p.prompt.as_ref())
+                            else {
+                                return;
+                            };
+                            let Some(idx) = prompt.inputs.iter().position(|i| i == field) else {
+                                return;
+                            };
+                            if let Some(next) = prompt.inputs.get(idx + 1) {
                                 w.focus(&next.focus_handle(cx), cx)
                             } else {
                                 this.answer(w, cx)
@@ -540,7 +625,18 @@ impl Desktop {
                         self.update_forwards(cx);
                     }
                     Err(err) => {
-                        self.connection_error(&p.target, format!("{}\n{err:#}", p.title), cx)
+                        let phase = p.stage.phase.failure(self.prefs.zh);
+                        let peer = p.active_host();
+                        self.connection_error(
+                            &p.target,
+                            format!(
+                                "{phase} · {}\n{}:{}\n{err:#}",
+                                peer.display_name(),
+                                peer.host,
+                                peer.port
+                            ),
+                            cx,
+                        )
                     }
                 }
             }
@@ -614,47 +710,6 @@ impl Desktop {
         if let Some(panel) = &self.panel {
             panel.update(cx, |p, cx| p.set_active_forwards(ids, cx));
         }
-    }
-
-    pub(super) fn connection_view(&self, cx: &Cx) -> Div {
-        let p = self.pending.as_ref().expect("rendering active connection");
-        let body = col().gap_3().child(
-            row()
-                .text_color(rgb(ACCENT))
-                .child(icon(I::ShieldCheck))
-                .child(p.title.clone()),
-        );
-        let mut body = if let Some(prompt) = &p.prompt {
-            let mut body = body.child(prompt.question.description.clone());
-            for ((label, _), field) in prompt.question.fields.iter().zip(&prompt.inputs) {
-                body = body
-                    .child(div().text_color(rgb(MUTED)).child(label.clone()))
-                    .child(Input::new(field));
-            }
-            body
-        } else {
-            body.child(self.t("正在建立安全连接…", "Connecting securely…"))
-        };
-        body = body.child(
-            row()
-                .justify_end()
-                .child(
-                    button("cancel-connect", I::X, self.t("取消", "Cancel"))
-                        .on_click(cx.listener(|this, _, w, cx| this.cancel(w, cx))),
-                )
-                .when(p.prompt.is_some(), |el| {
-                    el.child(
-                        button(
-                            "answer",
-                            I::ShieldCheck,
-                            self.t("确认并继续", "Confirm & continue"),
-                        )
-                        .bg(rgb(BLUE))
-                        .on_click(cx.listener(|this, _, w, cx| this.answer(w, cx))),
-                    )
-                }),
-        );
-        body
     }
 }
 

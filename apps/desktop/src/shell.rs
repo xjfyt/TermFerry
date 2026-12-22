@@ -465,7 +465,7 @@ impl Desktop {
                     .h(px(36.))
                     .rounded(px(10.))
                     .hover(|s| s.bg(rgba(0xffffff0b)))
-                    .active(|s| s.bg(rgba(0xffffff16)))
+                    .active(|s| s.bg(rgba(0xffffff16)).relative().top(px(1.)).opacity(0.85))
                     .on_click(cx.listener(move |this, _, w, cx| {
                         if let Some(p) = page.as_ref() {
                             this.open(p.clone(), w, cx)
@@ -497,7 +497,7 @@ impl Desktop {
                     .text_color(rgb(MUTED))
                     .cursor_pointer()
                     .hover(|s| s.bg(rgb(0x32384d)).text_color(rgb(TEXT)))
-                    .active(|s| s.bg(rgb(RAISED)))
+                    .active(|s| s.bg(rgb(RAISED)).relative().top(px(1.)).opacity(0.85))
                     .child(glyph(icon, 17., MUTED))
                     .child(label)
                     .child(div().flex_1())
@@ -607,12 +607,20 @@ impl Render for Desktop {
             self.session_title = title;
         }
         let body = match self.view {
-            View::Launcher => self.launcher(w, cx, false).into_any_element(),
+            View::Launcher => self
+                .launcher(w, cx, false)
+                .relative()
+                .with_animation("launcher-enter", enter(205), |el, p| {
+                    el.top(px(10. * (1. - p))).opacity(p)
+                })
+                .into_any_element(),
             View::Terminal(i) => self.workspace(i, cx).into_any_element(),
             View::Files => div()
                 .size_full()
                 .child(self.files.clone())
-                .with_animation("files-enter", enter(155), |el, p| el.opacity(p))
+                .with_animation("files-enter", enter(195), |el, p| {
+                    el.relative().top(px(7. * (1. - p))).opacity(p)
+                })
                 .into_any_element(),
             View::Settings => unreachable!("settings use a separate window"),
             View::Vault => {
@@ -634,7 +642,10 @@ impl Render for Desktop {
                             ),
                     );
                 }
-                body.into_any_element()
+                body.with_animation("home-enter", enter(175), |el, p| {
+                    el.relative().left(px(-7. * (1. - p))).opacity(p)
+                })
+                .into_any_element()
             }
         };
         let mut root = col()
@@ -645,6 +656,7 @@ impl Render for Desktop {
             .text_size(px(14.))
             .track_focus(&self.root)
             .capture_key_down(cx.listener(Self::key))
+            .on_mouse_down(MouseButton::Left, cx.listener(Self::pressed))
             .child(self.top(w, cx))
             .child(
                 div()
@@ -660,7 +672,19 @@ impl Render for Desktop {
         {
             root = root.child(self.session_menu(menu, w, cx));
         }
-        if matches!(self.overlay, Overlay::Actions) && self.pending.is_none() {
+        if self
+            .pending
+            .as_ref()
+            .is_some_and(|p| !p.waiting_for_input())
+            && matches!(self.overlay, Overlay::None)
+        {
+            root = root.child(
+                div().absolute().inset_0().occlude().pt(px(51.)).child(
+                    self.connecting(cx)
+                        .with_animation("connect-enter", enter(160), |el, p| el.opacity(p)),
+                ),
+            );
+        } else if matches!(self.overlay, Overlay::Actions) && self.pending.is_none() {
             root = root.child(
                 div()
                     .absolute()
@@ -726,6 +750,6 @@ impl Render for Desktop {
                     ),
             );
         }
-        root
+        root.children(self.press.map(motion::pulse))
     }
 }
