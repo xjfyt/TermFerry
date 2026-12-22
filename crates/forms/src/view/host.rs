@@ -11,7 +11,7 @@ fn section() -> Div {
         .p(px(20.))
         .gap(px(14.))
         .bg(rgb(CARD))
-        .rounded(px(10.))
+        .rounded(px(14.))
 }
 
 fn frame() -> Div {
@@ -21,7 +21,7 @@ fn frame() -> Div {
         .border_1()
         .border_color(rgb(LINE))
         .rounded(px(9.))
-        .hover(|s| s.border_color(rgb(0x747f9a)))
+        .hover(|s| s.border_color(rgb(SKY)))
 }
 
 fn caption(s: &'static str) -> Div {
@@ -56,6 +56,10 @@ impl Draft {
 
 impl Panel {
     pub(super) fn host_header(&self, cx: &Context<Self>) -> Div {
+        let menu = self
+            .draft
+            .as_ref()
+            .is_some_and(|d| d.picker == Some(Pick::Menu));
         let tool = |id: &'static str, icon: I, action: Action| {
             row()
                 .id(id)
@@ -63,7 +67,13 @@ impl Panel {
                 .rounded(px(8.))
                 .cursor_pointer()
                 .justify_center()
+                .bg(rgb(if menu && id == "host-more" {
+                    0x32496c
+                } else {
+                    CARD
+                }))
                 .hover(|s| s.bg(rgb(LINE)))
+                .active(|s| s.bg(rgb(0x32496c)))
                 .child(glyph(icon, 19., TEXT))
                 .on_click(cx.listener(move |p, _, w, cx| p.run(action.clone(), w, cx)))
         };
@@ -82,9 +92,9 @@ impl Panel {
                 .child(tool("host-close", I::PanelRightClose, Action::Back)),
         );
         if let Some(d) = &self.draft
-            && d.picker == Some(Pick::Menu)
+            && menu
         {
-            let mut actions = row().justify_end().px_3().pb_2().child(
+            let mut actions = row().flex_wrap().gap_1().justify_end().px_3().pb_2().child(
                 self.button("save-menu", self.t("保存", "Save"), Action::Save(false), cx)
                     .ghost(),
             );
@@ -109,7 +119,8 @@ impl Panel {
                         Action::Remove(old.id.clone()),
                         cx,
                     )
-                    .ghost(),
+                    .ghost()
+                    .text_color(rgb(DANGER)),
                 );
             }
             bar = bar.child(reveal("host-actions", actions));
@@ -150,7 +161,8 @@ impl Panel {
                 .px_2()
                 .rounded(px(6.))
                 .bg(rgb(if active { 0x32496c } else { 0x1c2031 }))
-                .hover(|s| s.bg(rgb(LINE)));
+                .hover(|s| s.bg(rgb(LINE)))
+                .active(|s| s.bg(rgb(0x32496c)));
             if which == Pick::Os {
                 choice = choice.child(termferry_icons::badge(slug, 21.));
             } else if which == Pick::Theme && !slug.is_empty() {
@@ -207,12 +219,21 @@ impl Panel {
                 row()
                     .id(id)
                     .cursor_pointer()
-                    .h(px(28.))
-                    .rounded_md()
+                    .h(px(32.))
+                    .gap_1()
+                    .px_1()
+                    .rounded(px(8.))
                     .hover(|s| s.bg(rgb(0x32384d)))
-                    .child(title)
-                    .child(div().flex_1())
-                    .child(hint(value).text_color(rgb(if open { SKY } else { TEXT })))
+                    .active(|s| s.bg(rgb(0x32496c)))
+                    .child(div().flex_shrink_0().child(title))
+                    .child(
+                        hint(value)
+                            .min_w_0()
+                            .truncate()
+                            .flex_1()
+                            .text_right()
+                            .text_color(rgb(if open { SKY } else { TEXT })),
+                    )
                     .child(glyph(
                         if open { I::ChevronUp } else { I::ChevronDown },
                         15.,
@@ -249,6 +270,8 @@ impl Panel {
                     .child(
                         frame()
                             .id("os")
+                            .border_color(rgb(if os_open { BLUE } else { LINE }))
+                            .active(|s| s.bg(rgb(0x32496c)))
                             .w(px(52.))
                             .gap_1()
                             .justify_center()
@@ -307,6 +330,16 @@ impl Panel {
             if d.identity.is_none() {
                 credentials =
                     credentials.child(d.entry("direct-password", self.t("密码", "Password")));
+                if d.fields["direct-password"]
+                    .read(cx)
+                    .text()
+                    .chars()
+                    .next()
+                    .is_some()
+                {
+                    credentials =
+                        credentials.child(hint(self.credential_status(AuthKind::Password)));
+                }
             }
             credentials = credentials.child(self.picker(d, Pick::Identity, all, cx));
         }

@@ -1,10 +1,11 @@
 mod host;
+mod library;
 use super::*;
 use chrono::{DateTime, Local};
 use gpui_kit::assets::IconName as I;
 use gpui_kit::component::{
     IconName,
-    button::{Button, ButtonVariants},
+    button::{Button, ButtonCustomVariant, ButtonVariants},
     input::{Input, InputContentType, Textarea},
 };
 use std::time::Duration;
@@ -20,6 +21,30 @@ const DANGER: u32 = 0xff9caa;
 
 const SIDE: u32 = 0x282c3e;
 const BLUE: u32 = 0x2196f3;
+
+// GPUI Kit tints custom buttons at rest. Override the resting fill as well
+// as the interactive colors, and keep white independent of the UI palette.
+fn accent(button: Button, cx: &App) -> Button {
+    let fill = gpui_kit::rgb(0x176ad9);
+    button
+        .custom(
+            ButtonCustomVariant::new(cx)
+                .color(fill.into())
+                .foreground(gpui_kit::rgb(0xffffff).into())
+                .hover(gpui_kit::rgb(0x2378e6).into())
+                .active(gpui_kit::rgb(0x1156b6).into()),
+        )
+        .bg(fill)
+}
+
+fn mode_button(button: Button, selected: bool) -> Button {
+    let b = button.ghost().compact();
+    if selected {
+        b.bg(rgb(0x32496c)).text_color(rgb(TEXT))
+    } else {
+        b
+    }
+}
 
 fn glyph(name: I, size: f32, color: u32) -> impl IntoElement {
     svg()
@@ -54,8 +79,8 @@ fn heading(text: &'static str) -> Div {
 }
 fn card() -> Div {
     column()
-        .bg(rgb(SURFACE))
-        .rounded(px(11.))
+        .bg(rgb(SIDE))
+        .rounded(px(14.))
         .border_1()
         .border_color(rgb(RAISED))
         .p_4()
@@ -116,6 +141,8 @@ impl Panel {
         cx: &Context<Self>,
     ) -> Button {
         Button::new(id)
+            .rounded(px(9.))
+            .h(px(34.))
             .label(title)
             .on_click(cx.listener(move |this, _, window, cx| {
                 this.run(action.clone(), window, cx);
@@ -198,7 +225,8 @@ impl Panel {
                 .border_color(rgb(if open { BLUE } else { host::LINE }))
                 .px_3()
                 .cursor_pointer()
-                .hover(|s| s.border_color(rgb(0x5377ad)).bg(rgb(0x20283a)))
+                .hover(|s| s.border_color(rgb(SKY)).bg(rgb(0x32384d)))
+                .active(|s| s.bg(rgb(0x32496c)))
                 .child(glyph(symbol, 15., if open { SKY } else { MUTED }))
                 .child(
                     div()
@@ -221,7 +249,7 @@ impl Panel {
                 .overflow_y_scroll()
                 .p_1()
                 .gap_1()
-                .rounded_lg()
+                .rounded(px(10.))
                 .border_1()
                 .border_color(rgb(RAISED))
                 .bg(rgb(SURFACE));
@@ -229,7 +257,7 @@ impl Panel {
                 self.button(
                     format!("none-{key}"),
                     if which == Pick::Identity {
-                        self.t("使用密码或连接时询问", "Password or ask at login")
+                        self.t("使用密码或连接时询问", "Password or prompt")
                     } else {
                         placeholder
                     },
@@ -253,12 +281,12 @@ impl Panel {
                         .id(format!("{key}-{option_id}"))
                         .flex_shrink_0()
                         .bg(rgb(if id.as_ref() == Some(&option_id) {
-                            0x213a60
+                            0x32496c
                         } else {
                             SURFACE
                         }))
                         .cursor_pointer()
-                        .rounded_md()
+                        .rounded(px(8.))
                         .px_2()
                         .py_1()
                         .text_color(rgb(if id.as_ref() == Some(&option_id) {
@@ -267,6 +295,7 @@ impl Panel {
                             TEXT
                         }))
                         .hover(|s| s.bg(rgb(RAISED)))
+                        .active(|s| s.bg(rgb(0x32496c)))
                         .child(div().flex_1().min_w_0().truncate().child(label))
                         .children((id.as_ref() == Some(&option_id)).then_some(IconName::Check))
                         .on_click(cx.listener(move |p, _, w, cx| {
@@ -280,7 +309,12 @@ impl Panel {
     }
 
     fn auth_editor(&self, d: &Draft, cx: &Context<Self>) -> Div {
-        let mut modes = row().flex_wrap();
+        let mut modes = row()
+            .flex_wrap()
+            .gap_1()
+            .p_1()
+            .rounded(px(12.))
+            .bg(rgb(BASE));
         for (i, mode) in [
             AuthKind::Password,
             AuthKind::Key,
@@ -291,11 +325,7 @@ impl Panel {
         .enumerate()
         {
             let b = self.button(("method", i), self.auth_name(mode), Action::Auth(mode), cx);
-            modes = modes.child(if d.auth == mode {
-                b.primary()
-            } else {
-                b.ghost()
-            });
+            modes = modes.child(mode_button(b, d.auth == mode));
         }
         let mut editor = column().gap_3().child(modes);
         let old = d.old_identity();
@@ -376,12 +406,11 @@ impl Panel {
                 ));
             }
         }
-        let status = if self.store.is_ephemeral() {
-            self.t(
-                "临时会话，退出后不保留本地数据。",
-                "Temporary session. Local data is lost on quit.",
-            )
-        } else if d.auth == AuthKind::KeyFile || !self.store.status().sync_secrets {
+        editor.child(hint(self.credential_status(d.auth)))
+    }
+
+    fn credential_status(&self, kind: AuthKind) -> &'static str {
+        if kind == AuthKind::KeyFile || !self.store.status().sync_secrets {
             self.t(
                 "该身份仅保存在此设备。",
                 "This identity stays on this device.",
@@ -391,17 +420,11 @@ impl Panel {
                 "已启用凭据加密同步。",
                 "Encrypted credential sync is enabled.",
             )
-        };
-        editor.child(hint(status))
+        }
     }
 
     fn editor(&self, d: &Draft, all: &[Record], cx: &Context<Self>) -> Div {
-        let mut body = column()
-            .gap_4()
-            .p_4()
-            .w_full()
-            .max_w(px(720.))
-            .flex_shrink_0();
+        let mut body = card().gap_4().w_full();
         let label = self.t("名称", "Label");
         match self.page {
             Page::Host(_) => return self.host_editor(d, all, cx),
@@ -424,7 +447,12 @@ impl Panel {
                     )));
             }
             Page::Forwards => {
-                let mut modes = row().flex_wrap();
+                let mut modes = row()
+                    .flex_wrap()
+                    .gap_1()
+                    .p_1()
+                    .rounded(px(12.))
+                    .bg(rgb(BASE));
                 for (i, kind) in [
                     ForwardKind::Local,
                     ForwardKind::Remote,
@@ -435,11 +463,7 @@ impl Panel {
                 {
                     let b =
                         self.button(("mode", i), self.forward_name(kind), Action::Kind(kind), cx);
-                    modes = modes.child(if d.kind == kind {
-                        b.primary()
-                    } else {
-                        b.ghost()
-                    });
+                    modes = modes.child(mode_button(b, d.kind == kind));
                 }
                 let help = match d.kind {
                     ForwardKind::Local => self.t(
@@ -515,278 +539,13 @@ impl Panel {
                         body = body.child(item);
                     }
                     for warning in &preview.report.warnings {
-                        body = body.child(hint(warning.clone()).text_color(rgb(0xf1bf7b)));
+                        body = body.child(hint(warning.clone()).text_color(rgb(0xf8bd7a)));
                     }
                 }
             }
             _ => {}
         }
-        body
-    }
-
-    fn library(&self, all: &[Record], cx: &Context<Self>) -> Div {
-        let query = self.search.read(cx).value().trim().to_lowercase();
-        let matches = |a: &str, b: &str| {
-            a.to_lowercase().contains(&query) || b.to_lowercase().contains(&query)
-        };
-        let mut list = column().gap_3().p_4().flex_shrink_0();
-        let mut count = 0;
-        if self.page == Page::Logs && !self.logs.is_empty() {
-            for (a, b) in &self.logs {
-                if matches(a, b) {
-                    list = list.child(card().child(a.clone()).child(hint(b.clone())));
-                    count += 1;
-                }
-            }
-        } else {
-            for record in all {
-                let id = &record.id;
-                let label = record.label();
-                let active = self.active.contains(id);
-                let (badge, description) = match (&self.page, &record.data) {
-                    (Page::Keys, Data::Identity(i)) => {
-                        ("ID", format!("{}  {}", self.auth_name(i.kind), i.username))
-                    }
-                    (Page::KnownHosts, Data::KnownHost(_)) => {
-                        ("SSH", self.t("已保存的指纹", "Saved fingerprint").into())
-                    }
-                    (Page::Snippets, Data::Snippet(s)) => (
-                        "{ }",
-                        s.command.lines().next().unwrap_or_default().to_string(),
-                    ),
-                    (Page::Forwards, Data::Forward(f)) => {
-                        let name = all
-                            .iter()
-                            .find(|r| r.id == f.host_id)
-                            .map(|r| r.label())
-                            .unwrap_or("—");
-                        let target = if f.kind == ForwardKind::Dynamic {
-                            "SOCKS5".into()
-                        } else {
-                            format!("{}:{}", f.target_host, f.target_port)
-                        };
-                        (
-                            self.forward_name(f.kind),
-                            format!(
-                                "{}   ·   {}:{}   →   {}",
-                                name, f.bind_host, f.bind_port, target
-                            ),
-                        )
-                    }
-                    (Page::Logs, Data::Log(l)) => {
-                        let date = DateTime::from_timestamp(l.at, 0)
-                            .map(|d| d.with_timezone(&Local).format("%Y-%m-%d %H:%M").to_string())
-                            .unwrap_or_default();
-                        ("SSH", format!("{date}    {}", l.message))
-                    }
-                    _ => continue,
-                };
-                if !matches(label, &description)
-                    && !matches!(&record.data, Data::KnownHost(h) if h.fingerprint.to_lowercase().contains(&query))
-                {
-                    continue;
-                }
-                count += 1;
-                let name = if let Data::KnownHost(h) = &record.data {
-                    format!("{}:{}", h.host, h.port)
-                } else {
-                    label.to_owned()
-                };
-                let mut title = row().child(
-                    div()
-                        .truncate()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .child(name),
-                );
-                if active {
-                    title = title.child(hint(self.t("转发中", "Active")).text_color(rgb(SUCCESS)));
-                }
-                let summary = column()
-                    .min_w_0()
-                    .flex_1()
-                    .gap_1()
-                    .child(title)
-                    .child(hint(description).truncate());
-                let mark = row()
-                    .min_w(px(42.))
-                    .h(px(38.))
-                    .px_2()
-                    .justify_center()
-                    .rounded_lg()
-                    .bg(rgb(if active { 0x1c3d39 } else { 0x213354 }))
-                    .text_color(rgb(if active { SUCCESS } else { SKY }))
-                    .text_xs()
-                    .child(glyph(
-                        self.symbol(),
-                        17.,
-                        if active { SUCCESS } else { SKY },
-                    ))
-                    .children(matches!(self.page, Page::Forwards).then_some(badge.to_owned()));
-                let mut actions = row().flex_wrap();
-                match &record.data {
-                    Data::Snippet(s) => {
-                        actions = actions
-                            .child(
-                                self.button(
-                                    format!("copy-{id}"),
-                                    self.t("复制", "Copy"),
-                                    Action::Copy(s.command.clone()),
-                                    cx,
-                                )
-                                .ghost(),
-                            )
-                            .child(self.button(
-                                format!("send-{id}"),
-                                self.t("粘贴到终端", "Paste to terminal"),
-                                Action::Emit(Event::Paste(s.command.clone())),
-                                cx,
-                            ));
-                    }
-                    Data::KnownHost(h) => {
-                        actions = actions.child(self.button(
-                            format!("copy-{id}"),
-                            self.t("复制指纹", "Copy fingerprint"),
-                            Action::Copy(h.fingerprint.clone()),
-                            cx,
-                        ));
-                    }
-                    Data::Forward(_) => {
-                        let toggle = if active {
-                            self.t("停止", "Stop")
-                        } else {
-                            self.t("启动", "Start")
-                        };
-                        let b = self.button(
-                            format!("toggle-{id}"),
-                            toggle,
-                            Action::Emit(Event::Forward(id.clone())),
-                            cx,
-                        );
-                        actions = actions.child(if active { b.danger() } else { b.primary() });
-                    }
-                    _ => {}
-                }
-                if !active {
-                    if !matches!(self.page, Page::KnownHosts | Page::Logs) {
-                        actions = actions.child(
-                            self.button(
-                                format!("edit-{id}"),
-                                self.t("编辑", "Edit"),
-                                Action::Edit(Some(id.clone())),
-                                cx,
-                            )
-                            .ghost(),
-                        );
-                    }
-                    actions = actions.child(
-                        self.button(
-                            format!("remove-{id}"),
-                            self.t("删除", "Delete"),
-                            Action::Remove(id.clone()),
-                            cx,
-                        )
-                        .ghost(),
-                    );
-                }
-                let mut body = card()
-                    .id(format!("item-{id}"))
-                    .bg(rgb(SIDE))
-                    .hover(|s| s.bg(rgb(SURFACE)).border_color(rgb(0x46526c)))
-                    .child(row().gap_3().child(mark).child(summary).child(actions));
-                if let Data::KnownHost(h) = &record.data {
-                    // Display the complete pin, including on small windows.
-                    body = body.child(
-                        div()
-                            .text_xs()
-                            .text_color(rgb(TEXT))
-                            .child(h.fingerprint.clone()),
-                    );
-                }
-                list = list.child(body);
-            }
-        }
-        if count == 0 {
-            let help = if !query.is_empty() {
-                self.t("未找到匹配项", "No matches")
-            } else {
-                match self.page {
-                    Page::Keys => self.t(
-                        "新建身份以复用用户名、密码或私钥。",
-                        "Add an identity to reuse credentials across hosts.",
-                    ),
-                    Page::Snippets => self.t(
-                        "保存常用命令，随时粘贴到终端。",
-                        "Save commands to paste into an active terminal.",
-                    ),
-                    Page::Forwards => self.t(
-                        "创建本地、远程或动态转发规则。",
-                        "Create a local, remote, or dynamic rule.",
-                    ),
-                    Page::Logs => self.t(
-                        "连接事件将记录在此设备上。",
-                        "Connection events appear here on this device.",
-                    ),
-                    Page::KnownHosts => self.t(
-                        "首次连接确认指纹后，主机会显示在这里。",
-                        "Hosts appear here once you verify their fingerprints.",
-                    ),
-                    _ => self.t("请关闭后重新打开。", "Reopen this panel."),
-                }
-            };
-            list = list.child(reveal(
-                "empty",
-                column()
-                    .items_center()
-                    .py_12()
-                    .gap_3()
-                    .child(
-                        row()
-                            .size(px(52.))
-                            .rounded(px(15.))
-                            .justify_center()
-                            .bg(rgb(SURFACE))
-                            .border_1()
-                            .border_color(rgb(RAISED))
-                            .child(glyph(
-                                if query.is_empty() {
-                                    self.symbol()
-                                } else {
-                                    I::Search
-                                },
-                                23.,
-                                SKY,
-                            )),
-                    )
-                    .child(heading(if query.is_empty() {
-                        self.title()
-                    } else {
-                        self.t("搜索", "Search")
-                    }))
-                    .child(hint(help)),
-            ));
-        }
-        list
-    }
-
-    fn tools(&self, cx: &Context<Self>) -> Div {
-        let mut bar = row().px_4().pb_3().flex_shrink_0().child(
-            div()
-                .min_w_0()
-                .flex_1()
-                .child(Input::new(&self.search).prefix(glyph(I::Search, 15., MUTED))),
-        );
-        let name = match self.page {
-            Page::Keys => self.t("新建身份", "New identity"),
-            Page::Forwards => self.t("新建规则", "New forwarding"),
-            Page::Snippets => self.t("新建片段", "New snippet"),
-            _ => return bar,
-        };
-        bar = bar.child(
-            self.button("new", name, Action::Edit(None), cx)
-                .icon(IconName::Plus)
-                .primary(),
-        );
-        bar
+        div().p_4().w_full().max_w(px(752.)).child(body)
     }
 
     fn footer(&self, d: &Draft, cx: &Context<Self>) -> Div {
@@ -801,7 +560,8 @@ impl Panel {
             buttons = buttons
                 .bg(rgb(host::CARD))
                 .border_color(rgb(host::LINE))
-                .p(px(15.));
+                .p(px(15.))
+                .gap_2();
         } else if let Some(old) = &d.original {
             buttons = buttons.child(
                 self.button(
@@ -810,7 +570,8 @@ impl Panel {
                     Action::Remove(old.id.clone()),
                     cx,
                 )
-                .ghost(),
+                .ghost()
+                .text_color(rgb(DANGER)),
             );
         }
         buttons = buttons.child(div().flex_1()).child(
@@ -825,30 +586,32 @@ impl Panel {
                 cx,
             ));
             if d.preview.is_some() {
-                buttons = buttons.child(
-                    self.button("import", self.t("确认导入", "Import"), Action::Commit, cx)
-                        .primary(),
-                );
+                buttons = buttons.child(accent(
+                    self.button("import", self.t("确认导入", "Import"), Action::Commit, cx),
+                    cx,
+                ));
             }
             return buttons;
         }
         let save = self.button("save", self.t("保存", "Save"), Action::Save(false), cx);
         if matches!(self.page, Page::Host(_)) {
-            buttons.child(save).child(
-                self.button("connect", self.t("连接", "Connect"), Action::Save(true), cx)
-                    .primary()
-                    .w(px(108.))
-                    .h(px(36.))
-                    .rounded(px(9.)),
+            buttons.child(save.secondary().h(px(36.)).px_4()).child(
+                accent(
+                    self.button("connect", self.t("连接", "Connect"), Action::Save(true), cx),
+                    cx,
+                )
+                .w(px(108.))
+                .h(px(36.))
+                .rounded(px(9.)),
             )
         } else {
-            buttons.child(save.primary())
+            buttons.child(accent(save, cx))
         }
     }
 }
 
 impl Render for Panel {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let mut root = column()
             .size_full()
             .min_h_0()
@@ -856,12 +619,19 @@ impl Render for Panel {
             .bg(rgb(BASE))
             .text_color(rgb(TEXT))
             .text_sm();
+        let area = (f32::from(w.viewport_size().width) - 185.).max(0.);
+        let library = matches!(
+            self.page,
+            Page::Keys | Page::Forwards | Page::Snippets | Page::KnownHosts | Page::Logs
+        );
+        let split = library && self.draft.is_some() && area >= 674.;
         let drawer = matches!(self.page, Page::Host(_) | Page::Group(_));
         if drawer {
-            root = root.bg(rgb(SIDE)).border_l_1().border_color(rgb(RAISED));
+            root = root.bg(rgb(BASE)).border_l_1().border_color(rgb(RAISED));
         }
         let header = row()
-            .h(px(62.))
+            .h(px(57.))
+            .bg(rgb(SIDE))
             .px_4()
             .flex_shrink_0()
             .border_b_1()
@@ -869,9 +639,9 @@ impl Render for Panel {
             .child(
                 row()
                     .size(px(32.))
-                    .rounded_lg()
+                    .rounded(px(10.))
                     .justify_center()
-                    .bg(rgb(0x223657))
+                    .bg(rgb(0x30394d))
                     .child(glyph(self.symbol(), 17., SKY)),
             )
             .child(
@@ -881,20 +651,25 @@ impl Render for Panel {
                     .truncate()
                     .text_size(px(16.))
                     .font_weight(FontWeight::SEMIBOLD)
-                    .child(self.title()),
+                    .child(if library && self.draft.is_some() {
+                        self.edit_title()
+                    } else {
+                        self.title()
+                    }),
             )
             .children(
                 self.has_pending_edits()
-                    .then(|| hint(self.t("未保存", "Unsaved")).text_color(rgb(0xf3c489))),
+                    .then(|| hint(self.t("未保存", "Unsaved")).text_color(rgb(0xf8bd7a))),
             )
             .child(
                 row()
                     .id("dismiss")
                     .size(px(28.))
-                    .rounded_md()
+                    .rounded(px(8.))
                     .justify_center()
                     .cursor_pointer()
                     .hover(|s| s.bg(rgb(RAISED)))
+                    .active(|s| s.bg(rgb(0x32496c)))
                     .child(glyph(I::X, 16., MUTED))
                     .on_click(cx.listener(|p, _, w, cx| {
                         let action = if p.draft.is_some() {
@@ -911,6 +686,8 @@ impl Render for Panel {
                 .text_size(px(14.))
                 .text_color(rgb(0xffffff))
                 .child(self.host_header(cx))
+        } else if library && self.draft.is_none() {
+            root
         } else {
             root.child(header)
         };
@@ -929,18 +706,17 @@ impl Render for Panel {
         } else {
             all.sort_by_cached_key(|r| r.label().to_lowercase());
         }
-        let id = if self.draft.is_some() {
-            "edit-scroll"
-        } else {
-            "list-scroll"
-        };
-        let scroll = div().id(id).flex_1().min_h_0().overflow_y_scroll();
         if let Some(d) = &self.draft {
-            root = root.child(scroll.child(self.editor(d, &all, cx)));
-        } else {
-            root = root
-                .child(self.tools(cx))
-                .child(scroll.child(self.library(&all, cx)));
+            root = root.child(
+                div()
+                    .id("edit-scroll")
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .child(self.editor(d, &all, cx)),
+            );
+        } else if library {
+            root = root.child(self.library(&all, area, cx));
         }
         if let Some((message, error)) = &self.feedback {
             root = root.child(
@@ -953,6 +729,8 @@ impl Render for Panel {
         if self.discard {
             root = root.child(
                 card()
+                    .m_3()
+                    .gap_3()
                     .child(heading(
                         self.t("放弃未保存的更改？", "Discard unsaved changes?"),
                     ))
@@ -961,6 +739,7 @@ impl Render for Panel {
                             .justify_end()
                             .child(
                                 Button::new("keep")
+                                    .rounded(px(9.))
                                     .label(self.t("继续编辑", "Keep editing"))
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.discard = false;
@@ -992,6 +771,8 @@ impl Render for Panel {
             };
             root = root.child(
                 card()
+                    .m_3()
+                    .gap_3()
                     .child(heading(self.t("确认删除？", "Confirm deletion?")))
                     .child(div().truncate().child(record.label().to_owned()))
                     .child(hint(detail))
@@ -1000,6 +781,7 @@ impl Render for Panel {
                             .justify_end()
                             .child(
                                 Button::new("cancel-remove")
+                                    .rounded(px(9.))
                                     .label(self.t("取消", "Cancel"))
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.confirm = None;
@@ -1020,13 +802,32 @@ impl Render for Panel {
         } else if let Some(d) = &self.draft {
             root = root.child(self.footer(d, cx));
         }
-        root
+        if split {
+            row()
+                .size_full()
+                .gap_0()
+                .bg(rgb(BASE))
+                .text_color(rgb(TEXT))
+                .text_sm()
+                .child(self.library(&all, area - 340., cx))
+                .child(
+                    root.w(px(340.))
+                        .flex_shrink_0()
+                        .border_l_1()
+                        .border_color(rgb(SIDE)),
+                )
+        } else {
+            root
+        }
     }
 }
 
 impl Draft {
     fn field(&self, id: &str, label: &'static str) -> Div {
-        let field = Input::new(&self.fields[id]).aria_label(label);
+        let field = Input::new(&self.fields[id])
+            .rounded(px(9.))
+            .h(px(36.))
+            .aria_label(label);
         let field = match id {
             "address" => field.prefix(glyph(I::Server, 15., MUTED)),
             "tags" => field.prefix(glyph(I::Tags, 15., MUTED)),
@@ -1038,6 +839,8 @@ impl Draft {
     fn secret(&self, id: &str, label: &'static str) -> Div {
         column().gap_1().child(hint(label)).child(
             Input::new(&self.fields[id])
+                .rounded(px(9.))
+                .h(px(36.))
                 .aria_label(label)
                 .content_type(InputContentType::Password)
                 .mask_toggle(),
@@ -1046,6 +849,7 @@ impl Draft {
     fn multiline(&self, label: &'static str, height: f32) -> Div {
         column().gap_1().child(hint(label)).child(
             Textarea::new(self.body.as_ref().expect("multiline field"))
+                .rounded(px(9.))
                 .aria_label(label)
                 .h(px(height)),
         )

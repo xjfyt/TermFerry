@@ -134,7 +134,11 @@ const MUTED: u32 = 0x999eb1;
 const SUCCESS: u32 = 0x80e1c6;
 const DANGER: u32 = 0xff9ca6;
 const RAISED: u32 = 0x3c4256;
+const HOVER: u32 = 0x32384d;
+const PRESSED: u32 = 0x535763;
+const ACCENT_TEXT: u32 = 0x84b7ff;
 const PRIMARY: u32 = 0x2196f3;
+const CONTROL_RADIUS: f32 = 8.;
 const ALERT: u32 = 0x873747;
 
 fn row() -> Div {
@@ -157,7 +161,12 @@ fn card() -> Div {
 
 fn caption(text: impl Into<String>) -> Div {
     let text: String = text.into();
-    div().text_size(px(13.)).text_color(rgb(MUTED)).child(text)
+    div()
+        .min_w_0()
+        .text_size(px(13.))
+        .line_height(px(19.))
+        .text_color(rgb(MUTED))
+        .child(text)
 }
 
 fn title(text: impl Into<String>) -> Div {
@@ -170,7 +179,7 @@ fn title(text: impl Into<String>) -> Div {
 
 fn field(label: &'static str, state: &Entity<InputState>) -> Div {
     column()
-        .gap_1()
+        .gap(px(6.))
         .child(caption(label))
         .child(Input::new(state))
 }
@@ -182,24 +191,31 @@ fn button(
     color: u32,
     action: impl Fn(&mut Settings, &mut Window, &mut Context<Settings>) + 'static,
 ) -> Stateful<Div> {
-    let hovered = match color {
-        PRIMARY => 0x468bfa,
-        ALERT => 0xa44352,
-        _ => 0x414c65,
+    // Solid action buttons keep white lettering even in the light interface.
+    let (normal, hovered, pressed, ink) = match color {
+        PRIMARY => (0x1468c8, 0x1974d1, 0x1054a5, gpui_kit::rgb(0xffffff)),
+        ALERT => (ALERT, 0xa44352, 0x762d3c, gpui_kit::rgb(0xffffff)),
+        BG => (BG, HOVER, PRESSED, rgb(MUTED)),
+        _ => (color, 0x474b59, PRESSED, rgb(TEXT)),
     };
     let id: String = id.into();
     div()
         .id(id)
-        .bg(rgb(color))
-        .text_color(rgb(if color == PRIMARY { 0xffffff } else { TEXT }))
+        .bg(rgb(normal))
+        .text_color(ink)
         .text_size(px(13.))
         .font_weight(FontWeight::MEDIUM)
         .cursor_pointer()
         .px_3()
         .py(px(7.))
-        .rounded(px(8.))
+        .rounded(px(CONTROL_RADIUS))
         .flex_shrink_0()
-        .hover(move |s| s.bg(rgb(hovered)))
+        .whitespace_nowrap()
+        .hover(move |s| {
+            s.bg(rgb(hovered))
+                .text_color(if color == BG { rgb(TEXT) } else { ink })
+        })
+        .active(move |s| s.bg(rgb(pressed)))
         .child(label)
         .on_click(cx.listener(move |s, _, window, cx| {
             action(s, window, cx);
@@ -402,13 +418,15 @@ fn nav_link(id: &'static str, label: &'static str, selected: bool) -> Stateful<D
         .rounded(px(10.))
         .cursor_pointer()
         .bg(rgb(if selected { RAISED } else { SIDE }))
-        .hover(move |el| el.bg(rgb(if selected { RAISED } else { 0x33384d })))
+        .hover(move |el| el.bg(rgb(if selected { RAISED } else { HOVER })))
+        .active(|el| el.bg(rgb(PRESSED)))
         .child(label)
 }
 
 impl Render for Settings {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let status = self.store.status();
+        let compact = window.viewport_size().height < px(570.);
         let mut bar = column()
             .id("settings-nav")
             .w(px(220.))
@@ -416,7 +434,7 @@ impl Render for Settings {
             .flex_shrink_0()
             .overflow_y_scroll()
             .p(px(10.))
-            .gap(px(8.))
+            .gap(px(if compact { 5. } else { 8. }))
             .bg(rgb(SIDE));
         for (id, tab, label) in [
             ("account", Tab::Sync, self.t("账户与同步", "Account & sync")),
@@ -514,13 +532,17 @@ impl Render for Settings {
             .text_color(rgb(TEXT))
             .text_size(px(14.))
             .child(header);
-        let mut content = section().mx_auto().max_w(px(600.)).py(px(30.));
+        let mut content =
+            section()
+                .mx_auto()
+                .max_w(px(600.))
+                .py(px(if compact { 18. } else { 30. }));
         if let Some((text, err)) = &self.message {
             content = content.child(
                 caption(text.clone())
                     .p_3()
-                    .rounded_md()
-                    .bg(rgb(if *err { 0x392831 } else { 0x1c3537 }))
+                    .rounded(px(CONTROL_RADIUS))
+                    .bg(rgb(CARD))
                     .text_color(rgb(if *err { DANGER } else { SUCCESS })),
             );
         }

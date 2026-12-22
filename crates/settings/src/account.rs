@@ -3,7 +3,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 fn code_box(value: &str) -> Div {
     div()
-        .rounded_md()
+        .rounded(px(CONTROL_RADIUS))
         .p_3()
         .bg(rgb(BG))
         .text_color(rgb(SUCCESS))
@@ -75,14 +75,6 @@ impl Settings {
     }
 
     pub(super) fn account(&self, status: &Status, cx: &Context<Self>) -> Div {
-        if self.store.is_ephemeral() {
-            return card()
-                .child(title(self.t("临时模式", "Temporary mode")))
-                .child(caption(self.t(
-                    "请允许 TermFerry 访问系统密钥库并重新启动，再登录使用云同步。",
-                    "Enable system keychain access and restart TermFerry before signing in.",
-                )));
-        }
         if !status.logged_in {
             return card()
                 .child(title(self.t("连接自建服务", "Connect to your server")))
@@ -128,7 +120,7 @@ impl Settings {
                 .child(
                     row()
                         .justify_between()
-                        .child(title(status.name.clone()))
+                        .child(title(status.name.clone()).flex_1().min_w_0().truncate())
                         .child(button(
                             cx,
                             "logout",
@@ -137,7 +129,7 @@ impl Settings {
                             |s, _, _| s.to_confirm = Some(Action::Logout),
                         )),
                 )
-                .child(caption(status.server.clone())),
+                .child(caption(status.server.clone()).truncate()),
         );
         if !status.approved {
             return detail
@@ -311,7 +303,7 @@ impl Settings {
                 .child(
                     row()
                         .justify_between()
-                        .child(title(d.name.clone()))
+                        .child(title(d.name.clone()).flex_1().min_w_0().truncate())
                         .child(caption(state).text_color(rgb(color))),
                 )
                 .child(code_box(&d.pairing_code));

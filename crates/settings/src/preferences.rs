@@ -6,7 +6,8 @@ fn line(label: &'static str, control: impl IntoElement) -> Div {
         .w_full()
         .justify_between()
         .min_h(px(28.))
-        .child(label)
+        .gap(px(16.))
+        .child(div().flex_1().min_w_0().line_height(px(20.)).child(label))
         .child(control)
 }
 
@@ -18,12 +19,15 @@ pub(super) fn switch(
     change: impl Fn(&mut Settings, &mut Context<Settings>) + 'static,
 ) -> Stateful<Div> {
     let track = row()
+        .id(format!("switch-{id}"))
         .w(px(36.))
         .h(px(21.))
         .p(px(2.))
         .rounded_full()
         .flex_shrink_0()
         .bg(rgb(if value { PRIMARY } else { 0x555b70 }))
+        .group_hover(id, |el| el.bg(rgb(if value { 0x42a7fa } else { 0x67728c })))
+        .group_active(id, |el| el.bg(rgb(if value { 0x1468c8 } else { 0x424962 })))
         .when(value, |el| el.justify_end())
         .child(
             div()
@@ -33,6 +37,7 @@ pub(super) fn switch(
         );
     line(label, track)
         .id(id)
+        .group(id)
         .cursor_pointer()
         .on_click(cx.listener(move |s, _, _, cx| {
             change(s, cx);
@@ -268,12 +273,13 @@ impl Settings {
                         .p(px(10.))
                         .cursor_pointer()
                         .bg(rgb(if selected { BG } else { CARD }))
-                        .hover(move |el| el.bg(rgb(if selected { BG } else { RAISED })))
+                        .hover(move |el| el.bg(rgb(if selected { BG } else { HOVER })))
+                        .active(|el| el.bg(rgb(PRESSED)))
                         .child(preview)
                         .child(
                             div()
                                 .text_center()
-                                .text_color(rgb(if selected { PRIMARY } else { TEXT }))
+                                .text_color(rgb(if selected { ACCENT_TEXT } else { TEXT }))
                                 .child(label),
                         )
                         .on_click(cx.listener(move |s, _, _, cx| {
@@ -345,9 +351,10 @@ impl Settings {
                     .cursor_pointer()
                     .flex_1()
                     .p(px(4.))
-                    .rounded(px(7.))
+                    .rounded(px(CONTROL_RADIUS))
                     .bg(rgb(if self.highlight == Some(i) { BG } else { CARD }))
-                    .hover(|el| el.bg(rgb(RAISED)))
+                    .hover(|el| el.bg(rgb(HOVER)))
+                    .active(|el| el.bg(rgb(PRESSED)))
                     .child(
                         div()
                             .w_full()
@@ -385,6 +392,7 @@ impl Settings {
                         .rounded_full()
                         .cursor_pointer()
                         .hover(|el| el.border_2().border_color(rgb(TEXT)))
+                        .active(|el| el.border_2().border_color(rgb(PRIMARY)))
                         .on_click(cx.listener(move |s, _, _, cx| {
                             s.change(cx, |p| p.highlight_colors[i] = color);
                             s.highlight = None;
@@ -425,7 +433,12 @@ fn choice(
     )
 }
 fn segmented() -> Div {
-    row().gap(px(2.)).p(px(3.)).bg(rgb(BG)).rounded(px(10.))
+    row()
+        .flex_shrink_0()
+        .gap(px(2.))
+        .p(px(3.))
+        .bg(rgb(BG))
+        .rounded(px(10.))
 }
 
 impl Settings {
@@ -652,11 +665,18 @@ impl Settings {
                 self.t("搜索操作或按键", "Search actions or keys"),
                 &self.search,
             ));
-        let query = self.search.read(cx).value().trim().to_lowercase();
+        let normalize = |text: &str| text.to_lowercase().replace(char::is_whitespace, "");
+        let query = normalize(&self.search.read(cx).value());
         let mut found = false;
         for (zh, en, key) in [
             ("操作面板", "Command palette", "K"),
-            ("连接管理", "Connections", "T"),
+            ("连接管理", "Connections", "J"),
+            ("新标签页", "New tab", "T"),
+            (
+                "重新打开最近关闭的会话",
+                "Reopen last closed session",
+                "Shift + T",
+            ),
             ("本地终端", "Local terminal", "L"),
             ("端口转发", "Port forwarding", "P"),
             ("设置", "Settings", ","),
@@ -666,9 +686,10 @@ impl Settings {
             ("下一标签页", "Next tab", "Shift + ]"),
             ("左右分屏", "Split left and right", "D"),
             ("上下分屏", "Split up and down", "Alt + D"),
+            ("独显当前分屏", "Zoom active pane", "Shift + Enter"),
             ("上一窗格", "Previous pane", "Alt + ←"),
             ("下一窗格", "Next pane", "Alt + →"),
-            ("终端查找", "Find in terminal", "F"),
+            ("页面搜索或终端查找", "Search page or terminal", "F"),
             ("复制", "Copy", "C"),
             ("粘贴", "Paste", "V"),
             ("全选", "Select all", "A"),
@@ -676,7 +697,7 @@ impl Settings {
             ("关闭标签页", "Close tab", "W"),
             ("退出", "Quit", "Q"),
         ] {
-            if !mac && key == "Shift + K" {
+            if !mac && matches!(key, "Shift + K" | "Shift + T") {
                 continue;
             }
             let key = if mac {
@@ -686,7 +707,7 @@ impl Settings {
             }
             .replace("Alt", alt);
             let chord = format!("{prefix} + {key}");
-            if !format!("{zh} {en} {chord}").to_lowercase().contains(&query) {
+            if !normalize(&format!("{zh} {en} {chord}")).contains(&query) {
                 continue;
             }
             found = true;
@@ -694,7 +715,9 @@ impl Settings {
                 self.t(zh, en),
                 div()
                     .bg(rgb(BG))
-                    .rounded(px(6.))
+                    .flex_shrink_0()
+                    .whitespace_nowrap()
+                    .rounded(px(CONTROL_RADIUS))
                     .px_2()
                     .py_1()
                     .text_size(px(13.))
