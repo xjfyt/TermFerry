@@ -23,7 +23,7 @@ pub(crate) enum Output {
 
 pub(crate) struct Connection {
     pub input: Sender<Command>,
-    _stop: Stop,
+    stop: Stop,
 }
 
 enum Stop {
@@ -32,6 +32,10 @@ enum Stop {
 }
 
 impl Connection {
+    pub fn is_remote(&self) -> bool {
+        matches!(self.stop, Stop::Remote { .. })
+    }
+
     pub fn ssh(mut pty: Pty) -> (Self, Receiver<Output>) {
         let (input, commands) = async_channel::bounded(256);
         let (output, events) = async_channel::bounded(32);
@@ -52,7 +56,7 @@ impl Connection {
         (
             Self {
                 input,
-                _stop: Stop::Remote { _guard: guard },
+                stop: Stop::Remote { _guard: guard },
             },
             events,
         )
@@ -72,7 +76,7 @@ impl Connection {
         (
             Self {
                 input,
-                _stop: Stop::Local { _guard: guard },
+                stop: Stop::Local { _guard: guard },
             },
             events,
         )

@@ -1,4 +1,5 @@
 //! Native terminal view shared by local shells and remote SSH sessions.
+mod cwd;
 mod input;
 mod paint;
 mod transport;
@@ -43,6 +44,7 @@ pub struct Terminal {
     term: Term<Responses>,
     parser: ansi::Processor,
     connection: Connection,
+    cwd: Option<cwd::Tracker>,
     area: Rc<Cell<WindowSize>>,
     theme: Rc<Cell<paint::Theme>>,
     bell_pending: Rc<Cell<bool>>,
@@ -123,6 +125,9 @@ impl Terminal {
                             Output::Bytes(v) => {
                                 bytes += v.len();
                                 view.parser.advance(&mut view.term, &v);
+                                if let Some(cwd) = &mut view.cwd {
+                                    cwd.advance(&v);
+                                }
                             }
                         }
                         if bytes >= 128 * 1024 {
@@ -172,6 +177,7 @@ impl Terminal {
         Self {
             term,
             parser: ansi::Processor::new(),
+            cwd: connection.is_remote().then(cwd::Tracker::default),
             connection,
             area,
             theme,
@@ -263,6 +269,17 @@ impl Terminal {
             self.font_size = size.clamp(9., 48.);
         }
         cx.notify();
+    }
+
+    /// Last absolute path reported by the SSH PTY. Treat it as untrusted data
+    /// for this connection only, never as a command or local filesystem path.
+    pub fn remote_cwd(&self) -> Option<&str> {
+        self.cwd.as_ref()?.path.as_deref()
+    }
+
+    /// Per-terminal revision. Zero until the first report, stable on repeats.
+    pub fn cwd_revision(&self) -> u64 {
+        self.cwd.as_ref().map_or(0, |cwd| cwd.revision)
     }
 
     pub fn exited(&self) -> bool {
