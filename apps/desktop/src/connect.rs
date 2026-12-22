@@ -12,7 +12,7 @@ use tokio::sync::oneshot;
 enum Connected {
     Terminal(ssh::Pty, ssh::Session),
     Files(ssh::Session),
-    Tunnel(String, ssh::Tunnel),
+    Tunnel(String, ssh::Tunnel, ssh::Session),
 }
 struct Question {
     description: String,
@@ -30,6 +30,7 @@ struct Prompt {
 pub(super) struct Pending {
     title: String,
     host: Host,
+    jump: Option<Host>,
     id: String,
     target: Placement,
     worker: JoinHandle<()>,
@@ -72,10 +73,49 @@ fn forward(rule: Forward) -> Result<ssh::Forward> {
     })
 }
 
-struct Request {
+struct Endpoint {
     host: Host,
     identity: Option<Identity>,
     scope: String,
+}
+
+fn jump_host<'a>(
+    records: &'a [Record],
+    id: &str,
+    host: &Host,
+    zh: bool,
+) -> Result<Option<(&'a str, &'a Host)>> {
+    let Some(jump_id) = &host.jump_id else {
+        return Ok(None);
+    };
+    let Some((key, jump)) = records.iter().find_map(|r| match &r.data {
+        Data::Host(h) if r.id == *jump_id => Some((r.id.as_str(), h)),
+        _ => None,
+    }) else {
+        anyhow::bail!(
+            "{}",
+            tr(
+                zh,
+                "找不到跳板机，请检查主机配置。",
+                "Jump host not found. Review the host settings."
+            )
+        )
+    };
+    ensure!(
+        key != id && jump.jump_id.is_none(),
+        "{}",
+        tr(
+            zh,
+            "仅支持一层跳板，不允许循环连接。",
+            "Only one jump is supported. Loops are not allowed."
+        )
+    );
+    Ok(Some((key, jump)))
+}
+
+struct Request {
+    keepalive: u64,
+    term: String,
     pool: ssh::SessionPool,
     store: Store,
     target: Placement,
@@ -83,9 +123,24 @@ struct Request {
 }
 
 impl Request {
-    async fn run(self, tx: &mpsc::Sender<Update>) -> Result<Connected> {
-        let h = self.host;
+    async fn login(
+        &self,
+        endpoint: Endpoint,
+        via: Option<&ssh::Session>,
+        is_jump: bool,
+        tx: &mpsc::Sender<Update>,
+    ) -> Result<ssh::Session> {
+        let Endpoint {
+            host: h,
+            identity,
+            scope,
+        } = endpoint;
         let zh = self.zh;
+        let role = if is_jump {
+            tr(zh, "跳板机", "Jump host")
+        } else {
+            tr(zh, "目标主机", "Destination")
+        };
         let pins = || -> Result<Vec<String>> {
             Ok(self
                 .store
@@ -116,11 +171,14 @@ impl Request {
         let fingerprint = if let Some(saved) = known.pop() {
             saved
         } else {
-            let fingerprint = ssh::probe(&h.host, h.port).await?;
+            let fingerprint = match via {
+                Some(jump) => jump.probe_via(&h.host, h.port).await?,
+                None => ssh::probe(&h.host, h.port).await?,
+            };
             ask(
                 tx,
                 format!(
-                    "{}\n\n{}:{}\n{}",
+                    "{}\n\n{role} · {}:{}\n{}",
                     tr(
                         zh,
                         "首次连接，请独立核对主机指纹。继续将保存此指纹。",
@@ -144,7 +202,7 @@ impl Request {
             })))?;
             fingerprint
         };
-        let id = self.identity.unwrap_or_default();
+        let id = identity.unwrap_or_default();
         let mut username = if h.username.is_empty() {
             id.username
         } else {
@@ -153,7 +211,7 @@ impl Request {
         if username.is_empty() {
             username = ask(
                 tx,
-                tr(zh, "登录名", "Login").into(),
+                format!("{role} · {}:{}", h.host, h.port),
                 vec![(tr(zh, "用户名", "Username").into(), true)],
             )
             .await?
@@ -173,7 +231,7 @@ impl Request {
                 let password = if id.password.is_empty() {
                     ask(
                         tx,
-                        format!("{}@{}:{}", username, h.host, h.port),
+                        format!("{role} · {}@{}:{}", username, h.host, h.port),
                         vec![(tr(zh, "密码", "Password").into(), false)],
                     )
                     .await?
@@ -193,13 +251,17 @@ impl Request {
             },
             AuthKind::Interactive => {
                 let tx = tx.clone();
+                let login = format!("{role} · {}@{}:{}", username, h.host, h.port);
                 ssh::Auth::KeyboardInteractive(Arc::new(move |challenge| {
                     let (answer, rx) = oneshot::channel();
                     if challenge.prompts.is_empty() {
                         let _ = answer.send(vec![]);
                     } else {
                         let _ = tx.send(Update::Question(Question {
-                            description: format!("{}\n{}", challenge.name, challenge.instructions),
+                            description: format!(
+                                "{login}\n{}\n{}",
+                                challenge.name, challenge.instructions
+                            ),
                             fields: challenge.prompts,
                             answer,
                         }));
@@ -220,18 +282,41 @@ impl Request {
             fingerprint,
             auth,
         };
-        let session = if temporary {
-            ssh::connect(&config).await?
-        } else {
-            self.pool.acquire(&self.scope, &config).await?
+        match via {
+            Some(jump) => jump.connect_via(&config, self.keepalive).await,
+            None if temporary => ssh::connect_with_keepalive(&config, self.keepalive).await,
+            None => {
+                self.pool
+                    .acquire_with_keepalive(&scope, &config, self.keepalive)
+                    .await
+            }
+        }
+    }
+
+    async fn run(
+        self,
+        destination: Endpoint,
+        jump: Option<Endpoint>,
+        tx: &mpsc::Sender<Update>,
+    ) -> Result<Connected> {
+        let via = match jump {
+            Some(endpoint) => Some(self.login(endpoint, None, true, tx).await.map_err(|e| {
+                e.context(tr(self.zh, "跳板机连接失败", "Jump host connection failed"))
+            })?),
+            None => None,
         };
+        let session = self.login(destination, via.as_ref(), false, tx).await?;
         match self.target {
             Placement::Files => Ok(Connected::Files(session)),
             Placement::Forward(id, rule) => Ok(Connected::Tunnel(
                 id,
                 session.forward(forward(rule)?).await?,
+                session,
             )),
-            _ => Ok(Connected::Terminal(session.pty(80, 24).await?, session)),
+            _ => Ok(Connected::Terminal(
+                session.pty_with_term(80, 24, &self.term).await?,
+                session,
+            )),
         }
     }
 }
@@ -248,6 +333,40 @@ impl Desktop {
         self.start_ssh(id.to_owned(), host, target, w, cx);
     }
 
+    fn resolve_route(&self, id: &str, host: &Host) -> Result<(Endpoint, Option<Endpoint>)> {
+        let device = self.store.status().device_id;
+        let endpoint = |key: &str, h: &Host| -> Result<Endpoint> {
+            let identity = h.identity_id.as_ref().and_then(|id| {
+                self.records.iter().find_map(|r| match &r.data {
+                    Data::Identity(person) if &r.id == id => Some(person.clone()),
+                    _ => None,
+                })
+            });
+            ensure!(
+                h.identity_id.is_none() || identity.is_some(),
+                "{} · {}",
+                h.display_name(),
+                self.t(
+                    "找不到绑定身份，请先检查密钥与身份。",
+                    "Missing identity. Review Keychain.",
+                )
+            );
+            let scope = format!(
+                "{device}:{key:?}:{:?}:{}",
+                h.identity_id, self.credentials_epoch
+            );
+            Ok(Endpoint {
+                host: h.clone(),
+                identity,
+                scope,
+            })
+        };
+        let jump = jump_host(&self.records, id, host, self.prefs.zh)?
+            .map(|(key, h)| endpoint(key, h))
+            .transpose()?;
+        Ok((endpoint(id, host)?, jump))
+    }
+
     pub(super) fn start_ssh(
         &mut self,
         id: String,
@@ -259,50 +378,34 @@ impl Desktop {
         if self.pending.is_some() || self.edit_guard(cx) {
             return;
         }
-        let identity = host.identity_id.as_ref().and_then(|id| {
-            self.records.iter().find_map(|r| match &r.data {
-                Data::Identity(person) if &r.id == id => Some(person.clone()),
-                _ => None,
-            })
-        });
-        if host.identity_id.is_some() && identity.is_none() {
-            self.connection_error(
-                &target,
-                self.t(
-                    "找不到绑定身份，请先检查密钥与身份。",
-                    "Missing identity. Review Keychain.",
-                )
-                .into(),
-                cx,
-            );
-            return;
-        }
+        let route = self.resolve_route(&id, &host);
+        let (destination, jump) = match route {
+            Ok(route) => route,
+            Err(error) => {
+                self.connection_error(&target, error.to_string(), cx);
+                return;
+            }
+        };
         let title = format!("{} · {}:{}", host.display_name(), host.host, host.port);
-        let scope = format!(
-            "{}:{}:{}:{}",
-            self.store.status().device_id,
-            id,
-            host.identity_id.as_deref().unwrap_or("temporary"),
-            self.credentials_epoch
-        );
         let req = Request {
-            host: host.clone(),
-            scope,
+            keepalive: self.prefs.keepalive,
+            term: self.prefs.term.clone(),
             pool: self.pool.clone(),
             store: self.store.clone(),
-            identity,
             target: target.clone(),
             zh: self.prefs.zh,
         };
+        let jump_snapshot = jump.as_ref().map(|j| j.host.clone());
         let (tx, receiver) = mpsc::channel();
         let worker = tokio::spawn(async move {
-            let result = req.run(&tx).await;
+            let result = req.run(destination, jump, &tx).await;
             let _ = tx.send(Update::Ready(result));
         });
         self.overlay = Overlay::None;
         self.pending = Some(Pending {
             title,
             host,
+            jump: jump_snapshot,
             id,
             target,
             worker,
@@ -402,10 +505,12 @@ impl Desktop {
                 );
                 match result {
                     Ok(Connected::Terminal(pty, session)) => {
+                        self.detect_remote_os(&p.host, &session);
                         let term = cx.new(|cx| Terminal::ssh(pty, cx));
                         self.add_term(
                             term,
                             Some((p.id.clone(), p.host.clone(), session)),
+                            p.jump.clone(),
                             p.target.clone(),
                             w,
                             cx,
@@ -413,10 +518,13 @@ impl Desktop {
                     }
                     Ok(Connected::Files(session)) => {
                         self.view = View::Files;
-                        self.files
-                            .update(cx, |f, cx| f.connected(p.id.clone(), session, w, cx));
+                        self.files.update(cx, |f, cx| {
+                            f.connected(p.id.clone(), session.clone(), w, cx)
+                        });
+                        self.detect_remote_os(&p.host, &session);
                     }
-                    Ok(Connected::Tunnel(id, tunnel)) => {
+                    Ok(Connected::Tunnel(id, tunnel, session)) => {
+                        self.detect_remote_os(&p.host, &session);
                         self.tunnels.insert(id, tunnel);
                         self.update_forwards(cx);
                     }
@@ -429,7 +537,37 @@ impl Desktop {
         cx.notify();
     }
 
+    fn detect_remote_os(&self, host: &Host, session: &ssh::Session) {
+        if !self.prefs.detect_os || !host.os_icon.is_empty() {
+            return;
+        }
+        let key = termferry_model::os_cache_key(host);
+        if !self
+            .store
+            .preference(&key)
+            .is_ok_and(|v| v.is_none_or(|s| s.is_empty()))
+        {
+            return;
+        }
+        let store = self.store.clone();
+        let session = session.clone();
+        tokio::spawn(async move {
+            if let Some(slug) = session.detect_os().await
+                && !slug.is_empty()
+                && store
+                    .preference(&key)
+                    .is_ok_and(|v| v.is_none_or(|s| s.is_empty()))
+            {
+                // A local preference update triggers the normal generation refresh.
+                let _ = store.set_preference(&key, &slug);
+            }
+        });
+    }
+
     pub(super) fn log(&self, label: &str, message: &str) {
+        if !self.prefs.logs {
+            return;
+        }
         let at = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap_or_default()
@@ -512,6 +650,25 @@ impl Desktop {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[::core::prelude::v1::test]
+    fn missing_or_recursive_jumps_never_fall_back_to_direct() {
+        let jump = Record::new(Data::Host(Host::default()));
+        let host = Host {
+            jump_id: Some(jump.id.clone()),
+            ..Host::default()
+        };
+        assert!(jump_host(&[], "dst", &host, false).is_err());
+        let records = [jump];
+        assert!(jump_host(&records, &records[0].id, &host, false).is_err());
+        assert!(jump_host(&records, "dst", &host, false).unwrap().is_some());
+        let nested = Record::new(Data::Host(host));
+        let dst = Host {
+            jump_id: Some(nested.id.clone()),
+            ..Host::default()
+        };
+        assert!(jump_host(&[nested], "dst", &dst, false).is_err());
+    }
+
     #[::core::prelude::v1::test]
     fn forwarding_never_binds_externally() {
         let mut rule = Forward {

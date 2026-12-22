@@ -26,7 +26,10 @@ impl Render for TabDrag {
 
 pub(super) struct Pane {
     pub term: Entity<Terminal>,
-    remote: Option<(String, Host, ssh::Session)>,
+    pub(super) remote: Option<(String, Host, ssh::Session)>,
+    jump: Option<Host>,
+    startup: Option<String>,
+    opened_at: std::time::Instant,
     exit_seen: bool,
     reconnect_attempted: bool,
 }
@@ -57,11 +60,17 @@ impl Workspace {
 }
 
 impl Desktop {
-    pub(super) fn configure_terminal(&self, term: &Entity<Terminal>, cx: &mut Cx) {
+    pub(super) fn configure_host_terminal(
+        &self,
+        term: &Entity<Terminal>,
+        host: &Host,
+        cx: &mut Cx,
+    ) {
         term.update(cx, |term, cx| {
-            term.set_language(self.prefs.zh, cx);
-            term.set_theme(&self.prefs.theme, cx);
-            term.set_font(&self.prefs.font, self.prefs.font_size, cx);
+            term.set_backspace(&host.backspace);
+            if !host.theme.is_empty() {
+                term.set_theme(&host.theme, cx);
+            }
         });
     }
 
@@ -73,22 +82,36 @@ impl Desktop {
         if self.edit_guard(cx) {
             return;
         }
-        let term = cx.new(Terminal::local);
-        self.add_term(term, None, placement, w, cx)
+        let term =
+            cx.new(|cx| Terminal::local_with_options(&self.prefs.shell, &self.prefs.term, cx));
+        self.add_term(term, None, None, placement, w, cx)
     }
 
     pub(super) fn add_term(
         &mut self,
         term: Entity<Terminal>,
         remote: Option<(String, Host, ssh::Session)>,
+        jump: Option<Host>,
         target: Placement,
         w: &mut Window,
         cx: &mut Cx,
     ) {
         self.configure_terminal(&term, cx);
+        let mut startup = None;
+        if let Some((_, host, _)) = &remote {
+            self.configure_host_terminal(&term, host, cx);
+            // Snapshot the text shown to the user. Sync must never change the
+            // command behind an existing Paste button or send it on its own.
+            if !matches!(target, Placement::Replace(..)) {
+                startup = startup_command(host, &self.records);
+            }
+        }
         let mut pane = Pane {
             term,
             remote,
+            jump,
+            startup,
+            opened_at: std::time::Instant::now(),
             exit_seen: false,
             reconnect_attempted: false,
         };
@@ -157,18 +180,21 @@ impl Desktop {
             if pane.exit_seen || !pane.term.read(cx).exited() {
                 continue;
             }
-            pane.exit_seen = true;
             if self.prefs.reconnect
-                && !pane.reconnect_attempted
-                && pane
-                    .remote
-                    .as_ref()
-                    .is_some_and(|(_, _, session)| session.is_closed())
-                && reconnect.is_none()
+                && pane.term.read(cx).failed()
+                && (!pane.reconnect_attempted
+                    || pane.opened_at.elapsed() >= Duration::from_secs(30))
+                && let Some((id, host, _)) = &pane.remote
+                && unchanged(&self.records, id, host, pane.jump.as_ref())
             {
+                // Let the next tick pick up other panes after this attempt.
+                if reconnect.is_some() {
+                    continue;
+                }
                 pane.reconnect_attempted = true;
                 reconnect = Some(k);
             }
+            pane.exit_seen = true;
             cx.notify();
         }
         if let Some(k) = focused
@@ -297,9 +323,23 @@ impl Desktop {
         self.select(View::Terminal(i), w, cx);
     }
 
+    fn startup_action(&mut self, i: usize, k: usize, paste: bool, w: &mut Window, cx: &mut Cx) {
+        let tab = &mut self.tabs[i];
+        let pane = &mut tab.panes[k];
+        if let Some(command) = pane.startup.take()
+            && paste
+        {
+            pane.term.update(cx, |term, cx| term.paste(&command, cx));
+        }
+        tab.active = k;
+        self.restore_focus(w, cx);
+        cx.notify();
+    }
+
     pub(super) fn workspace(&self, i: usize, cx: &Cx) -> Div {
         let tab = &self.tabs[i];
         let active = &tab.panes[tab.active];
+        let jump = active.jump.clone();
         let file_id = active
             .remote
             .as_ref()
@@ -317,9 +357,7 @@ impl Desktop {
                             if this.files.read(cx).busy() {
                                 this.select(View::Files, w, cx);
                             } else if !session.is_closed()
-                                && this.records.iter().any(|r| {
-                                    r.id == id && matches!(&r.data, Data::Host(h) if h==&host)
-                                })
+                                && unchanged(&this.records, &id, &host, jump.as_ref())
                             {
                                 this.select(View::Files, w, cx);
                                 this.files.update(cx, |f, cx| {
@@ -442,6 +480,43 @@ impl Desktop {
                                 ))),
                         )
                     })
+                    .when_some(pane.startup.as_ref().filter(|_| !exited), |el, cmd| {
+                        el.child(
+                            row()
+                                .px_2()
+                                .py_1()
+                                .bg(rgb(RAISED))
+                                .text_sm()
+                                .flex_shrink_0()
+                                .child(
+                                    div()
+                                        .id(("startup-preview", k))
+                                        .flex_1()
+                                        .min_w_0()
+                                        .max_h(px(90.))
+                                        .overflow_y_scroll()
+                                        .text_color(rgb(ACCENT))
+                                        .child(cmd.clone()),
+                                )
+                                .child(
+                                    button(
+                                        ("startup-paste", k),
+                                        I::Braces,
+                                        self.t("粘贴片段", "Paste snippet"),
+                                    )
+                                    .on_click(cx.listener(
+                                        move |this, _, w, cx| {
+                                            this.startup_action(i, k, true, w, cx)
+                                        },
+                                    )),
+                                )
+                                .child(button(("startup-dismiss", k), I::X, "").on_click(
+                                    cx.listener(move |this, _, w, cx| {
+                                        this.startup_action(i, k, false, w, cx)
+                                    }),
+                                )),
+                        )
+                    })
                     .child(
                         div()
                             .flex_1()
@@ -453,5 +528,59 @@ impl Desktop {
             );
         }
         col().size_full().child(bar).child(panes)
+    }
+}
+
+fn unchanged(records: &[Record], id: &str, original: &Host, jump: Option<&Host>) -> bool {
+    let matches_host = |key: &str, h: &Host| {
+        records
+            .iter()
+            .any(|r| r.id == key && matches!(&r.data,Data::Host(found) if found == h))
+    };
+    (id.is_empty() || matches_host(id, original))
+        && original
+            .jump_id
+            .as_ref()
+            .is_none_or(|key| jump.is_some_and(|h| matches_host(key, h)))
+}
+
+fn startup_command(host: &Host, records: &[Record]) -> Option<String> {
+    let id = host.startup_snippet_id.as_ref()?;
+    let snippet = records.iter().find_map(|r| match &r.data {
+        Data::Snippet(s) if &r.id == id => Some(s),
+        _ => None,
+    })?;
+    // Never append Enter. A multi-line command also goes through the
+    // terminal's normal multi-line paste confirmation.
+    let command = snippet.command.replace("\r\n", "\n").replace('\r', "\n");
+    let command = command.trim_end_matches('\n');
+    if command.trim().is_empty() || command.chars().any(|c| c.is_control() && c != '\n') {
+        return None;
+    }
+    Some(command.to_owned())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use termferry_model::Snippet;
+
+    #[::core::prelude::v1::test]
+    fn startup_drops_trailing_enter_and_refuses_control_bytes() {
+        let lookup = |command: &str| {
+            let record = Record::new(Data::Snippet(Snippet {
+                label: String::new(),
+                command: command.into(),
+            }));
+            let host = Host {
+                startup_snippet_id: Some(record.id.clone()),
+                ..Host::default()
+            };
+            startup_command(&host, &[record])
+        };
+        assert_eq!(lookup("pwd\r\n\n").as_deref(), Some("pwd"));
+        assert_eq!(lookup("pwd\rls").as_deref(), Some("pwd\nls"));
+        assert!(lookup("pwd\x1b[201~").is_none());
+        assert!(lookup("ls\t").is_none());
     }
 }
