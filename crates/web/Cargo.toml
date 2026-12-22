@@ -1,0 +1,23 @@
+[package]
+repository.workspace = true
+rust-version.workspace = true
+name = "termferry-web"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[features]
+default = ["api"]
+api = ["dep:axum", "dep:sqlx", "dep:subtle"]
+
+[dependencies]
+axum = { version = "0.8", optional = true }
+serde = { version = "1", features = ["derive"] }
+sha2 = "0.10"
+sqlx = { version = "0.8.6", default-features = false, features = ["postgres", "runtime-tokio", "uuid", "derive"], optional = true }
+subtle = { version = "2.6", optional = true }
+uuid = { version = "1", features = ["v4", "serde"] }
+
+[dev-dependencies]
+tokio = { version = "1", features = ["macros", "rt"] }
+sqlx = { version = "0.8.6", default-features = false, features = ["macros", "migrate", "postgres", "runtime-tokio", "uuid"] }
