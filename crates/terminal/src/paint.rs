@@ -1,0 +1,385 @@
+//! Grid renderer. Draw rectangular backgrounds first, then contiguous ASCII runs.
+//! Fallback glyphs and wide cells get their own origin to avoid column drift.
+use super::*;
+use alacritty_terminal::term::{cell::Flags, color::Colors};
+use ansi::{Color, CursorShape, Rgb};
+use unicode_width::UnicodeWidthStr;
+
+pub(super) struct Theme {
+    pub background: u32,
+    foreground: u32,
+    cursor: u32,
+    ansi: [u32; 16],
+}
+
+static DARK: Theme = Theme {
+    background: 0x161a29,
+    foreground: 0xdfe6f5,
+    cursor: 0x8fcaff,
+    ansi: [
+        0x242839, 0xf47d95, 0x94dba5, 0xffce80, 0x75afff, 0xc9a0f5, 0x75d5dd, 0xcdd4e2, 0x69748c,
+        0xff99ab, 0xbaf3bf, 0xffdf98, 0x98caff, 0xe3b4ff, 0x98f3e6, 0xffffff,
+    ],
+};
+static FOREST: Theme = Theme {
+    background: 0x101f20,
+    foreground: 0xd4eee1,
+    cursor: 0x86e8bd,
+    ansi: [
+        0x253b3c, 0xf88280, 0x7dd595, 0xe7cc89, 0x7cbad9, 0xd7a3e8, 0x68cdc3, 0xc7dcd7, 0x648381,
+        0xffa39b, 0xa9ecb3, 0xffe4aa, 0x9cd8f7, 0xecc1f6, 0x87efda, 0xf8fff9,
+    ],
+};
+static PAPER: Theme = Theme {
+    background: 0xfaf7ef,
+    foreground: 0x292e3b,
+    cursor: 0x2264a1,
+    ansi: [
+        0x232a30, 0x9e324a, 0x286a48, 0x8c5e0f, 0x2859a8, 0x733e8a, 0x006765, 0xc8c6c0, 0x656a74,
+        0xbe3549, 0x12794f, 0xb06012, 0x146bc3, 0x97499a, 0x007a80, 0xffffff,
+    ],
+};
+
+pub(super) fn theme(name: &str) -> &'static Theme {
+    match name {
+        "forest" => &FOREST,
+        "paper" => &PAPER,
+        _ => &DARK,
+    }
+}
+
+fn dim(c: u32) -> u32 {
+    ((c & 0xfefefe) >> 1) + ((c & 0xfcfcfc) >> 2)
+}
+
+pub(super) fn palette(theme: &Theme, index: usize) -> Rgb {
+    let color = match index {
+        0..=15 => theme.ansi[index],
+        16..=231 => {
+            let n = index - 16;
+            let level = |u: usize| [0, 95, 135, 175, 215, 255][u % 6];
+            return Rgb {
+                r: level(n / 36),
+                g: level(n / 6),
+                b: level(n),
+            };
+        }
+        232..=255 => ((index - 232) as u32 * 10 + 8) * 0x010101,
+        257 => theme.background,
+        258 => theme.cursor,
+        259..=266 => dim(theme.ansi[index - 259]),
+        267 => 0xffffff,
+        268 => dim(theme.foreground),
+        _ => theme.foreground,
+    };
+    Rgb {
+        r: (color >> 16) as u8,
+        g: (color >> 8) as u8,
+        b: color as u8,
+    }
+}
+
+fn resolve(theme: &Theme, colors: &Colors, color: Color) -> u32 {
+    let get = |i: usize| colors[i].unwrap_or_else(|| palette(theme, i));
+    let c = match color {
+        Color::Named(named) => get(named as usize),
+        Color::Indexed(n) => get(n as usize),
+        Color::Spec(c) => c,
+    };
+    u32::from_be_bytes([0, c.r, c.g, c.b])
+}
+
+struct Span {
+    x: usize,
+    row: usize,
+    fg: u32,
+    style: Flags,
+    text: String,
+}
+
+impl Terminal {
+    pub(super) fn measure(&mut self, bounds: Bounds<Pixels>, window: &mut Window) {
+        if bounds.size.width <= px(18.) || bounds.size.height <= px(24.) {
+            return;
+        }
+        let font = font(self.family.clone());
+        let sys = window.text_system();
+        self.cell_w = sys
+            .em_advance(sys.resolve_font(&font), px(self.font_size))
+            .map(f32::from)
+            .unwrap_or(self.font_size * 0.62)
+            .max(4.);
+        self.cell_h = (self.font_size * 1.4).round();
+        let cols = ((f32::from(bounds.size.width) - 16.) / self.cell_w)
+            .floor()
+            .clamp(2., 1000.) as usize;
+        let rows = ((f32::from(bounds.size.height) - 12.) / self.cell_h)
+            .floor()
+            .clamp(1., 800.) as usize;
+        self.surface = Bounds::new(
+            point(bounds.left() + px(8.), bounds.top() + px(6.)),
+            size(px(cols as f32 * self.cell_w), px(rows as f32 * self.cell_h)),
+        );
+        self.area.set(WindowSize {
+            num_lines: rows as u16,
+            num_cols: cols as u16,
+            cell_width: self.cell_w.round() as u16,
+            cell_height: self.cell_h as u16,
+        });
+        if cols != self.term.columns() || rows != self.term.screen_lines() {
+            self.term.resize(TermSize::new(cols, rows));
+            let _ = self
+                .connection
+                .input
+                .try_send(Command::Resize(cols as u16, rows as u16));
+        }
+    }
+
+    fn origin(&self, col: usize, row: usize) -> Point<Pixels> {
+        point(
+            self.surface.left() + px(col as f32 * self.cell_w),
+            self.surface.top() + px(row as f32 * self.cell_h),
+        )
+    }
+
+    pub(super) fn cursor_position(&self) -> Point<Pixels> {
+        let p = self.term.grid().cursor.point;
+        let row = (p.line.0 as usize + self.term.grid().display_offset())
+            .min(self.term.screen_lines() - 1);
+        self.origin(p.column.0, row)
+    }
+
+    fn text(&self, span: Span, window: &mut Window, cx: &mut App) {
+        let mut face = font(self.family.clone());
+        if span.style.contains(Flags::BOLD) {
+            face = face.bold()
+        }
+        if span.style.contains(Flags::ITALIC) {
+            face = face.italic()
+        }
+        let run = TextRun {
+            len: span.text.len(),
+            font: face,
+            color: rgb(span.fg).into(),
+            ..Default::default()
+        };
+        let width = span.text.is_ascii().then_some(px(self.cell_w));
+        let line =
+            window
+                .text_system()
+                .shape_line(span.text.into(), px(self.font_size), &[run], width);
+        let _ = line.paint(
+            self.origin(span.x, span.row),
+            px(self.cell_h),
+            TextAlign::Left,
+            None,
+            window,
+            cx,
+        );
+    }
+
+    pub(super) fn paint(&self, window: &mut Window, cx: &mut App) {
+        let theme = self.theme.get();
+        let content = self.term.renderable_content();
+        let mut spans: Vec<Span> = Vec::new();
+        let mut backgrounds: Vec<(usize, usize, usize, u32)> = Vec::new();
+        let mut lines = Vec::new();
+        let focus = self.focus.is_focused(window);
+        let mut cursor_rect = None;
+        for item in content.display_iter {
+            let f = item.cell.flags;
+            if f.intersects(Flags::WIDE_CHAR_SPACER | Flags::LEADING_WIDE_CHAR_SPACER) {
+                continue;
+            }
+            let x = item.point.column.0;
+            let row = (item.point.line.0 + content.display_offset as i32) as usize;
+            let width = if f.contains(Flags::WIDE_CHAR) { 2 } else { 1 };
+            let mut fg = resolve(theme, content.colors, item.cell.fg);
+            let mut bg = resolve(theme, content.colors, item.cell.bg);
+            if f.contains(Flags::DIM) {
+                fg = dim(fg)
+            }
+            if f.contains(Flags::INVERSE) {
+                std::mem::swap(&mut fg, &mut bg)
+            }
+            if content.selection.is_some_and(|sel| {
+                sel.contains_cell(&item, content.cursor.point, CursorShape::Hidden)
+            }) {
+                bg = 0x355e97;
+                fg = 0xffffff;
+            }
+            let bounds = Bounds::new(
+                self.origin(x, row),
+                size(px(width as f32 * self.cell_w), px(self.cell_h)),
+            );
+            if item.point == content.cursor.point && !self.exited && self.marked.is_empty() {
+                match content.cursor.shape {
+                    CursorShape::Hidden => {}
+                    CursorShape::Block if focus => {
+                        fg = theme.background;
+                        bg = theme.cursor;
+                    }
+                    CursorShape::Beam => {
+                        cursor_rect =
+                            Some(Bounds::new(bounds.origin, size(px(2.), bounds.size.height)))
+                    }
+                    _ => {
+                        cursor_rect = Some(Bounds::new(
+                            point(bounds.left(), bounds.bottom() - px(2.)),
+                            size(bounds.size.width, px(2.)),
+                        ))
+                    }
+                }
+            }
+            if bg != theme.background {
+                if let Some((start, r, count, c)) = backgrounds.last_mut()
+                    && *r == row
+                    && *c == bg
+                    && *start + *count == x
+                {
+                    *count += width;
+                } else {
+                    backgrounds.push((x, row, width, bg))
+                }
+            }
+            if f.contains(Flags::HIDDEN) {
+                continue;
+            }
+            if f.intersects(Flags::ALL_UNDERLINES) {
+                lines.push((
+                    Bounds::new(
+                        point(bounds.left(), bounds.bottom() - px(2.)),
+                        size(bounds.size.width, px(1.)),
+                    ),
+                    fg,
+                ));
+            }
+            if f.contains(Flags::STRIKEOUT) {
+                lines.push((
+                    Bounds::new(
+                        point(bounds.left(), bounds.top() + px(self.cell_h * 0.55)),
+                        size(bounds.size.width, px(1.)),
+                    ),
+                    fg,
+                ));
+            }
+            let c = if item.cell.c.is_control() {
+                ' '
+            } else {
+                item.cell.c
+            };
+            let marks = item.cell.zerowidth().unwrap_or_default();
+            let style = f & Flags::BOLD_ITALIC;
+            if c.is_ascii()
+                && marks.is_empty()
+                && width == 1
+                && let Some(span) = spans.last_mut()
+                && span.row == row
+                && span.x + span.text.len() == x
+                && span.fg == fg
+                && span.style == style
+                && span.text.is_ascii()
+            {
+                span.text.push(c);
+            } else if c != ' ' || !marks.is_empty() {
+                let mut text = c.to_string();
+                text.extend(marks.iter().filter(|c| !c.is_control()));
+                spans.push(Span {
+                    x,
+                    row,
+                    fg,
+                    style,
+                    text,
+                });
+            }
+        }
+        for (x, row, len, color) in backgrounds {
+            window.paint_quad(fill(
+                Bounds::new(
+                    self.origin(x, row),
+                    size(px(self.cell_w * len as f32), px(self.cell_h)),
+                ),
+                rgb(color),
+            ));
+        }
+        for mut span in spans {
+            span.text.truncate(span.text.trim_end_matches(' ').len());
+            if !span.text.is_empty() {
+                self.text(span, window, cx)
+            }
+        }
+        for (bounds, color) in lines {
+            window.paint_quad(fill(bounds, rgb(color)))
+        }
+        if let Some(rect) = cursor_rect {
+            window.paint_quad(fill(rect, rgb(theme.cursor)))
+        }
+        if !self.marked.is_empty() && focus {
+            let p = self.cursor_position();
+            let width = px(self.marked.width().max(1) as f32 * self.cell_w);
+            window.paint_quad(fill(
+                Bounds::new(p, size(width, px(self.cell_h))),
+                rgb(0x283955),
+            ));
+            window.paint_quad(fill(
+                Bounds::new(point(p.x, p.y + px(self.cell_h - 1.)), size(width, px(1.))),
+                rgb(theme.cursor),
+            ));
+            let run = TextRun {
+                len: self.marked.len(),
+                font: font(self.family.clone()),
+                color: rgb(0xffffff).into(),
+                ..Default::default()
+            };
+            let line = window.text_system().shape_line(
+                self.marked.clone().into(),
+                px(self.font_size),
+                &[run],
+                None,
+            );
+            let _ = line.paint(p, px(self.cell_h), TextAlign::Left, None, window, cx);
+        }
+        let grid = self.term.grid();
+        if grid.display_offset() > 0 {
+            let ratio = self.term.screen_lines() as f32 / self.term.total_lines() as f32;
+            let h = f32::from(self.surface.size.height);
+            let thumb = (ratio * h).max(14.).min(h);
+            let t = 1. - grid.display_offset() as f32 / self.term.history_size().max(1) as f32;
+            window.paint_quad(fill(
+                Bounds::new(
+                    point(
+                        self.surface.right() + px(2.),
+                        self.surface.top() + px(t * (h - thumb)),
+                    ),
+                    size(px(3.), px(thumb)),
+                ),
+                rgb(0x65748d),
+            ));
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[::core::prelude::v1::test]
+    fn theme_switch_preserves_indexed_colors() {
+        assert_eq!(palette(&PAPER, 196), palette(&DARK, 196));
+        assert_ne!(palette(&PAPER, 257), palette(&DARK, 257));
+        assert_ne!(palette(&FOREST, 2), palette(&DARK, 2));
+        assert_eq!(theme("unknown").background, DARK.background);
+    }
+    #[::core::prelude::v1::test]
+    fn xterm_palette_boundaries() {
+        assert_eq!(palette(&DARK, 16), Rgb { r: 0, g: 0, b: 0 });
+        assert_eq!(palette(&DARK, 196), Rgb { r: 255, g: 0, b: 0 });
+        assert_eq!(
+            palette(&DARK, 255),
+            Rgb {
+                r: 238,
+                g: 238,
+                b: 238
+            }
+        );
+    }
+}
