@@ -1,0 +1,13 @@
+[package]
+repository.workspace = true
+rust-version.workspace = true
+name = "termferry-forms"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+termferry-model = { path = "../model" }
+termferry-vault = { path = "../vault" }
+gpui-kit = "=1.1.0"
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
