@@ -46,7 +46,11 @@ fn col() -> Div {
     div().flex().flex_col().min_w_0().min_h_0()
 }
 fn icon(name: I) -> impl IntoElement {
-    svg().path(name.path()).size(px(17.)).flex_shrink_0()
+    svg()
+        .path(name.path())
+        .text_color(rgb(TEXT))
+        .size(px(17.))
+        .flex_shrink_0()
 }
 fn button(id: impl Into<ElementId>, name: I, label: impl Into<SharedString>) -> Stateful<Div> {
     let label = label.into();
@@ -461,7 +465,7 @@ fn main() -> anyhow::Result<()> {
         .build()?;
     let _guard = runtime.enter();
     gpui_kit::application()
-        .with_assets(gpui_kit::assets::Assets)
+        .with_assets(gpui_kit::assets::AllAssets)
         .run(|cx| {
             gpui_kit::init(cx);
             Theme::change(ThemeMode::Dark, None, cx);

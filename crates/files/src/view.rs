@@ -18,7 +18,11 @@ fn row() -> Div {
     div().flex().items_center().min_w_0().gap_2()
 }
 fn icon(name: I) -> impl IntoElement {
-    svg().path(name.path()).size(px(16.)).flex_shrink_0()
+    svg()
+        .path(name.path())
+        .text_color(rgb(TEXT))
+        .size(px(16.))
+        .flex_shrink_0()
 }
 fn btn(id: impl Into<ElementId>, name: I, label: &'static str) -> Stateful<Div> {
     row()

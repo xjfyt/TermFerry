@@ -432,6 +432,7 @@ impl Desktop {
                             .child(
                                 svg()
                                     .path((if empty { I::Server } else { I::Search }).path())
+                                    .text_color(rgb(ACCENT))
                                     .size(px(30.)),
                             ),
                     )
