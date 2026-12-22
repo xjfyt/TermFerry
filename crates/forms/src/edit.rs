@@ -173,8 +173,21 @@ impl Draft {
         }
         for (field, value) in values {
             let secret = matches!(field, "password" | "passphrase");
+            let prompt = match field {
+                "address" => "server.example.org",
+                "port" => "22",
+                "username" => panel.t("连接时询问", "Ask at login"),
+                "tags" => panel.t("开发, 测试", "dev, staging"),
+                "label" if matches!(panel.page, Page::Host(_)) => {
+                    panel.t("默认使用主机地址", "Use host address")
+                }
+                "bind-port" | "target-port" => "1–65535",
+                "key-path" => panel.t("选择本地文件", "Pick a local file"),
+                _ => "",
+            };
             let input = cx.new(|cx| {
                 InputState::new(window, cx)
+                    .placeholder(prompt)
                     .masked(secret)
                     .default_value(value)
             });
@@ -433,9 +446,12 @@ impl Draft {
         }
         let id = record.id.clone();
         batch.push(record);
-        p.store
-            .put_many(&batch)
-            .map_err(|_| p.t("无法保存，请检查保险库", "Could not save. Check your vault"))?;
+        p.store.put_many(&batch).map_err(|_| {
+            p.t(
+                "保存失败，请检查本地数据",
+                "Could not save. Check local storage",
+            )
+        })?;
         Ok(id)
     }
 

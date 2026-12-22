@@ -1,19 +1,40 @@
 use super::*;
 use chrono::{DateTime, Local};
+use gpui_kit::assets::IconName as I;
 use gpui_kit::component::{
     IconName,
     button::{Button, ButtonVariants},
     input::{Input, InputContentType, Textarea},
 };
+use std::time::Duration;
 
-const BASE: u32 = 0x1c2031;
-const SURFACE: u32 = 0x282c3e;
-const RAISED: u32 = 0x3c4256;
-const TEXT: u32 = 0xeff1fb;
-const MUTED: u32 = 0xa4acc5;
-const SKY: u32 = 0x81caff;
+const BASE: u32 = 0x151821;
+const SURFACE: u32 = 0x242a39;
+const RAISED: u32 = 0x303747;
+const TEXT: u32 = 0xe8edf7;
+const MUTED: u32 = 0x99a6bf;
+const SKY: u32 = 0x89b7ff;
 const SUCCESS: u32 = 0x8de2c2;
 const DANGER: u32 = 0xff9caa;
+
+const SIDE: u32 = 0x1c202c;
+const BLUE: u32 = 0x307cf3;
+
+fn glyph(name: I, size: f32, color: u32) -> impl IntoElement {
+    svg()
+        .path(name.path())
+        .size(px(size))
+        .flex_shrink_0()
+        .text_color(rgb(color))
+}
+
+fn reveal(id: impl Into<ElementId>, body: Div) -> impl IntoElement {
+    body.with_animation(
+        id,
+        Animation::new(Duration::from_millis(145)).with_easing(ease_out_quint()),
+        |el, v| el.opacity(v),
+    )
+}
 
 fn row() -> Div {
     div().flex().items_center().gap_2()
@@ -31,10 +52,29 @@ fn heading(text: &'static str) -> Div {
         .child(text)
 }
 fn card() -> Div {
-    column().bg(rgb(SURFACE)).rounded_lg().p_4().flex_shrink_0()
+    column()
+        .bg(rgb(SURFACE))
+        .rounded(px(11.))
+        .border_1()
+        .border_color(rgb(RAISED))
+        .p_4()
+        .flex_shrink_0()
 }
 
 impl Panel {
+    fn symbol(&self) -> I {
+        match self.page {
+            Page::Host(_) => I::Server,
+            Page::Group(_) => I::FolderOpen,
+            Page::Keys => I::KeyRound,
+            Page::Forwards => I::ArrowRightLeft,
+            Page::KnownHosts => I::ShieldCheck,
+            Page::Snippets => I::Braces,
+            Page::Logs => I::Clock,
+            Page::Import => I::FileUp,
+        }
+    }
+
     fn title(&self) -> &'static str {
         match &self.page {
             Page::Host(None) => self.t("新建主机", "New host"),
@@ -120,15 +160,24 @@ impl Panel {
                     .unwrap_or(self.t("当前设备不可用", "Unavailable on this device"))
             })
             .unwrap_or(placeholder);
-        let mut result = column().child(hint(label)).child(
+        let open = d.picker == Some(which);
+        let symbol = match which {
+            Pick::Group => I::FolderOpen,
+            Pick::Identity => I::KeyRound,
+            Pick::Host => I::Server,
+        };
+        let mut result = column().gap_1().child(hint(label)).child(
             row()
                 .id(key)
                 .rounded_md()
-                .bg(rgb(RAISED))
+                .bg(rgb(BASE))
+                .h(px(34.))
+                .border_1()
+                .border_color(rgb(if open { BLUE } else { RAISED }))
                 .px_3()
-                .py_2()
                 .cursor_pointer()
-                .hover(|s| s.bg(rgb(0x485068)))
+                .hover(|s| s.border_color(rgb(0x5377ad)).bg(rgb(0x20283a)))
+                .child(glyph(symbol, 15., if open { SKY } else { MUTED }))
                 .child(
                     div()
                         .flex_1()
@@ -136,7 +185,11 @@ impl Panel {
                         .truncate()
                         .child(selected.to_owned()),
                 )
-                .child(IconName::ChevronDown)
+                .child(glyph(
+                    if open { I::ChevronUp } else { I::ChevronDown },
+                    14.,
+                    MUTED,
+                ))
                 .on_click(cx.listener(move |p, _, w, cx| p.run(Action::Pick(which), w, cx))),
         );
         if d.picker == Some(which) {
@@ -144,9 +197,12 @@ impl Panel {
                 .id(format!("choose-{key}"))
                 .max_h(px(208.))
                 .overflow_y_scroll()
-                .p_2()
-                .rounded_md()
-                .bg(rgb(BASE));
+                .p_1()
+                .gap_1()
+                .rounded_lg()
+                .border_1()
+                .border_color(rgb(RAISED))
+                .bg(rgb(SURFACE));
             choices = choices.child(
                 self.button(
                     format!("none-{key}"),
@@ -167,10 +223,14 @@ impl Panel {
                     _ => {}
                 }
                 choices = choices.child(
-                    div()
+                    row()
                         .id(format!("{key}-{option_id}"))
                         .flex_shrink_0()
-                        .truncate()
+                        .bg(rgb(if id.as_ref() == Some(&option_id) {
+                            0x213a60
+                        } else {
+                            SURFACE
+                        }))
                         .cursor_pointer()
                         .rounded_md()
                         .px_2()
@@ -181,13 +241,14 @@ impl Panel {
                             TEXT
                         }))
                         .hover(|s| s.bg(rgb(RAISED)))
-                        .child(label)
+                        .child(div().flex_1().min_w_0().truncate().child(label))
+                        .children((id.as_ref() == Some(&option_id)).then_some(IconName::Check))
                         .on_click(cx.listener(move |p, _, w, cx| {
                             p.run(Action::Choose(which, Some(option_id.clone())), w, cx)
                         })),
                 );
             }
-            result = result.child(choices);
+            result = result.child(reveal(format!("menu-{key}"), div().child(choices)));
         }
         result
     }
@@ -291,8 +352,8 @@ impl Panel {
         }
         let status = if self.store.is_ephemeral() {
             self.t(
-                "临时保险库，退出后不再保留。",
-                "Temporary vault. Changes will be lost on quit.",
+                "临时会话，退出后不保留本地数据。",
+                "Temporary session. Local data is lost on quit.",
             )
         } else if d.auth == AuthKind::KeyFile || !self.store.status().sync_secrets {
             self.t(
@@ -318,48 +379,66 @@ impl Panel {
         let label = self.t("名称", "Label");
         match self.page {
             Page::Host(_) => {
-                body = body
-                    .child(d.field("address", self.t("IP 或主机名", "IP or hostname")))
-                    .child(d.field("label", self.t("名称（可选）", "Label (optional)")))
-                    .child(self.picker(d, Pick::Group, all, cx))
-                    .child(d.field("tags", self.t("标签，用逗号分隔", "Comma-separated tags")))
+                let address = row()
+                    .items_end()
                     .child(
-                        div()
-                            .border_t_1()
-                            .border_color(rgb(RAISED))
-                            .pt_3()
-                            .child(heading("SSH")),
+                        d.field("address", self.t("IP 或主机名", "IP or hostname"))
+                            .min_w_0()
+                            .flex_1(),
                     )
+                    .child(d.field("port", self.t("端口", "Port")).w(px(74.)));
+                let general = column()
+                    .gap_3()
+                    .child(address)
+                    .child(d.field("label", self.t("名称", "Label")))
+                    .child(self.picker(d, Pick::Group, all, cx))
+                    .child(d.field("tags", self.t("标签（逗号分隔）", "Tags (comma-separated)")));
+                let mut login = card()
+                    .gap_3()
+                    .p_3()
                     .child(
                         row()
-                            .child(
-                                d.field("username", self.t("用户名", "Username"))
-                                    .flex_1()
-                                    .min_w_0(),
-                            )
-                            .child(d.field("port", self.t("端口", "Port")).w(px(84.))),
-                    );
+                            .child(glyph(I::ShieldCheck, 16., SKY))
+                            .child(heading(self.t("SSH 认证", "SSH authentication"))),
+                    )
+                    .child(d.field("username", self.t("用户名", "Username")));
                 if !d.inline {
-                    body = body.child(self.picker(d, Pick::Identity, all, cx));
+                    login = login.child(self.picker(d, Pick::Identity, all, cx));
                 }
                 let toggle = if d.inline {
                     self.t("选择已有身份", "Use existing identity")
                 } else {
-                    self.t("＋ 新建身份", "＋ Create identity")
+                    self.t("新建身份", "New identity")
                 };
-                body = body.child(self.button("inline", toggle, Action::ToggleInline, cx));
+                login = login.child(
+                    self.button("inline", toggle, Action::ToggleInline, cx)
+                        .icon(if d.inline {
+                            IconName::ChevronLeft
+                        } else {
+                            IconName::Plus
+                        })
+                        .ghost(),
+                );
                 if d.inline {
-                    body = body
+                    let inline = column()
+                        .gap_3()
+                        .border_t_1()
+                        .border_color(rgb(RAISED))
+                        .pt_3()
                         .child(d.field(
                             "identity-name",
                             self.t(
-                                "身份名称（默认与主机相同）",
+                                "身份名称（默认使用主机名）",
                                 "Identity name (defaults to host)",
                             ),
                         ))
                         .child(self.auth_editor(d, cx));
+                    login = login.child(reveal("new-identity", inline));
                 }
-                body = body.child(d.multiline(self.t("备注", "Notes"), 74.));
+                body = body
+                    .child(general)
+                    .child(login)
+                    .child(d.multiline(self.t("备注", "Notes"), 72.));
             }
             Page::Group(_) => {
                 body = body.child(d.field("label", self.t("分组名称", "Group name")));
@@ -569,10 +648,15 @@ impl Panel {
                     .px_2()
                     .justify_center()
                     .rounded_lg()
-                    .bg(rgb(0x303f58))
+                    .bg(rgb(if active { 0x1c3d39 } else { 0x213354 }))
                     .text_color(rgb(if active { SUCCESS } else { SKY }))
                     .text_xs()
-                    .child(badge.to_owned());
+                    .child(glyph(
+                        self.symbol(),
+                        17.,
+                        if active { SUCCESS } else { SKY },
+                    ))
+                    .children(matches!(self.page, Page::Forwards).then_some(badge.to_owned()));
                 let mut actions = row().flex_wrap();
                 match &record.data {
                     Data::Snippet(s) => {
@@ -639,8 +723,11 @@ impl Panel {
                         .ghost(),
                     );
                 }
-                let mut body =
-                    card().child(row().gap_3().child(mark).child(summary).child(actions));
+                let mut body = card()
+                    .id(format!("item-{id}"))
+                    .bg(rgb(SIDE))
+                    .hover(|s| s.bg(rgb(SURFACE)).border_color(rgb(0x46526c)))
+                    .child(row().gap_3().child(mark).child(summary).child(actions));
                 if let Data::KnownHost(h) = &record.data {
                     // Display the complete pin, including on small windows.
                     body = body.child(
@@ -681,17 +768,48 @@ impl Panel {
                     _ => self.t("请关闭后重新打开。", "Reopen this panel."),
                 }
             };
-            list = list.child(column().items_center().py_12().child(hint(help)));
+            list = list.child(reveal(
+                "empty",
+                column()
+                    .items_center()
+                    .py_12()
+                    .gap_3()
+                    .child(
+                        row()
+                            .size(px(52.))
+                            .rounded(px(15.))
+                            .justify_center()
+                            .bg(rgb(SURFACE))
+                            .border_1()
+                            .border_color(rgb(RAISED))
+                            .child(glyph(
+                                if query.is_empty() {
+                                    self.symbol()
+                                } else {
+                                    I::Search
+                                },
+                                23.,
+                                SKY,
+                            )),
+                    )
+                    .child(heading(if query.is_empty() {
+                        self.title()
+                    } else {
+                        self.t("搜索", "Search")
+                    }))
+                    .child(hint(help)),
+            ));
         }
         list
     }
 
     fn tools(&self, cx: &Context<Self>) -> Div {
-        let mut bar = row()
-            .px_4()
-            .pb_3()
-            .flex_shrink_0()
-            .child(div().min_w_0().flex_1().child(Input::new(&self.search)));
+        let mut bar = row().px_4().pb_3().flex_shrink_0().child(
+            div()
+                .min_w_0()
+                .flex_1()
+                .child(Input::new(&self.search).prefix(glyph(I::Search, 15., MUTED))),
+        );
         let name = match self.page {
             Page::Keys => self.t("新建身份", "New identity"),
             Page::Forwards => self.t("新建规则", "New forwarding"),
@@ -708,6 +826,8 @@ impl Panel {
 
     fn footer(&self, d: &Draft, cx: &Context<Self>) -> Div {
         let mut buttons = row()
+            .gap_1()
+            .bg(rgb(SIDE))
             .p_3()
             .border_t_1()
             .border_color(rgb(RAISED))
@@ -768,25 +888,55 @@ impl Render for Panel {
             .bg(rgb(BASE))
             .text_color(rgb(TEXT))
             .text_sm();
-        let mut header = row().p_4().flex_shrink_0().justify_between().child(
-            div()
-                .text_lg()
-                .font_weight(FontWeight::SEMIBOLD)
-                .child(self.title()),
-        );
-        header = header.child(
-            self.button(
-                "dismiss",
-                "×",
-                if self.draft.is_some() {
-                    Action::Back
-                } else {
-                    Action::Emit(Event::Close)
-                },
-                cx,
+        let drawer = matches!(self.page, Page::Host(_) | Page::Group(_));
+        if drawer {
+            root = root.bg(rgb(SIDE)).border_l_1().border_color(rgb(RAISED));
+        }
+        let header = row()
+            .h(px(62.))
+            .px_4()
+            .flex_shrink_0()
+            .border_b_1()
+            .border_color(rgb(if drawer { RAISED } else { BASE }))
+            .child(
+                row()
+                    .size(px(32.))
+                    .rounded_lg()
+                    .justify_center()
+                    .bg(rgb(0x223657))
+                    .child(glyph(self.symbol(), 17., SKY)),
             )
-            .ghost(),
-        );
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .text_size(px(16.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(self.title()),
+            )
+            .children(
+                self.has_pending_edits()
+                    .then(|| hint(self.t("未保存", "Unsaved")).text_color(rgb(0xf3c489))),
+            )
+            .child(
+                row()
+                    .id("dismiss")
+                    .size(px(28.))
+                    .rounded_md()
+                    .justify_center()
+                    .cursor_pointer()
+                    .hover(|s| s.bg(rgb(RAISED)))
+                    .child(glyph(I::X, 16., MUTED))
+                    .on_click(cx.listener(|p, _, w, cx| {
+                        let action = if p.draft.is_some() {
+                            Action::Back
+                        } else {
+                            Action::Emit(Event::Close)
+                        };
+                        p.run(action, w, cx);
+                    })),
+            );
         root = root.child(header);
         let mut all = match self.records() {
             Ok(v) => v,
@@ -900,10 +1050,14 @@ impl Render for Panel {
 
 impl Draft {
     fn field(&self, id: &str, label: &'static str) -> Div {
-        column()
-            .gap_1()
-            .child(hint(label))
-            .child(Input::new(&self.fields[id]).aria_label(label))
+        let field = Input::new(&self.fields[id]).aria_label(label);
+        let field = match id {
+            "address" => field.prefix(glyph(I::Server, 15., MUTED)),
+            "tags" => field.prefix(glyph(I::Tags, 15., MUTED)),
+            "key-path" => field.prefix(glyph(I::KeyRound, 15., MUTED)),
+            _ => field,
+        };
+        column().gap_1().child(hint(label)).child(field)
     }
     fn secret(&self, id: &str, label: &'static str) -> Div {
         column().gap_1().child(hint(label)).child(

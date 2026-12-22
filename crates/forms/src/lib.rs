@@ -174,7 +174,7 @@ impl Panel {
     fn records(&self) -> Result<Vec<Record>, &'static str> {
         self.store
             .list()
-            .map_err(|_| self.t("无法读取保险库", "Could not read the vault"))
+            .map_err(|_| self.t("无法读取本地数据", "Could not read local data"))
     }
 
     pub fn has_pending_edits(&self) -> bool {
