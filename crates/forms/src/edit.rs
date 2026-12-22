@@ -5,7 +5,12 @@ use std::{collections::HashSet, net::IpAddr};
 
 pub(super) fn in_use(id: &str, all: &[Record]) -> bool {
     all.iter().any(|record| match &record.data {
-        Data::Host(h) => h.group_id.as_deref() == Some(id) || h.identity_id.as_deref() == Some(id),
+        Data::Host(h) => {
+            h.group_id.as_deref() == Some(id)
+                || h.identity_id.as_deref() == Some(id)
+                || h.jump_id.as_deref() == Some(id)
+                || h.startup_snippet_id.as_deref() == Some(id)
+        }
         Data::Forward(f) => f.host_id == id,
         _ => false,
     })
@@ -77,6 +82,23 @@ impl Preview {
     }
 }
 
+impl Panel {
+    /// Observe the panel for changes. No credential fields are read for previews.
+    pub fn editing_host_id(&self) -> Option<&str> {
+        if let Page::Host(Some(id)) = &self.page {
+            Some(id)
+        } else {
+            None
+        }
+    }
+    pub fn host_preview(&self, cx: &App) -> Option<Host> {
+        if !matches!(self.page, Page::Host(_)) {
+            return None;
+        }
+        self.draft.as_ref().map(|d| d.host_details(cx))
+    }
+}
+
 impl Draft {
     pub fn load(
         panel: &Panel,
@@ -101,6 +123,7 @@ impl Draft {
                     None => Host::default(),
                     _ => return Err(mismatch),
                 };
+                d.base = h.clone();
                 d.group = h.group_id;
                 d.identity = h.identity_id;
                 focus = "address";
@@ -111,6 +134,7 @@ impl Draft {
                     ("tags", h.tags.join(", ")),
                     ("username", h.username),
                     ("identity-name", String::new()),
+                    ("direct-password", String::new()),
                     ("key-path", String::new()),
                 ]);
                 content = Some(h.note);
@@ -172,15 +196,15 @@ impl Draft {
             values.extend([("password", String::new()), ("passphrase", String::new())]);
         }
         for (field, value) in values {
-            let secret = matches!(field, "password" | "passphrase");
+            let secret = matches!(field, "password" | "direct-password" | "passphrase");
             let prompt = match field {
-                "address" => "server.example.org",
+                "address" => panel.t("IP 或主机名", "IP or hostname"),
+                "direct-password" => panel.t("密码", "Password"),
+                "username" if matches!(panel.page, Page::Host(_)) => panel.t("用户名", "Username"),
                 "port" => "22",
                 "username" => panel.t("连接时询问", "Ask at login"),
-                "tags" => panel.t("开发, 测试", "dev, staging"),
-                "label" if matches!(panel.page, Page::Host(_)) => {
-                    panel.t("默认使用主机地址", "Use host address")
-                }
+                "tags" => panel.t("标签（用逗号分隔）", "Tags (comma-separated)"),
+                "label" if matches!(panel.page, Page::Host(_)) => panel.t("标签名称", "Label"),
                 "bind-port" | "target-port" => "1–65535",
                 "key-path" => panel.t("选择本地文件", "Pick a local file"),
                 _ => "",
@@ -307,6 +331,47 @@ impl Draft {
         Ok(next)
     }
 
+    pub(super) fn is_jump_source(&self, all: &[Record]) -> bool {
+        self.original.as_ref().is_some_and(|edited| {
+            all.iter()
+                .any(|r| matches!(&r.data, Data::Host(h) if h.jump_id.as_ref()==Some(&edited.id)))
+        })
+    }
+
+    pub(super) fn valid_jump(&self, candidate: &Record) -> bool {
+        matches!(&candidate.data,Data::Host(h) if h.jump_id.is_none())
+            && self
+                .original
+                .as_ref()
+                .is_none_or(|edited| candidate.id != edited.id)
+    }
+
+    fn host_details(&self, cx: &App) -> Host {
+        let get = |name: &str| self.raw(name, cx).trim().to_string();
+        let mut seen = HashSet::new();
+        let tags = get("tags")
+            .split([',', '，'])
+            .map(str::trim)
+            .filter(|s| !s.is_empty() && seen.insert(s.to_lowercase()))
+            .map(str::to_owned)
+            .collect();
+        Host {
+            host: get("address"),
+            label: get("label"),
+            port: port(&get("port")).unwrap_or(22),
+            username: get("username"),
+            group_id: self.group.clone(),
+            identity_id: if self.inline {
+                None
+            } else {
+                self.identity.clone()
+            },
+            tags,
+            note: self.body_text(cx),
+            ..self.base.clone()
+        }
+    }
+
     pub fn save(&self, p: &Panel, cx: &App) -> Result<String, &'static str> {
         let all = p.records()?;
         if let Some(old) = &self.original {
@@ -341,8 +406,36 @@ impl Draft {
                 {
                     return Err(p.t("请选择可用的分组", "Select an available group"));
                 }
-                let identity_id = if self.inline {
-                    let mut name = get("identity-name");
+                if let Some(id) = &self.base.jump_id
+                    && (self.is_jump_source(&all)
+                        || !all.iter().any(|r| &r.id == id && self.valid_jump(r)))
+                {
+                    return Err(p.t(
+                        "请选择可直连的跳板机，仅支持一层跳转",
+                        "Choose a direct jump host. Only one hop is supported.",
+                    ));
+                }
+                if let Some(id) = &self.base.startup_snippet_id
+                    && !all
+                        .iter()
+                        .any(|r| &r.id == id && matches!(r.data, Data::Snippet(_)))
+                {
+                    return Err(p.t(
+                        "请选择可用的启动片段",
+                        "Select an available startup snippet",
+                    ));
+                }
+                let direct = if !self.inline && self.identity.is_none() {
+                    self.raw("direct-password", cx)
+                } else {
+                    String::new()
+                };
+                let identity_id = if self.inline || !direct.is_empty() {
+                    let mut name = if self.inline {
+                        get("identity-name")
+                    } else {
+                        String::new()
+                    };
                     if name.is_empty() {
                         name = if label.is_empty() {
                             host.clone()
@@ -350,7 +443,18 @@ impl Draft {
                             label.clone()
                         };
                     }
-                    let identity = Record::new(Data::Identity(self.identity(p, name, cx)?));
+                    let credentials = if self.inline {
+                        self.identity(p, name, cx)?
+                    } else {
+                        Identity {
+                            label: name,
+                            username: get("username"),
+                            kind: AuthKind::Password,
+                            password: direct,
+                            ..Default::default()
+                        }
+                    };
+                    let identity = Record::new(Data::Identity(credentials));
                     let id = identity.id.clone();
                     batch.push(identity);
                     Some(id)
@@ -370,22 +474,10 @@ impl Draft {
                     }
                     self.identity.clone()
                 };
-                let mut seen = HashSet::new();
-                let tags = get("tags")
-                    .split([',', '，'])
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty() && seen.insert(s.to_lowercase()))
-                    .map(str::to_owned)
-                    .collect();
                 Data::Host(Host {
-                    host,
-                    label,
                     port: port(&get("port")).ok_or(invalid_port)?,
-                    username: get("username"),
-                    group_id: self.group.clone(),
                     identity_id,
-                    tags,
-                    note: self.body_text(cx),
+                    ..self.host_details(cx)
                 })
             }
             Page::Group(_) => {
@@ -611,10 +703,29 @@ mod tests {
     }
 
     #[::core::prelude::v1::test]
+    fn jump_hosts_must_be_direct_and_distinct() {
+        let bastion = Record::new(Data::Host(Host::default()));
+        let nested = Record::new(Data::Host(Host {
+            jump_id: Some(bastion.id.clone()),
+            ..Default::default()
+        }));
+        assert!(Draft::default().valid_jump(&bastion));
+        assert!(!Draft::default().valid_jump(&nested));
+        let editing = Draft {
+            original: Some(bastion.clone()),
+            ..Default::default()
+        };
+        assert!(!editing.valid_jump(&bastion));
+        assert!(editing.is_jump_source(&[nested]));
+    }
+
+    #[::core::prelude::v1::test]
     fn related_records_are_protected() {
         let h = Record::new(Data::Host(Host {
             identity_id: Some("identity".into()),
             group_id: Some("group".into()),
+            jump_id: Some("jump".into()),
+            startup_snippet_id: Some("startup".into()),
             ..Default::default()
         }));
         let f = Record::new(Data::Forward(Forward {
@@ -622,7 +733,7 @@ mod tests {
             ..Default::default()
         }));
         let all = [h.clone(), f];
-        for id in ["identity", "group", &h.id] {
+        for id in ["identity", "group", "jump", "startup", &h.id] {
             assert!(in_use(id, &all));
         }
         assert!(!in_use("different", &all));

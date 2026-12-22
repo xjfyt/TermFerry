@@ -39,6 +39,12 @@ enum Pick {
     Group,
     Identity,
     Host,
+    Jump,
+    Startup,
+    Os,
+    Backspace,
+    Theme,
+    Menu,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -74,6 +80,7 @@ enum Action {
 #[derive(Default)]
 struct Draft {
     original: Option<Record>,
+    base: Host,
     dirty: bool,
     fields: HashMap<&'static str, Entity<InputState>>,
     body: Option<Entity<TextareaState>>,
@@ -316,6 +323,12 @@ impl Panel {
                                 d.inline = false;
                             }
                             Pick::Host => d.host = id,
+                            Pick::Jump => d.base.jump_id = id,
+                            Pick::Startup => d.base.startup_snippet_id = id,
+                            Pick::Os => d.base.os_icon = id.unwrap_or_default(),
+                            Pick::Backspace => d.base.backspace = id.unwrap_or_default(),
+                            Pick::Theme => d.base.theme = id.unwrap_or_default(),
+                            Pick::Menu => (),
                         }
                         d.picker = None;
                     }

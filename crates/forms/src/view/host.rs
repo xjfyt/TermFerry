@@ -1,0 +1,349 @@
+use super::*;
+use termferry_model::{OS_ICONS, TERMINAL_THEMES, terminal_palette};
+
+pub(super) const CARD: u32 = 0x282c3e;
+pub(super) const LINE: u32 = 0x444859;
+
+fn section() -> Div {
+    column()
+        .w_full()
+        .flex_shrink_0()
+        .p(px(20.))
+        .gap(px(14.))
+        .bg(rgb(CARD))
+        .rounded(px(10.))
+}
+
+fn frame() -> Div {
+    row()
+        .h(px(36.))
+        .min_w_0()
+        .border_1()
+        .border_color(rgb(LINE))
+        .rounded(px(9.))
+        .hover(|s| s.border_color(rgb(0x747f9a)))
+}
+
+fn caption(s: &'static str) -> Div {
+    div()
+        .text_size(px(14.))
+        .font_weight(FontWeight::SEMIBOLD)
+        .child(s)
+}
+
+impl Draft {
+    fn entry(&self, id: &str, title: &'static str) -> Div {
+        let field = Input::new(&self.fields[id])
+            .aria_label(title)
+            .h(px(36.))
+            .text_size(px(14.))
+            .bg(rgb(CARD))
+            .rounded(px(9.))
+            .border_1()
+            .border_color(rgb(LINE));
+        let field = match id {
+            "direct-password" => field
+                .content_type(InputContentType::Password)
+                .mask_toggle()
+                .prefix(glyph(I::Lock, 15., MUTED)),
+            "username" => field.prefix(glyph(I::UserRound, 15., MUTED)),
+            "tags" => field.prefix(glyph(I::Tags, 15., MUTED)),
+            _ => field,
+        };
+        div().h(px(36.)).min_w_0().child(field)
+    }
+}
+
+impl Panel {
+    pub(super) fn host_header(&self, cx: &Context<Self>) -> Div {
+        let tool = |id: &'static str, icon: I, action: Action| {
+            row()
+                .id(id)
+                .size(px(32.))
+                .rounded(px(8.))
+                .cursor_pointer()
+                .justify_center()
+                .hover(|s| s.bg(rgb(LINE)))
+                .child(glyph(icon, 19., TEXT))
+                .on_click(cx.listener(move |p, _, w, cx| p.run(action.clone(), w, cx)))
+        };
+        let mut bar = column().gap_0().flex_shrink_0().bg(rgb(CARD)).child(
+            row()
+                .px(px(16.))
+                .h(px(57.))
+                .gap_1()
+                .child(caption(self.title()).text_size(px(16.)))
+                .children(
+                    self.has_pending_edits()
+                        .then(|| div().size(px(6.)).rounded_full().bg(rgb(SKY))),
+                )
+                .child(div().flex_1())
+                .child(tool("host-more", I::Ellipsis, Action::Pick(Pick::Menu)))
+                .child(tool("host-close", I::PanelRightClose, Action::Back)),
+        );
+        if let Some(d) = &self.draft
+            && d.picker == Some(Pick::Menu)
+        {
+            let mut actions = row().justify_end().px_3().pb_2().child(
+                self.button("save-menu", self.t("保存", "Save"), Action::Save(false), cx)
+                    .ghost(),
+            );
+            if let Some(h) = self.host_preview(cx)
+                && !h.host.is_empty()
+            {
+                actions = actions.child(
+                    self.button(
+                        "copy-address",
+                        self.t("复制地址", "Copy address"),
+                        Action::Copy(h.host),
+                        cx,
+                    )
+                    .ghost(),
+                );
+            }
+            if let Some(old) = &d.original {
+                actions = actions.child(
+                    self.button(
+                        "delete",
+                        self.t("删除", "Delete"),
+                        Action::Remove(old.id.clone()),
+                        cx,
+                    )
+                    .ghost(),
+                );
+            }
+            bar = bar.child(reveal("host-actions", actions));
+        }
+        bar
+    }
+
+    fn option_list(&self, d: &Draft, which: Pick, cx: &Context<Self>) -> Div {
+        let h = &d.base;
+        let keys: &[(&str, &str)] = &[("del", "DEL  ·  ^?"), ("bs", "BS  ·  ^H")];
+        let (id, selected, values, default) = match which {
+            Pick::Os => ("os", &h.os_icon, OS_ICONS, self.t("自动识别", "Automatic")),
+            Pick::Backspace => ("backspace", &h.backspace, keys, self.t("默认", "Default")),
+            Pick::Theme => (
+                "theme",
+                &h.theme,
+                TERMINAL_THEMES,
+                self.t("跟随全局主题", "Global theme"),
+            ),
+            _ => unreachable!(),
+        };
+        let mut choices = column()
+            .id(format!("options-{id}"))
+            .max_h(px(210.))
+            .overflow_y_scroll()
+            .gap_1()
+            .p_1()
+            .bg(rgb(0x1c2031))
+            .rounded(px(9.));
+        for (slug, label) in std::iter::once(("", default)).chain(values.iter().copied()) {
+            let active = slug == selected.as_str();
+            let value = (!slug.is_empty()).then(|| slug.to_owned());
+            let mut choice = row()
+                .id(format!("choice-{id}-{slug}"))
+                .flex_shrink_0()
+                .cursor_pointer()
+                .h(px(32.))
+                .px_2()
+                .rounded(px(6.))
+                .bg(rgb(if active { 0x32496c } else { 0x1c2031 }))
+                .hover(|s| s.bg(rgb(LINE)));
+            if which == Pick::Os {
+                choice = choice.child(termferry_icons::badge(slug, 21.));
+            } else if which == Pick::Theme && !slug.is_empty() {
+                let (bg, fg, cursor) = terminal_palette(slug);
+                choice = choice.child(
+                    row()
+                        .rounded(px(4.))
+                        .px_1()
+                        .gap_1()
+                        .bg(gpui_kit::rgb(bg))
+                        .text_color(gpui_kit::rgb(fg))
+                        .child("Aa")
+                        .child(div().h(px(13.)).w(px(5.)).bg(gpui_kit::rgb(cursor))),
+                );
+            }
+            choices = choices.child(
+                choice
+                    .child(div().flex_1().truncate().child(label.to_owned()))
+                    .children(active.then_some(IconName::Check))
+                    .on_click(cx.listener(move |p, _, w, cx| {
+                        p.run(Action::Choose(which, value.clone()), w, cx)
+                    })),
+            );
+        }
+        div().child(choices)
+    }
+
+    fn setting(&self, d: &Draft, which: Pick, cx: &Context<Self>) -> Div {
+        let (title, id, value) = if which == Pick::Theme {
+            (
+                self.t("终端主题", "Terminal theme"),
+                "theme",
+                TERMINAL_THEMES
+                    .iter()
+                    .find(|(k, _)| *k == d.base.theme)
+                    .map(|(_, v)| *v)
+                    .unwrap_or(self.t("跟随全局主题", "Global theme")),
+            )
+        } else {
+            (
+                self.t("退格键", "Backspace"),
+                "backspace",
+                match d.base.backspace.as_str() {
+                    "del" => "DEL  ·  ^?",
+                    "bs" => "BS  ·  ^H",
+                    _ => self.t("默认", "Default"),
+                },
+            )
+        };
+        let open = d.picker == Some(which);
+        column()
+            .gap_1()
+            .child(
+                row()
+                    .id(id)
+                    .cursor_pointer()
+                    .h(px(28.))
+                    .rounded_md()
+                    .hover(|s| s.bg(rgb(0x32384d)))
+                    .child(title)
+                    .child(div().flex_1())
+                    .child(hint(value).text_color(rgb(if open { SKY } else { TEXT })))
+                    .child(glyph(
+                        if open { I::ChevronUp } else { I::ChevronDown },
+                        15.,
+                        MUTED,
+                    ))
+                    .on_click(cx.listener(move |p, _, w, cx| p.run(Action::Pick(which), w, cx))),
+            )
+            .children(open.then(|| reveal(format!("{id}-list"), self.option_list(d, which, cx))))
+    }
+
+    pub(super) fn host_editor(&self, d: &Draft, all: &[Record], cx: &Context<Self>) -> Div {
+        let personal = section().child(
+            row()
+                .gap_3()
+                .child(glyph(I::CircleUserRound, 21., TEXT))
+                .child(self.t("个人", "Personal")),
+        );
+        let os_open = d.picker == Some(Pick::Os);
+        let slug = if d.base.os_icon.is_empty() {
+            self.host_preview(cx)
+                .and_then(|h| {
+                    self.store
+                        .preference(&termferry_model::os_cache_key(&h))
+                        .ok()
+                        .flatten()
+                })
+                .unwrap_or_default()
+        } else {
+            d.base.os_icon.clone()
+        };
+        let address = section()
+            .child(
+                row()
+                    .child(
+                        frame()
+                            .id("os")
+                            .w(px(52.))
+                            .gap_1()
+                            .justify_center()
+                            .flex_shrink_0()
+                            .cursor_pointer()
+                            .child(termferry_icons::badge(&slug, 23.))
+                            .child(glyph(
+                                if os_open {
+                                    I::ChevronUp
+                                } else {
+                                    I::ChevronDown
+                                },
+                                12.,
+                                MUTED,
+                            ))
+                            .on_click(
+                                cx.listener(|p, _, w, cx| p.run(Action::Pick(Pick::Os), w, cx)),
+                            ),
+                    )
+                    .child(
+                        d.entry("address", self.t("IP 或主机名", "IP or hostname"))
+                            .flex_1(),
+                    ),
+            )
+            .children(os_open.then(|| reveal("os-list", self.option_list(d, Pick::Os, cx))));
+        let general = section()
+            .child(caption(self.t("常规", "General")))
+            .child(d.entry("label", self.t("标签名称", "Label")))
+            .child(self.picker(d, Pick::Group, all, cx))
+            .child(d.entry("tags", self.t("标签", "Tags")))
+            .child(self.setting(d, Pick::Backspace, cx));
+        let port = self.t("端口", "Port");
+        let ssh = section().child(
+            row()
+                .child(glyph(I::SquareTerminal, 19., TEXT))
+                .child(caption("SSH"))
+                .child(div().flex_1())
+                .child(hint(port))
+                .child(d.entry("port", port).w(px(78.))),
+        );
+        let mut credentials = section()
+            .child(caption(self.t("凭据", "Credentials")))
+            .child(d.entry("username", self.t("用户名", "Username")));
+        if d.inline {
+            credentials = credentials.child(reveal(
+                "new-identity",
+                column()
+                    .gap_3()
+                    .child(d.field(
+                        "identity-name",
+                        self.t("身份名称（默认使用主机名）", "Identity name (optional)"),
+                    ))
+                    .child(self.auth_editor(d, cx)),
+            ));
+        } else {
+            if d.identity.is_none() {
+                credentials =
+                    credentials.child(d.entry("direct-password", self.t("密码", "Password")));
+            }
+            credentials = credentials.child(self.picker(d, Pick::Identity, all, cx));
+        }
+        let toggle = if d.inline {
+            self.t("返回", "Back")
+        } else {
+            self.t("新建身份或导入密钥", "New identity or key")
+        };
+        credentials = credentials.child(
+            self.button("inline", toggle, Action::ToggleInline, cx)
+                .icon(if d.inline {
+                    IconName::ChevronLeft
+                } else {
+                    IconName::Plus
+                })
+                .ghost(),
+        );
+        let advanced = section()
+            .child(caption(self.t("高级", "Advanced")))
+            .child(self.picker(d, Pick::Jump, all, cx))
+            .child(self.picker(d, Pick::Startup, all, cx))
+            .child(hint(self.t(
+                "启动片段只会粘贴到终端，不自动执行。",
+                "Paste the snippet without running it.",
+            )))
+            .child(self.setting(d, Pick::Theme, cx));
+        column()
+            .w_full()
+            .p(px(15.))
+            .gap(px(15.))
+            .flex_shrink_0()
+            .child(personal)
+            .child(address)
+            .child(general)
+            .child(ssh)
+            .child(credentials)
+            .child(advanced)
+            .child(section().child(d.multiline(self.t("备注", "Notes"), 84.)))
+    }
+}

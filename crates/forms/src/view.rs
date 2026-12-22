@@ -1,3 +1,4 @@
+mod host;
 use super::*;
 use chrono::{DateTime, Local};
 use gpui_kit::assets::IconName as I;
@@ -8,17 +9,17 @@ use gpui_kit::component::{
 };
 use std::time::Duration;
 
-const BASE: u32 = 0x151821;
-const SURFACE: u32 = 0x242a39;
+const BASE: u32 = 0x1c2031;
+const SURFACE: u32 = 0x3c4256;
 const RAISED: u32 = 0x303747;
-const TEXT: u32 = 0xe8edf7;
-const MUTED: u32 = 0x99a6bf;
+const TEXT: u32 = 0xffffff;
+const MUTED: u32 = 0x999eb1;
 const SKY: u32 = 0x89b7ff;
 const SUCCESS: u32 = 0x8de2c2;
 const DANGER: u32 = 0xff9caa;
 
-const SIDE: u32 = 0x1c202c;
-const BLUE: u32 = 0x307cf3;
+const SIDE: u32 = 0x282c3e;
+const BLUE: u32 = 0x2196f3;
 
 fn glyph(name: I, size: f32, color: u32) -> impl IntoElement {
     svg()
@@ -124,17 +125,30 @@ impl Panel {
     fn picker(&self, d: &Draft, which: Pick, all: &[Record], cx: &Context<Self>) -> Div {
         let (label, placeholder, id, key) = match which {
             Pick::Group => (
-                self.t("分组", "Group"),
+                self.t("组", "Group"),
                 self.t("未分组", "No group"),
                 &d.group,
                 "group",
             ),
             Pick::Identity => (
                 self.t("身份", "Identity"),
-                self.t("连接时询问", "Ask when connecting"),
+                self.t("选择已有身份", "Select an identity"),
                 &d.identity,
                 "identity",
             ),
+            Pick::Jump => (
+                self.t("跳板机", "Jump host"),
+                self.t("直接连接", "Direct connection"),
+                &d.base.jump_id,
+                "jump",
+            ),
+            Pick::Startup => (
+                self.t("启动片段", "Startup snippet"),
+                self.t("无", "None"),
+                &d.base.startup_snippet_id,
+                "startup",
+            ),
+            Pick::Os | Pick::Backspace | Pick::Theme | Pick::Menu => unreachable!(),
             Pick::Host => (
                 self.t("SSH 主机", "SSH host"),
                 self.t("请选择主机", "Select a host"),
@@ -142,13 +156,15 @@ impl Panel {
                 "host",
             ),
         };
+        let allow_jump = which == Pick::Jump && !d.is_jump_source(all);
         let options = all.iter().filter(|r| {
             matches!(
                 (which, &r.data),
                 (Pick::Group, Data::Group(_))
                     | (Pick::Identity, Data::Identity(_))
+                    | (Pick::Startup, Data::Snippet(_))
                     | (Pick::Host, Data::Host(_))
-            )
+            ) || (allow_jump && d.valid_jump(r))
         });
         let selected = id
             .as_ref()
@@ -164,16 +180,22 @@ impl Panel {
         let symbol = match which {
             Pick::Group => I::FolderOpen,
             Pick::Identity => I::KeyRound,
-            Pick::Host => I::Server,
+            Pick::Host | Pick::Jump => I::Server,
+            Pick::Startup => I::Terminal,
+            _ => unreachable!(),
         };
         let mut result = column().gap_1().child(hint(label)).child(
             row()
                 .id(key)
-                .rounded_md()
-                .bg(rgb(BASE))
-                .h(px(34.))
+                .rounded(px(9.))
+                .bg(rgb(if which == Pick::Host {
+                    BASE
+                } else {
+                    host::CARD
+                }))
+                .h(px(36.))
                 .border_1()
-                .border_color(rgb(if open { BLUE } else { RAISED }))
+                .border_color(rgb(if open { BLUE } else { host::LINE }))
                 .px_3()
                 .cursor_pointer()
                 .hover(|s| s.border_color(rgb(0x5377ad)).bg(rgb(0x20283a)))
@@ -206,7 +228,11 @@ impl Panel {
             choices = choices.child(
                 self.button(
                     format!("none-{key}"),
-                    placeholder,
+                    if which == Pick::Identity {
+                        self.t("使用密码或连接时询问", "Password or ask at login")
+                    } else {
+                        placeholder
+                    },
                     Action::Choose(which, None),
                     cx,
                 )
@@ -378,68 +404,7 @@ impl Panel {
             .flex_shrink_0();
         let label = self.t("名称", "Label");
         match self.page {
-            Page::Host(_) => {
-                let address = row()
-                    .items_end()
-                    .child(
-                        d.field("address", self.t("IP 或主机名", "IP or hostname"))
-                            .min_w_0()
-                            .flex_1(),
-                    )
-                    .child(d.field("port", self.t("端口", "Port")).w(px(74.)));
-                let general = column()
-                    .gap_3()
-                    .child(address)
-                    .child(d.field("label", self.t("名称", "Label")))
-                    .child(self.picker(d, Pick::Group, all, cx))
-                    .child(d.field("tags", self.t("标签（逗号分隔）", "Tags (comma-separated)")));
-                let mut login = card()
-                    .gap_3()
-                    .p_3()
-                    .child(
-                        row()
-                            .child(glyph(I::ShieldCheck, 16., SKY))
-                            .child(heading(self.t("SSH 认证", "SSH authentication"))),
-                    )
-                    .child(d.field("username", self.t("用户名", "Username")));
-                if !d.inline {
-                    login = login.child(self.picker(d, Pick::Identity, all, cx));
-                }
-                let toggle = if d.inline {
-                    self.t("选择已有身份", "Use existing identity")
-                } else {
-                    self.t("新建身份", "New identity")
-                };
-                login = login.child(
-                    self.button("inline", toggle, Action::ToggleInline, cx)
-                        .icon(if d.inline {
-                            IconName::ChevronLeft
-                        } else {
-                            IconName::Plus
-                        })
-                        .ghost(),
-                );
-                if d.inline {
-                    let inline = column()
-                        .gap_3()
-                        .border_t_1()
-                        .border_color(rgb(RAISED))
-                        .pt_3()
-                        .child(d.field(
-                            "identity-name",
-                            self.t(
-                                "身份名称（默认使用主机名）",
-                                "Identity name (defaults to host)",
-                            ),
-                        ))
-                        .child(self.auth_editor(d, cx));
-                    login = login.child(reveal("new-identity", inline));
-                }
-                body = body
-                    .child(general)
-                    .child(login)
-                    .child(d.multiline(self.t("备注", "Notes"), 72.));
-            }
+            Page::Host(_) => return self.host_editor(d, all, cx),
             Page::Group(_) => {
                 body = body.child(d.field("label", self.t("分组名称", "Group name")));
             }
@@ -832,7 +797,12 @@ impl Panel {
             .border_t_1()
             .border_color(rgb(RAISED))
             .flex_shrink_0();
-        if let Some(old) = &d.original {
+        if matches!(self.page, Page::Host(_)) {
+            buttons = buttons
+                .bg(rgb(host::CARD))
+                .border_color(rgb(host::LINE))
+                .p(px(15.));
+        } else if let Some(old) = &d.original {
             buttons = buttons.child(
                 self.button(
                     "delete",
@@ -865,13 +835,11 @@ impl Panel {
         let save = self.button("save", self.t("保存", "Save"), Action::Save(false), cx);
         if matches!(self.page, Page::Host(_)) {
             buttons.child(save).child(
-                self.button(
-                    "connect",
-                    self.t("保存并连接", "Connect"),
-                    Action::Save(true),
-                    cx,
-                )
-                .primary(),
+                self.button("connect", self.t("连接", "Connect"), Action::Save(true), cx)
+                    .primary()
+                    .w(px(108.))
+                    .h(px(36.))
+                    .rounded(px(9.)),
             )
         } else {
             buttons.child(save.primary())
@@ -937,7 +905,15 @@ impl Render for Panel {
                         p.run(action, w, cx);
                     })),
             );
-        root = root.child(header);
+        root = if matches!(self.page, Page::Host(_)) {
+            root.bg(rgb(0x1c2031))
+                .border_color(rgb(0x1c2031))
+                .text_size(px(14.))
+                .text_color(rgb(0xffffff))
+                .child(self.host_header(cx))
+        } else {
+            root.child(header)
+        };
         let mut all = match self.records() {
             Ok(v) => v,
             Err(message) => return root.child(hint(message).p_4().text_color(rgb(DANGER))),
@@ -1075,3 +1051,5 @@ impl Draft {
         )
     }
 }
+
+use termferry_icons::palette::ui_rgb as rgb;

@@ -7,6 +7,7 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
+termferry-icons = { path = "../icons" }
 termferry-model = { path = "../model" }
 termferry-vault = { path = "../vault" }
 gpui-kit = "=1.1.0"
