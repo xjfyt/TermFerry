@@ -252,7 +252,9 @@ impl Panel {
         let logs = self.page == Page::Logs;
         let flat = self.list || logs;
         let inset = if width < 500. { 12. } else { 30. };
-        let tile_width = if matches!(self.page, Page::Snippets | Page::Forwards) {
+        let tile_width = if self.page == Page::KnownHosts {
+            505.
+        } else if matches!(self.page, Page::Snippets | Page::Forwards) {
             310.
         } else {
             256.
@@ -413,12 +415,17 @@ impl Panel {
                     .child(labels)
                     .child(hint(description).min_w_0().flex_basis(px(290.)).truncate());
             } else {
-                let subtitle = if self.page == Page::KnownHosts {
-                    self.t("主机指纹", "Host fingerprint").to_owned()
+                if self.page == Page::KnownHosts {
+                    // Fingerprints must stay fully visible for manual comparison.
+                    labels = labels.child(
+                        div()
+                            .text_size(px(12.))
+                            .text_color(rgb(MUTED))
+                            .child(description),
+                    );
                 } else {
-                    description
-                };
-                labels = labels.child(hint(subtitle).text_size(px(11.)).truncate());
+                    labels = labels.child(hint(description).text_size(px(11.)).truncate());
+                }
                 tile = tile.child(labels);
             }
             match &r.data {
@@ -493,10 +500,7 @@ impl Panel {
                     .group_hover("tile", |s| s.visible()),
                 );
             }
-            let mut entry = column().min_w_0().gap_0().child(tile);
-            if let Data::KnownHost(h) = &r.data {
-                entry = entry.child(div().px_2().py_1().text_xs().child(h.fingerprint.clone()));
-            }
+            let entry = column().min_w_0().gap_0().child(tile);
             push(section, entry);
         }
         let mut content = column().gap(px(13.)).px(px(inset)).py(px(20.)).w_full();

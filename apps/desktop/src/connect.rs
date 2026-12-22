@@ -190,7 +190,7 @@ impl Request {
             "{}",
             tr(
                 zh,
-                "存在冲突指纹，请核对已知主机",
+                "指纹冲突，请从命令面板打开「主机指纹」核对",
                 "Conflicting host keys. Review Known Hosts."
             )
         );

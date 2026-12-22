@@ -1,15 +1,13 @@
-<svg viewBox="0 0 1024 1024" xmlns="http://www.w3.org/2000/svg" width="1024" height="1024">
-  <defs>
-    <linearGradient id="sea" x2="0.75" y2="1">
-      <stop stop-color="#354361"/><stop offset="1" stop-color="#10162c"/>
-    </linearGradient>
-    <linearGradient id="bow" x1="0" y1=".2" x2="1" y2=".7">
-      <stop stop-color="#47e3dc"/><stop offset="1" stop-color="#3989ff"/>
-    </linearGradient>
-  </defs>
-  <rect x="56" y="56" width="912" height="912" rx="215" fill="url(#sea)"/>
-  <rect x="60" y="60" width="904" height="904" rx="211" fill="none" stroke="#98b8ee" stroke-width="8" opacity=".16"/>
-  <path fill="#f3f8ff" d="M280 294q-25-24-1-51l18-20q23-25 50-3l219 183q29 26-1 53L346 637q-27 23-52-4l-16-18q-24-29 2-51l161-135z"/>
-  <path fill="url(#bow)" d="M180 708h281l160-132h210l-116 163q-39 55-98 55H306q-48 0-80-38z"/>
-  <path fill="#79fff2" d="M623 575h207L463 708z"/>
+<svg width="1024" height="1024" viewBox="0 0 1024 1024" xmlns="http://www.w3.org/2000/svg">
+<title>TermFerry · Orbit</title>
+<defs>
+<linearGradient id="x" x1=".4" y1="0" x2=".6" y2="1"><stop stop-color="#2D3367"/><stop offset="1" stop-color="#0F112E"/></linearGradient>
+<linearGradient id="w" x1=".5" y1=".1" x2=".5" y2="1"><stop stop-color="#FFFFFF"/><stop offset=".55" stop-color="#EBEFFB"/><stop offset="1" stop-color="#B5C2DB"/></linearGradient>
+<linearGradient id="a" gradientUnits="userSpaceOnUse" x1="430" y1="520" x2="580" y2="770"><stop stop-color="#C6C5FF"/><stop offset="1" stop-color="#8F9BFF"/></linearGradient>
+<linearGradient id="rim" x1="0" y1="0" x2="0" y2="1"><stop stop-color="#FFFFFF" stop-opacity=".2"/><stop offset=".65" stop-color="#FFFFFF" stop-opacity="0"/><stop offset="1" stop-color="#000000" stop-opacity=".35"/></linearGradient>
+</defs>
+<path fill="url(#x)" stroke="url(#rim)" stroke-width="6" d="M512 68C725 68 832 68 894 130S956 299 956 512S956 832 894 894S725 956 512 956S192 956 130 894S68 725 68 512S68 192 130 130S299 68 512 68Z"/>
+<g fill="none" stroke="url(#w)" stroke-width="62" stroke-linecap="round" stroke-linejoin="round"><path d="M776 405A284 284 0 1 0 776 619"/>
+<path d="M408 425L515 512L408 599" stroke-width="61"/><path d="M584 599H690" stroke="url(#a)" stroke-width="59"/>
+<circle r="38" cx="799" cy="512" fill="url(#a)" stroke="none"/></g>
 </svg>

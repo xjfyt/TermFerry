@@ -81,6 +81,7 @@ impl Desktop {
             |name_zh: &'static str, name_en: &'static str, icon, keys: &str, action| {
                 let aliases = match &action {
                     Launch::View(View::Settings) => "settings account synchronization 账户 同步",
+                    Launch::Page(Page::KnownHosts) => "known hosts 已知主机 指纹",
                     Launch::Page(Page::Keys) => "identity identities key 密钥",
                     Launch::Page(Page::Host(None)) => "add server 添加 服务器",
                     Launch::Page(Page::Import) => "config ssh_config",
@@ -140,8 +141,8 @@ impl Desktop {
                 Launch::Page(Page::Forwards),
             );
             command(
-                "已知主机",
-                "Known hosts",
+                "主机指纹",
+                "Host fingerprints",
                 I::ShieldCheck,
                 "",
                 Launch::Page(Page::KnownHosts),
