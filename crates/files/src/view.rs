@@ -1,4 +1,18 @@
 use super::*;
+
+mod menu;
+mod navigation;
+
+#[derive(Default)]
+pub(super) struct ViewState {
+    fraction: Option<f32>,
+    host: Option<String>,
+    search: [bool; 2],
+    edit: Option<(Side, usize)>,
+    menu: Option<menu::Menu>,
+    history: [navigation::History; 2],
+}
+
 use gpui_kit::{assets::IconName as I, component::input::Input, prelude::FluentBuilder};
 use std::{ops::Range, time::Duration};
 
@@ -94,7 +108,7 @@ fn btn(id: impl Into<ElementId>, name: I, label: &'static str) -> Stateful<Div> 
     button_base(id, name, label, TEXT)
         .cursor_pointer()
         .hover(|s| s.bg(rgb(RAISED)))
-        .active(|s| s.bg(rgb(SELECTED)))
+        .active(|s| s.bg(rgb(SELECTED)).relative().top(px(1.)).opacity(0.84))
 }
 
 fn tool(id: &'static str, name: I, label: &'static str, compact: bool) -> Stateful<Div> {
@@ -152,11 +166,11 @@ fn modified(ns: u64) -> String {
 }
 
 #[derive(Clone)]
-struct DragFile {
-    side: Side,
-    folder: String,
-    name: String,
-    serial: usize,
+pub(super) struct DragFile {
+    pub(super) side: Side,
+    pub(super) folder: String,
+    pub(super) name: String,
+    pub(super) serial: usize,
 }
 impl Render for DragFile {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
@@ -176,6 +190,33 @@ impl Render for DragFile {
 impl Files {
     fn render_picker(&self, cx: &mut Context<Self>) -> AnyElement {
         let query = self.remote.filter.read(cx).value().to_lowercase();
+        if !self.connecting
+            && !self.view.search[Side::Remote as usize]
+            && query.is_empty()
+            && !self.hosts.is_empty()
+        {
+            return enter(
+                "choose-remote",
+                col()
+                    .flex_1()
+                    .items_center()
+                    .justify_center()
+                    .gap_3()
+                    .child(emblem(I::Network))
+                    .child(
+                        primary(
+                            "choose-host",
+                            I::ChevronDown,
+                            self.tr("选择主机", "Select host"),
+                            false,
+                        )
+                        .on_click(
+                            cx.listener(|this, _, w, cx| this.start_filter(Side::Remote, w, cx)),
+                        ),
+                    ),
+            )
+            .into_any_element();
+        }
         let hosts = self
             .hosts
             .iter()
@@ -186,14 +227,12 @@ impl Files {
                 let id = h.id.clone();
                 row()
                     .id(format!("host-{id}"))
-                    .p_3()
-                    .rounded(px(12.))
+                    .px_3()
+                    .py_2()
+                    .rounded(px(10.))
                     .gap_3()
-                    .bg(rgb(PANEL))
-                    .border_1()
-                    .border_color(rgb(BORDER))
-                    .hover(|s| s.bg(rgb(RAISED)).border_color(rgb(PRIMARY)))
-                    .active(|s| s.bg(rgb(SELECTED)))
+                    .hover(|s| s.bg(rgb(PANEL)))
+                    .active(|s| s.bg(rgb(SELECTED)).relative().top(px(1.)).opacity(0.84))
                     .cursor_pointer()
                     .child(termferry_icons::badge(&h.icon, 32.))
                     .child(
@@ -249,7 +288,7 @@ impl Files {
                 .child(
                     col()
                         .id("host-list")
-                        .gap_2()
+                        .gap_1()
                         .flex_1()
                         .overflow_y_scroll()
                         .children(hosts),
@@ -264,219 +303,6 @@ impl Files {
             panel,
         )
         .into_any_element()
-    }
-
-    fn render_header(&self, side: Side, compact: bool, cx: &mut Context<Self>) -> Div {
-        let pane = self.pane(side);
-        let local = side == Side::Local;
-        let name = if local {
-            self.tr("本地", "Local").into()
-        } else {
-            self.hosts
-                .iter()
-                .find(|h| self.host_id.as_ref() == Some(&h.id))
-                .map(|h| h.label.clone())
-                .unwrap_or_else(|| self.tr("远端", "Remote").into())
-        };
-        let picker = !local && self.session.is_none();
-        let filter = Input::new(&pane.filter)
-            .rounded(px(9.))
-            .cleanable(true)
-            .prefix(tinted(I::Search, MUTED, 15.));
-        let mut header = col()
-            .flex_shrink_0()
-            .p_3()
-            .gap_2()
-            .bg(rgb(PANEL))
-            .border_b_1()
-            .border_color(rgb(BORDER));
-        let mut line = row()
-            .child(
-                if let Some(h) = self
-                    .hosts
-                    .iter()
-                    .find(|h| !local && self.host_id.as_ref() == Some(&h.id))
-                {
-                    termferry_icons::badge(&h.icon, 22.).into_any_element()
-                } else {
-                    tinted(if local { I::HardDrive } else { I::Network }, BLUE, 18.)
-                },
-            )
-            .child(
-                div()
-                    .min_w_0()
-                    .flex_1()
-                    .truncate()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child(name),
-            );
-        if !picker {
-            if !local {
-                let connected = self.session.as_ref().is_some_and(|s| !s.is_closed());
-                line = line
-                    .child(div().rounded_full().size(px(7.)).bg(rgb(if connected {
-                        OK
-                    } else {
-                        AMBER
-                    })))
-                    .child(
-                        tool(
-                            "disconnect",
-                            I::Close,
-                            self.tr("切换主机", "Switch host"),
-                            compact,
-                        )
-                        .on_click(cx.listener(|this, _, w, cx| this.disconnect(w, cx))),
-                    );
-            }
-            let folder = pane.listing.path.clone();
-            line = line.child(
-                tool(
-                    "mkdir",
-                    I::FolderPlus,
-                    self.tr("新建文件夹", "New folder"),
-                    compact,
-                )
-                .on_click(cx.listener(move |this, _, w, cx| {
-                    if this.pane(side).listing.path.is_empty() {
-                        return;
-                    }
-                    this.prompt = None;
-                    this.mkdir = Some(side);
-                    this.new_name.update(cx, |f, cx| {
-                        f.set_value("", w, cx);
-                        f.focus(w, cx)
-                    });
-                    cx.notify();
-                })),
-            );
-            header = header.child(line).child(
-                row()
-                    .gap_1()
-                    .child(
-                        tool("home", I::House, self.tr("主目录", "Home directory"), true).on_click(
-                            cx.listener(move |this, _, w, cx| {
-                                let path = if local {
-                                    std::env::home_dir()
-                                        .and_then(|p| p.into_os_string().into_string().ok())
-                                } else {
-                                    Some(".".to_owned())
-                                };
-                                if let Some(path) = path {
-                                    this.load(side, path, false, w, cx);
-                                }
-                            }),
-                        ),
-                    )
-                    .child(
-                        tool("up", I::ArrowUp, self.tr("上一级", "Parent folder"), true).on_click(
-                            cx.listener(move |this, _, w, cx| {
-                                if !folder.is_empty() {
-                                    this.load(side, side.parent(&folder), false, w, cx)
-                                }
-                            }),
-                        ),
-                    )
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .child(Input::new(&pane.path).rounded(px(9.))),
-                    )
-                    .when(!pane.listing.path.is_empty(), |line| {
-                        line.child(
-                            btn("copy-path", I::Copy, "")
-                                .tooltip(hint(format!(
-                                    "{} · {}",
-                                    self.tr("复制路径", "Copy path"),
-                                    pane.listing.path
-                                )))
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    let path = this.pane(side).listing.path.clone();
-                                    cx.write_to_clipboard(ClipboardItem::new_string(path));
-                                    if !this.busy() && this.retry.is_none() {
-                                        this.status =
-                                            this.tr("目录路径已复制", "Folder path copied").into();
-                                        cx.notify();
-                                    }
-                                })),
-                        )
-                    })
-                    .child(
-                        tool(
-                            "reload",
-                            if pane.loading {
-                                I::LoaderCircle
-                            } else {
-                                I::RefreshCw
-                            },
-                            self.tr("刷新目录", "Refresh folder"),
-                            true,
-                        )
-                        .on_click(cx.listener(move |this, _, w, cx| this.reload(side, w, cx))),
-                    ),
-            );
-        } else {
-            header = header.child(line)
-        }
-        let filter_label = if picker {
-            self.tr("搜索主机", "Search hosts")
-        } else {
-            self.tr("筛选", "Filter")
-        };
-        header = header.child(
-            row()
-                .child(muted().flex_shrink_0().child(filter_label))
-                .child(div().flex_1().min_w_0().child(filter))
-                .when(!picker, |line| {
-                    line.child(
-                        tool(
-                            "hidden",
-                            if self.show_hidden { I::Eye } else { I::EyeOff },
-                            if self.show_hidden {
-                                self.tr("不显示隐藏项", "Hide hidden files")
-                            } else {
-                                self.tr("显示隐藏项", "Show hidden files")
-                            },
-                            compact,
-                        )
-                        .when(self.show_hidden, |s| s.bg(rgb(SELECTED)))
-                        .on_click(cx.listener(|this, _, _, cx| this.toggle_hidden(cx))),
-                    )
-                }),
-        );
-        if self.mkdir == Some(side) {
-            header = header.child(
-                row()
-                    .child(
-                        div()
-                            .min_w_0()
-                            .flex_1()
-                            .child(Input::new(&self.new_name).rounded(px(9.))),
-                    )
-                    .child(
-                        btn(
-                            "save-folder",
-                            I::Check,
-                            self.tr("创建并打开", "Create & open"),
-                        )
-                        .on_click(cx.listener(|this, _, w, cx| this.create_folder(w, cx))),
-                    )
-                    .child(
-                        tool(
-                            "abort-folder",
-                            I::Close,
-                            self.tr("取消新建", "Cancel new folder"),
-                            true,
-                        )
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.mkdir = None;
-                            cx.notify()
-                        })),
-                    ),
-            );
-        }
-        header
     }
 
     fn render_entry(
@@ -512,11 +338,18 @@ impl Files {
             _ => "—".into(),
         };
         let timestamp = modified(meta.modified);
+        let mode = meta
+            .mode
+            .map(|bits| format!("   ·   {:04o}", bits & 0o7777))
+            .unwrap_or_default();
         let selected = pane.selected == Some(i);
         let detail_color = if selected { TEXT } else { MUTED };
         row()
             .id(("file", i))
-            .tooltip(hint(format!("{name}   ·   {amount}   ·   {timestamp}")))
+            .group("file-row")
+            .tooltip(hint(format!(
+                "{name}   ·   {amount}   ·   {timestamp}{mode}"
+            )))
             .w_full()
             .h(px(36.))
             .px_2()
@@ -527,8 +360,18 @@ impl Files {
             .when(enabled, |s| {
                 s.cursor_pointer()
                     .when(!selected, |s| s.hover(|s| s.bg(rgb(PANEL))))
-                    .active(|s| s.bg(rgb(SELECTED)))
+                    .active(|s| s.bg(rgb(SELECTED)).relative().top(px(1.)).opacity(0.84))
                     .on_drag(drag, |d, _, _, cx| cx.new(|_| d.clone()))
+                    .external_drag_payload(self.payload(cx))
+                    .on_mouse_down(
+                        MouseButton::Right,
+                        cx.listener(move |this, e: &MouseDownEvent, w, cx| {
+                            if this.pane(side).serial == serial {
+                                cx.stop_propagation();
+                                this.open_menu(side, Some(i), e.position, w, cx);
+                            }
+                        }),
+                    )
                     .on_click(cx.listener(move |this, e: &ClickEvent, w, cx| {
                         if this.pane(side).serial != serial {
                             return;
@@ -564,6 +407,31 @@ impl Files {
                         timestamp
                     }),
             )
+            .child(div().w(px(24.)).flex_shrink_0().when(enabled, |cell| {
+                cell.child(
+                    tool(
+                        "file-options",
+                        I::Ellipsis,
+                        self.tr("文件操作", "File actions"),
+                        true,
+                    )
+                    .size(px(24.))
+                    .when(!selected, |button| {
+                        button
+                            .opacity(0.)
+                            .group_hover("file-row", |s| s.opacity(1.))
+                    })
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .on_click(cx.listener(
+                        move |this, e: &ClickEvent, w, cx| {
+                            cx.stop_propagation();
+                            if this.pane(side).serial == serial {
+                                this.open_menu(side, Some(i), e.position(), w, cx);
+                            }
+                        },
+                    )),
+                )
+            }))
             .into_any_element()
     }
 
@@ -596,13 +464,12 @@ impl Files {
         let count = matches.len();
         let mut headings = row()
             .px_3()
-            .bg(rgb(PANEL))
             .text_size(px(12.))
             .text_color(rgb(MUTED))
             .mb_1()
             .border_b_1()
             .border_color(rgb(BORDER))
-            .h(px(34.))
+            .h(px(31.))
             .flex_shrink_0();
         for (sort, name, width) in [
             (Sort::Name, self.tr("名称", "Name"), 0.),
@@ -623,10 +490,13 @@ impl Files {
                 .rounded(px(7.))
                 .cursor_pointer()
                 .hover(|s| s.bg(rgb(RAISED)).text_color(rgb(TEXT)))
-                .active(|s| s.bg(rgb(SELECTED)))
+                .active(|s| s.bg(rgb(SELECTED)).relative().top(px(1.)).opacity(0.84))
                 .when(width == 0., |s| s.flex_1())
                 .when(width > 0., |s| s.w(px(width)).justify_end())
                 .child(name)
+                .when(sort == Sort::Name && !compact, |s| {
+                    s.child(muted().child(count.to_string()))
+                })
                 .when(pane.sort == sort, |s| {
                     s.text_color(rgb(BLUE)).child(tinted(
                         if pane.reverse {
@@ -688,48 +558,7 @@ impl Files {
             .into_any_element()
         };
         let skipped = pane.listing.skipped;
-        let mut footer = if self.zh {
-            format!("{count} 项")
-        } else {
-            format!("{count} items")
-        };
-        if skipped > 0 {
-            footer += &format!(" · {skipped} {}", self.tr("项不可用", "unavailable"));
-        }
-        let selected = pane.selected.filter(|&i| i < entries.len());
-        if let Some(i) = selected
-            && let Some(perms) = entries[i].meta.mode
-        {
-            footer += &format!(" · {:04o}", perms & 0o7777);
-        }
-        let upload = side == Side::Local;
-        let destination = self.pane(side.other());
-        let reason = if self.session.is_none() || destination.listing.path.is_empty() {
-            Some(self.tr("请先选择目标目录", "Select a destination folder first"))
-        } else if pane.loading || destination.loading || self.working {
-            Some(self.tr("请等待操作完成", "Wait for the current action to finish"))
-        } else if selected.is_none() {
-            Some(self.tr("请选择文件或文件夹", "Select a file or folder"))
-        } else {
-            None
-        };
-        let (arrow, label) = if upload {
-            (I::ArrowRight, self.tr("上传", "Upload"))
-        } else {
-            (I::ArrowLeft, self.tr("下载", "Download"))
-        };
-        let send = if let Some(reason) = reason {
-            button_base("send", arrow, label, MUTED)
-                .bg(rgb(RAISED))
-                .tooltip(hint(reason))
-        } else {
-            primary("send", arrow, label, false).on_click(cx.listener(move |this, _, w, cx| {
-                let pane = this.pane(side);
-                if let Some(e) = pane.selected.and_then(|i| pane.listing.entries.get(i)) {
-                    this.enqueue(side, pane.listing.path.clone(), e.name.clone(), w, cx)
-                }
-            }))
-        };
+        headings = headings.child(div().w(px(24.)).flex_shrink_0());
         col()
             .flex_1()
             .child(headings)
@@ -737,51 +566,14 @@ impl Files {
                 ("directory", pane.serial * 2 + usize::from(pane.loading)),
                 div().flex_1().min_h_0().px_1().child(list),
             ))
-            .child(
-                row()
-                    .bg(rgb(PANEL))
-                    .h(px(46.))
-                    .border_t_1()
-                    .border_color(rgb(BORDER))
-                    .px_3()
-                    .flex_shrink_0()
-                    .child(muted().flex_1().min_w_0().child(footer))
-                    .when(
-                        selected.is_some()
-                            && !pane.loading
-                            && !self.busy()
-                            && self.retry.is_none()
-                            && self.prompt.is_none(),
-                        |bar| {
-                            bar.when(
-                                upload
-                                    && selected.is_some_and(|i| entries[i].meta.kind == Kind::File),
-                                |bar| {
-                                    bar.child(
-                                        tool(
-                                            "open",
-                                            I::ExternalLink,
-                                            self.tr("打开方式", "Open with"),
-                                            compact,
-                                        )
-                                        .on_click(
-                                            cx.listener(move |this, _, w, cx| {
-                                                this.ask(side, false, w, cx)
-                                            }),
-                                        ),
-                                    )
-                                },
-                            )
-                            .child(
-                                tool("delete", I::Trash, self.tr("删除", "Delete"), compact)
-                                    .on_click(cx.listener(move |this, _, w, cx| {
-                                        this.ask(side, true, w, cx)
-                                    })),
-                            )
-                        },
-                    )
-                    .child(send),
-            )
+            .when(skipped > 0, |list| {
+                list.child(
+                    muted()
+                        .px_3()
+                        .py_1()
+                        .child(format!("{skipped} {}", self.tr("项不可用", "unavailable"))),
+                )
+            })
             .into_any_element()
     }
 
@@ -795,12 +587,16 @@ impl Files {
                 "remote-files"
             })
             .flex_1()
+            .flex_grow(if side == Side::Local {
+                self.view.fraction.unwrap_or(0.5)
+            } else {
+                1. - self.view.fraction.unwrap_or(0.5)
+            })
             .h_full()
             .overflow_hidden()
             .bg(rgb(BG))
             .border_1()
-            .border_color(rgb(BORDER))
-            .rounded(px(15.))
+            .border_color(rgba(0))
             .child(self.render_header(side, compact, cx));
         if let Some(e) = &pane.error {
             panel = panel.child(
@@ -888,7 +684,13 @@ impl Files {
     }
 
     fn render_status(&self, cx: &mut Context<Self>) -> Div {
-        let mut bar = row().px_3().flex_shrink_0().min_h(px(46.));
+        let mut bar = row()
+            .px_3()
+            .flex_shrink_0()
+            .min_h(px(42.))
+            .bg(rgb(PANEL))
+            .border_t_1()
+            .border_color(rgb(BORDER));
         if let Some(active) = &self.current {
             if let Some((name, allow, _)) = &active.conflict {
                 bar = bar
@@ -990,6 +792,18 @@ impl Files {
                     },
                 )),
             );
+        } else if let Some(active) = &self.export {
+            bar = bar
+                .child(muted().flex_1().truncate().child(active.label.clone()))
+                .child(
+                    btn("cancel-export", I::X, self.tr("取消", "Cancel")).on_click(cx.listener(
+                        |this, _, _, _| {
+                            if let Some(e) = &this.export {
+                                e.cancel.cancel()
+                            }
+                        },
+                    )),
+                );
         } else if self.retry.is_some() {
             bar = bar
                 .child(
@@ -1019,31 +833,49 @@ impl Files {
                     )),
                 );
         } else {
-            let text = if self.status.is_empty() {
-                self.tr(
-                    "双击文件传输，双击目录打开，也可在两栏间拖动。",
-                    "Double-click a file to transfer or a folder to open. Drag between panes.",
+            bar = bar
+                .child(tinted(I::Info, MUTED, 14.))
+                .child(
+                    muted()
+                        .flex_1()
+                        .id("file-status")
+                        .tooltip(hint(self.status.clone()))
+                        .child(self.status.clone()),
                 )
-                .to_string()
-            } else {
-                self.status.clone()
-            };
-            bar = bar.child(tinted(I::Info, MUTED, 14.)).child(
-                muted()
-                    .id("file-status")
-                    .tooltip(hint(text.clone()))
-                    .child(text),
-            );
+                .child(
+                    tool("close-status", I::Close, self.tr("关闭", "Close"), true).on_click(
+                        cx.listener(|this, _, _, cx| {
+                            this.status.clear();
+                            cx.notify();
+                        }),
+                    ),
+                );
         }
         bar
     }
 }
 
+#[derive(Clone)]
+struct Divider;
+impl Render for Divider {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+    }
+}
 impl Render for Files {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let compact = window.viewport_size().width < px(860.);
+        self.observe_paths();
+        let width = window.viewport_size().width;
+        let min = (px(320.) / width.max(px(1.))).min(0.5);
+        let f = self.view.fraction.unwrap_or(0.5).clamp(min, 1. - min);
+        self.view.fraction = Some(f);
+        let status = self.current.is_some()
+            || self.export.is_some()
+            || self.retry.is_some()
+            || !self.status.is_empty();
         col()
             .size_full()
+            .on_drag_move(cx.listener(Self::drag_out))
             .text_color(rgb(TEXT))
             .bg(rgb(BG))
             .text_size(px(13.))
@@ -1053,28 +885,58 @@ impl Render for Files {
                     .min_h_0()
                     .flex_1()
                     .w_full()
-                    .px_3()
-                    .pt_3()
-                    .gap_3()
-                    .child(self.render_pane(Side::Local, compact, cx))
-                    .child(self.render_pane(Side::Remote, compact, cx)),
+                    .on_drag_move(cx.listener(|this, event: &DragMoveEvent<Divider>, _, cx| {
+                        let width = event.bounds.size.width;
+                        if width <= px(0.) {
+                            return;
+                        }
+                        let min = (px(320.) / width).min(0.5);
+                        let value = (event.event.position.x - event.bounds.origin.x) / width;
+                        this.view.fraction = Some(value.clamp(min, 1. - min));
+                        cx.notify();
+                    }))
+                    .child(self.render_pane(Side::Local, width * f < px(430.), cx))
+                    .child(
+                        div()
+                            .id("sftp-divider")
+                            .w(px(7.))
+                            .flex_shrink_0()
+                            .h_full()
+                            .flex()
+                            .justify_center()
+                            .cursor(CursorStyle::ResizeLeftRight)
+                            .hover(|s| s.bg(rgb(RAISED)))
+                            .active(|s| s.bg(rgb(BLUE)))
+                            .on_drag(Divider, |_, _, _, cx| cx.new(|_| Divider))
+                            .on_click(cx.listener(|this, e: &ClickEvent, _, cx| {
+                                if e.click_count() >= 2 {
+                                    this.view.fraction = None;
+                                    cx.notify();
+                                }
+                            }))
+                            .child(div().w(px(1.)).h_full().bg(rgb(BORDER))),
+                    )
+                    .child(self.render_pane(Side::Remote, width * (1. - f) < px(430.), cx)),
             )
-            .child(enter(
-                if self
-                    .current
-                    .as_ref()
-                    .is_some_and(|job| job.conflict.is_some())
-                {
-                    "sftp-conflict"
-                } else if self.current.is_some() {
-                    "sftp-active"
-                } else if self.retry.is_some() {
-                    "sftp-retry"
-                } else {
-                    "sftp-ready"
-                },
-                self.render_status(cx),
-            ))
+            .when(status, |bar| {
+                bar.child(enter(
+                    if self
+                        .current
+                        .as_ref()
+                        .is_some_and(|job| job.conflict.is_some())
+                    {
+                        "sftp-conflict"
+                    } else if self.current.is_some() || self.export.is_some() {
+                        "sftp-active"
+                    } else if self.retry.is_some() {
+                        "sftp-retry"
+                    } else {
+                        "sftp-ready"
+                    },
+                    self.render_status(cx),
+                ))
+            })
+            .children(self.render_menu())
     }
 }
 
