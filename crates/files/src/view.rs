@@ -1,13 +1,15 @@
 use super::*;
 use gpui_kit::{assets::IconName as I, component::input::Input, prelude::FluentBuilder};
-use std::ops::Range;
+use std::{ops::Range, time::Duration};
 
-const BG: u32 = 0x1c2031;
-const PANEL: u32 = 0x282c3e;
-const RAISED: u32 = 0x3c4256;
-const TEXT: u32 = 0xeff1fb;
-const MUTED: u32 = 0xa4acc5;
-const BLUE: u32 = 0x91caff;
+const BG: u32 = 0x151821;
+const PANEL: u32 = 0x1c202c;
+const RAISED: u32 = 0x242a39;
+const TEXT: u32 = 0xe8edf7;
+const MUTED: u32 = 0x99a6bf;
+const BLUE: u32 = 0x86b6ff;
+const PRIMARY: u32 = 0x307cf3;
+const BORDER: u32 = 0x303747;
 const AMBER: u32 = 0xf8bd7a;
 const OK: u32 = 0x83ddc1;
 
@@ -17,12 +19,48 @@ fn col() -> Div {
 fn row() -> Div {
     div().flex().items_center().min_w_0().gap_2()
 }
-fn icon(name: I) -> impl IntoElement {
-    svg()
+fn icon(name: I) -> AnyElement {
+    tinted(name, TEXT, 16.)
+}
+fn tinted(name: I, color: u32, edge: f32) -> AnyElement {
+    let image = svg()
         .path(name.path())
-        .text_color(rgb(TEXT))
-        .size(px(16.))
-        .flex_shrink_0()
+        .text_color(rgb(color))
+        .size(px(edge))
+        .flex_shrink_0();
+    if name == I::LoaderCircle {
+        return image
+            .with_animation(
+                "sftp-spinner",
+                Animation::new(Duration::from_millis(840))
+                    .repeat_synced()
+                    .with_max_fps(30.),
+                |svg, t| svg.with_transformation(Transformation::rotate(percentage(t))),
+            )
+            .into_any_element();
+    }
+    image.into_any_element()
+}
+
+// Transitions are keyed to the navigation state, not to progress frames or
+// individual rows. GPUI applies the final state immediately for reduced motion.
+fn enter(id: impl Into<ElementId>, content: Div) -> impl IntoElement {
+    content.relative().with_animation(
+        id,
+        Animation::new(Duration::from_millis(170)).with_easing(|x| 1. - (1. - x).powi(3)),
+        |el, t| el.opacity(t).top(px(5. * (1. - t))),
+    )
+}
+
+fn emblem(name: I) -> Div {
+    row()
+        .size(px(54.))
+        .justify_center()
+        .rounded(px(16.))
+        .bg(rgb(RAISED))
+        .border_1()
+        .border_color(rgb(BORDER))
+        .child(tinted(name, BLUE, 25.))
 }
 fn btn(id: impl Into<ElementId>, name: I, label: &'static str) -> Stateful<Div> {
     row()
@@ -32,7 +70,8 @@ fn btn(id: impl Into<ElementId>, name: I, label: &'static str) -> Stateful<Div> 
         .rounded(px(7.))
         .px_2()
         .h(px(30.))
-        .hover(|s| s.bg(rgba(0xffffff18)))
+        .hover(|s| s.bg(rgba(0xffffff11)))
+        .active(|s| s.bg(rgba(0x307cf333)))
         .child(icon(name))
         .when(!label.is_empty(), |s| s.child(label))
 }
@@ -79,7 +118,10 @@ impl Render for DragFile {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         row()
             .bg(rgb(RAISED))
+            .border_1()
+            .border_color(rgb(PRIMARY))
             .rounded_md()
+            .shadow_md()
             .p_2()
             .text_color(rgb(TEXT))
             .child(icon(I::File))
@@ -103,23 +145,24 @@ impl Files {
                     .p_3()
                     .rounded_lg()
                     .gap_3()
-                    .hover(|s| s.bg(rgb(PANEL)))
+                    .bg(rgb(PANEL))
+                    .border_1()
+                    .border_color(rgb(BORDER))
+                    .hover(|s| s.bg(rgb(RAISED)).border_color(rgb(PRIMARY)))
+                    .active(|s| s.bg(rgb(0x223c63)))
                     .cursor_pointer()
-                    .child(
-                        row()
-                            .p_2()
-                            .bg(rgb(RAISED))
-                            .rounded_md()
-                            .text_color(rgb(BLUE))
-                            .child(icon(I::HardDrive)),
-                    )
+                    .child(row().p_2().bg(rgb(RAISED)).rounded_md().child(tinted(
+                        I::Server,
+                        BLUE,
+                        17.,
+                    )))
                     .child(
                         col()
                             .flex_1()
                             .child(div().truncate().child(h.label.clone()))
                             .child(muted().child(h.address.clone())),
                     )
-                    .child(icon(I::ChevronRight))
+                    .child(tinted(I::ChevronRight, MUTED, 16.))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         if !this.connecting {
                             this.connecting = true;
@@ -135,15 +178,24 @@ impl Files {
             panel = panel
                 .items_center()
                 .justify_center()
-                .child(icon(I::LoaderCircle))
-                .child(self.tr("连接中…", "Connecting…"));
+                .gap_3()
+                .child(emblem(I::LoaderCircle))
+                .child(self.tr("正在连接主机…", "Connecting to host…"));
         } else if hosts.is_empty() {
             panel = panel
                 .items_center()
                 .justify_center()
-                .child(div().text_color(rgb(BLUE)).child(icon(I::Network)))
+                .gap_3()
+                .child(emblem(if self.hosts.is_empty() {
+                    I::Network
+                } else {
+                    I::Search
+                }))
                 .child(if self.hosts.is_empty() {
-                    self.tr("请先在保险库添加主机", "Add a host in Vaults first")
+                    self.tr(
+                        "请先在连接管理中添加主机",
+                        "Add a host in Connections first",
+                    )
                 } else {
                     self.tr("没有匹配的主机", "No matching hosts")
                 });
@@ -157,12 +209,21 @@ impl Files {
                 .child(
                     col()
                         .id("host-list")
+                        .gap_2()
                         .flex_1()
                         .overflow_y_scroll()
                         .children(hosts),
                 );
         }
-        panel.into_any_element()
+        enter(
+            if self.connecting {
+                "sftp-opening"
+            } else {
+                "sftp-choose"
+            },
+            panel,
+        )
+        .into_any_element()
     }
 
     fn render_header(&self, side: Side, cx: &mut Context<Self>) -> Div {
@@ -180,10 +241,20 @@ impl Files {
         let picker = !local && self.session.is_none();
         let filter = Input::new(&pane.filter)
             .cleanable(true)
-            .prefix(icon(I::Search));
-        let mut header = col().flex_shrink_0().p_3().gap_2().bg(rgb(PANEL));
+            .prefix(tinted(I::Search, MUTED, 15.));
+        let mut header = col()
+            .flex_shrink_0()
+            .p_3()
+            .gap_2()
+            .bg(rgb(PANEL))
+            .border_b_1()
+            .border_color(rgb(BORDER));
         let mut line = row()
-            .child(icon(if local { I::HardDrive } else { I::Network }))
+            .child(tinted(
+                if local { I::HardDrive } else { I::Network },
+                BLUE,
+                18.,
+            ))
             .child(
                 div()
                     .truncate()
@@ -310,10 +381,12 @@ impl Files {
             .h(px(34.))
             .px_3()
             .rounded_md()
-            .when(pane.selected == Some(i), |s| s.bg(rgb(0x344e72)))
+            .when(pane.selected == Some(i), |s| {
+                s.bg(rgb(0x223c63)).text_color(rgb(0xffffff))
+            })
             .when(enabled, |s| {
                 s.cursor_pointer()
-                    .hover(|s| s.bg(rgb(RAISED)))
+                    .when(pane.selected != Some(i), |s| s.hover(|s| s.bg(rgb(RAISED))))
                     .on_drag(drag, |d, _, _, cx| cx.new(|_| d.clone()))
                     .on_click(cx.listener(move |this, e: &ClickEvent, w, cx| {
                         if this.pane(side).serial != serial {
@@ -326,7 +399,7 @@ impl Files {
                         cx.notify();
                     }))
             })
-            .child(div().text_color(rgb(tint)).child(icon(shape)))
+            .child(tinted(shape, tint, 16.))
             .child(div().min_w_0().flex_1().truncate().child(name))
             .child(muted().w(px(78.)).text_right().child(amount))
             .child(
@@ -367,6 +440,9 @@ impl Files {
             .px_3()
             .text_size(px(12.))
             .text_color(rgb(MUTED))
+            .mb_1()
+            .border_b_1()
+            .border_color(rgb(BORDER))
             .h(px(34.))
             .flex_shrink_0();
         for (sort, name, width) in [
@@ -381,11 +457,15 @@ impl Files {
                 .when(width > 0., |s| s.w(px(width)).justify_end())
                 .child(name)
                 .when(pane.sort == sort, |s| {
-                    s.child(icon(if pane.reverse {
-                        I::ChevronDown
-                    } else {
-                        I::ChevronUp
-                    }))
+                    s.text_color(rgb(BLUE)).child(tinted(
+                        if pane.reverse {
+                            I::ChevronDown
+                        } else {
+                            I::ChevronUp
+                        },
+                        BLUE,
+                        13.,
+                    ))
                 })
                 .on_click(cx.listener(move |this, _, _, cx| {
                     let p = this.pane_mut(side);
@@ -411,7 +491,13 @@ impl Files {
                 .gap_2()
                 .flex_1()
                 .text_color(rgb(MUTED))
-                .child(icon(I::FolderOpen))
+                .child(emblem(if pane.loading {
+                    I::LoaderCircle
+                } else if !filter.is_empty() {
+                    I::Search
+                } else {
+                    I::FolderOpen
+                }))
                 .child(msg)
                 .into_any_element()
         } else {
@@ -447,11 +533,16 @@ impl Files {
         col()
             .flex_1()
             .child(headings)
-            .child(div().flex_1().min_h_0().px_1().child(list))
+            .child(enter(
+                ("directory", pane.serial * 2 + usize::from(pane.loading)),
+                div().flex_1().min_h_0().px_1().child(list),
+            ))
             .child(
                 row()
                     .bg(rgb(PANEL))
-                    .h(px(44.))
+                    .h(px(46.))
+                    .border_t_1()
+                    .border_color(rgb(BORDER))
                     .px_3()
                     .flex_shrink_0()
                     .child(muted().flex_1().child(footer))
@@ -465,7 +556,7 @@ impl Files {
                                 self.tr("下载", "Download")
                             },
                         )
-                        .bg(rgb(if selected.is_some() { 0x2186e6 } else { RAISED }))
+                        .bg(rgb(if selected.is_some() { PRIMARY } else { RAISED }))
                         .on_click(cx.listener(move |this, _, w, cx| {
                             let pane = this.pane(side);
                             if let Some(e) = pane.selected.and_then(|i| pane.listing.entries.get(i))
@@ -492,7 +583,8 @@ impl Files {
             .overflow_hidden()
             .bg(rgb(BG))
             .border_1()
-            .border_color(rgb(RAISED))
+            .border_color(rgb(BORDER))
+            .rounded(px(10.))
             .child(self.render_header(side, cx));
         if let Some(e) = &pane.error {
             panel = panel.child(
@@ -533,15 +625,11 @@ impl Files {
     }
 
     fn render_status(&self, cx: &mut Context<Self>) -> Div {
-        let mut bar = row()
-            .bg(rgb(0x23283a))
-            .px_3()
-            .flex_shrink_0()
-            .min_h(px(46.));
+        let mut bar = row().px_3().flex_shrink_0().min_h(px(46.));
         if let Some(active) = &self.current {
             if let Some((name, allow, _)) = &active.conflict {
                 bar = bar
-                    .child(div().text_color(rgb(AMBER)).child(icon(I::TriangleAlert)))
+                    .child(tinted(I::TriangleAlert, AMBER, 17.))
                     .child(
                         div()
                             .min_w_0()
@@ -601,12 +689,30 @@ impl Files {
                                     ))),
                             )
                             .child(
-                                div().h(px(3.)).bg(rgb(RAISED)).rounded_full().child(
+                                div().h(px(4.)).bg(rgb(BORDER)).rounded_full().child(
                                     div()
                                         .h_full()
-                                        .w(relative(fraction))
-                                        .bg(rgb(BLUE))
-                                        .rounded_full(),
+                                        .w(relative(fraction.clamp(0., 1.)))
+                                        .bg(rgb(PRIMARY))
+                                        .rounded_full()
+                                        .overflow_hidden()
+                                        .relative()
+                                        .child(
+                                            div()
+                                                .absolute()
+                                                .top_0()
+                                                .w(relative(0.28))
+                                                .h_full()
+                                                .rounded_full()
+                                                .bg(rgba(0xffffff44))
+                                                .with_animation(
+                                                    "sftp-progress",
+                                                    Animation::new(Duration::from_millis(1450))
+                                                        .repeat()
+                                                        .with_max_fps(30.),
+                                                    |s, t| s.left(relative(t * 1.28 - 0.28)),
+                                                ),
+                                        ),
                                 ),
                             ),
                     )
@@ -661,7 +767,9 @@ impl Files {
             } else {
                 self.status.clone()
             };
-            bar = bar.child(muted().child(text));
+            bar = bar
+                .child(tinted(I::Info, MUTED, 14.))
+                .child(muted().child(text));
         }
         bar
     }
@@ -680,9 +788,27 @@ impl Render for Files {
                     .min_h_0()
                     .flex_1()
                     .w_full()
+                    .px_2()
+                    .pt_2()
+                    .gap_2()
                     .child(self.render_pane(Side::Local, cx))
                     .child(self.render_pane(Side::Remote, cx)),
             )
-            .child(self.render_status(cx))
+            .child(enter(
+                if self
+                    .current
+                    .as_ref()
+                    .is_some_and(|job| job.conflict.is_some())
+                {
+                    "sftp-conflict"
+                } else if self.current.is_some() {
+                    "sftp-active"
+                } else if self.retry.is_some() {
+                    "sftp-retry"
+                } else {
+                    "sftp-ready"
+                },
+                self.render_status(cx),
+            ))
     }
 }
