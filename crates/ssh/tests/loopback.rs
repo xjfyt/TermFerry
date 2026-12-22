@@ -41,7 +41,21 @@ impl russh_sftp::server::Handler for Sftp {
     }
 }
 
+struct JumpTarget;
+impl server::Handler for JumpTarget {
+    type Error = russh::Error;
+    async fn auth_password(&mut self, user: &str, password: &str) -> Result<Auth, Self::Error> {
+        Ok(if user == "dest" && password == "test" {
+            Auth::Accept
+        } else {
+            Auth::reject()
+        })
+    }
+}
+
 struct Echo {
+    target: Arc<server::Config>,
+    detection_count: Arc<AtomicUsize>,
     attempts: Arc<AtomicUsize>,
     streamed: std::collections::HashSet<ChannelId>,
     channels: HashMap<ChannelId, Channel<Msg>>,
@@ -107,7 +121,7 @@ impl server::Handler for Echo {
     async fn pty_request(
         &mut self,
         ch: ChannelId,
-        _: &str,
+        term: &str,
         _: u32,
         _: u32,
         _: u32,
@@ -115,7 +129,27 @@ impl server::Handler for Echo {
         _: &[(russh::Pty, u32)],
         s: &mut Session,
     ) -> Result<(), Self::Error> {
+        if term == "vt100" {
+            s.data(ch, b"vt100".to_vec())?;
+        }
         s.channel_success(ch)
+    }
+
+    async fn exec_request(
+        &mut self,
+        ch: ChannelId,
+        command: &[u8],
+        s: &mut Session,
+    ) -> Result<(), Self::Error> {
+        self.channels.remove(&ch);
+        self.detection_count.fetch_add(1, Ordering::SeqCst);
+        assert!(command.starts_with(b"uname -s;"));
+        s.channel_success(ch)?;
+        s.data(ch, b"Linux\nID=al".to_vec())?;
+        s.data(ch, b"pine\n".to_vec())?;
+        s.exit_status_request(ch, 0)?;
+        s.eof(ch)?;
+        s.close(ch)
     }
 
     async fn shell_request(&mut self, ch: ChannelId, s: &mut Session) -> Result<(), Self::Error> {
@@ -167,6 +201,17 @@ impl server::Handler for Echo {
         reply: ChannelOpenHandle,
         _: &mut Session,
     ) -> Result<(), Self::Error> {
+        if host == "destination.invalid" && port == 22 {
+            self.streamed.insert(ch.id());
+            reply.accept().await;
+            let target = self.target.clone();
+            tokio::spawn(async move {
+                if let Ok(task) = server::run_stream(target, ch.into_stream(), JumpTarget).await {
+                    let _ = task.await;
+                }
+            });
+            return Ok(());
+        }
         if host == "echo.invalid" && port == 99 {
             self.streamed.insert(ch.id());
             reply.accept().await;
@@ -199,6 +244,7 @@ impl server::Handler for Echo {
 }
 
 struct Fixture {
+    detection_count: Arc<AtomicUsize>,
     server: tokio::task::JoinHandle<()>,
     addr: SocketAddr,
     attempts: Arc<AtomicUsize>,
@@ -219,9 +265,17 @@ async fn fixture() -> (Fixture, Config) {
         auth_rejection_time: Duration::ZERO,
         ..Default::default()
     });
+    let target = Arc::new(server::Config {
+        keys: vec![ephemeral_key()],
+        ..Default::default()
+    });
+    let detection_count = Arc::new(AtomicUsize::new(0));
+    let detections = detection_count.clone();
     let server = tokio::spawn(async move {
         while let Ok((stream, _)) = listener.accept().await {
             let handler = Echo {
+                target: target.clone(),
+                detection_count: detections.clone(),
                 attempts: count.clone(),
                 channels: HashMap::new(),
                 streamed: Default::default(),
@@ -235,6 +289,7 @@ async fn fixture() -> (Fixture, Config) {
         }
     });
     let fixture = Fixture {
+        detection_count,
         addr,
         server,
         attempts,
@@ -363,6 +418,49 @@ async fn tunnel_lifecycle_and_local_stream() {
                 .await
                 .is_err()
         );
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn os_detection_is_cached_and_uses_a_separate_non_pty_channel() {
+    let (fixture, config) = fixture().await;
+    let session = termferry_ssh::connect_with_keepalive(&config, 10)
+        .await
+        .unwrap();
+    assert!(session.pty_with_term(80, 24, "vt100\r").await.is_err());
+    let mut pty = session.pty_with_term(80, 24, "vt100").await.unwrap();
+    assert_eq!(pty.recv().await.unwrap().unwrap(), b"vt100");
+    assert_eq!(pty.recv().await.unwrap().unwrap(), b"ready");
+    let (a, b) = tokio::join!(session.detect_os(), session.detect_os());
+    assert_eq!(a.as_deref(), Some("alpine"));
+    assert_eq!(a, b);
+    assert_eq!(fixture.detection_count.load(Ordering::SeqCst), 1);
+    pty.write(b"ok").await.unwrap();
+    assert_eq!(pty.recv().await.unwrap().unwrap(), b"ok");
+}
+
+#[tokio::test]
+async fn target_key_and_credentials_are_distinct_from_jump() {
+    timeout(Duration::from_secs(15), async {
+        let (_fixture, config) = fixture().await;
+        let jump = connect(&config).await.unwrap();
+        let mut dest = Config {
+            host: "destination.invalid".into(),
+            port: 22,
+            username: "dest".into(),
+            auth: Credential::Password("test".into()),
+            fingerprint: config.fingerprint.clone(),
+        };
+        let pin = jump.probe_via(&dest.host, dest.port).await.unwrap();
+        assert_ne!(pin, config.fingerprint);
+        assert!(jump.connect_via(&dest, 0).await.is_err());
+        dest.fingerprint = pin;
+        let connected = jump.connect_via(&dest, 5).await.unwrap();
+        drop(jump);
+        assert!(!connected.is_closed());
+        connected.disconnect().await.unwrap();
     })
     .await
     .unwrap();

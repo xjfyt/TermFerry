@@ -1,7 +1,7 @@
 use std::{
     collections::HashMap,
     path::PathBuf,
-    sync::{Arc, Mutex, Weak},
+    sync::{Arc, Mutex, OnceLock, Weak},
     time::Duration,
 };
 
@@ -11,7 +11,12 @@ use russh::{
     client::{self, KeyboardInteractiveAuthResponse as Reply, Msg},
     keys::{HashAlg, PrivateKeyWithHashAlg, PublicKeyOrCertificate, decode_secret_key},
 };
-use tokio::{net::TcpStream, sync::oneshot, time::timeout};
+use tokio::{
+    io::{AsyncRead, AsyncWrite},
+    net::TcpStream,
+    sync::{OnceCell, oneshot},
+    time::timeout,
+};
 use zeroize::Zeroize;
 
 use crate::forward::Routes;
@@ -79,6 +84,7 @@ enum Trust {
 pub(crate) struct Handler {
     trust: Trust,
     incoming: Routes,
+    hint: Arc<OnceLock<&'static str>>,
 }
 
 impl client::Handler for Handler {
@@ -97,6 +103,20 @@ impl client::Handler for Handler {
         }
         // Probing never leads to a trusted session, even for a known fingerprint.
         Ok(false)
+    }
+
+    // Only retain an allowlisted OS family from the accepted server identity.
+    // It is a display hint, never a trust or authorization decision.
+    async fn kex_done(
+        &mut self,
+        _: Option<&[u8]>,
+        _: &russh::Names,
+        session: &mut client::Session,
+    ) -> Result<(), Self::Error> {
+        if let Some(hint) = crate::os::banner(session.remote_sshid()) {
+            let _ = self.hint.set(hint);
+        }
+        Ok(())
     }
 
     async fn server_channel_open_forwarded_tcpip(
@@ -175,9 +195,9 @@ impl client::Handler for Handler {
     }
 }
 
-fn options() -> Arc<client::Config> {
+fn options(seconds: u64) -> Arc<client::Config> {
     Arc::new(client::Config {
-        keepalive_interval: Some(Duration::from_secs(30)),
+        keepalive_interval: (seconds != 0).then(|| Duration::from_secs(seconds.min(86_400))),
         keepalive_max: 3,
         channel_buffer_size: 64,
         ..Default::default()
@@ -208,15 +228,21 @@ async fn socket(host: &str, port: u16) -> Result<TcpStream> {
 /// Extract the host public key from a verified key exchange. This function
 /// sends no password, private key, user name or authentication request.
 pub async fn probe(host: &str, port: u16) -> Result<String> {
-    let stream = socket(host, port).await?;
+    probe_stream(socket(host, port).await?).await
+}
+
+async fn probe_stream<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
+    stream: S,
+) -> Result<String> {
     let (tx, mut rx) = oneshot::channel();
     let handler = Handler {
         trust: Trust::Probe(tx),
         incoming: Routes::default(),
+        hint: Arc::default(),
     };
     let result = timeout(
         OPEN_TIMEOUT,
-        client::connect_stream(options(), stream, handler),
+        client::connect_stream(options(0), stream, handler),
     )
     .await
     .context("SSH host key negotiation timed out")?;
@@ -228,8 +254,15 @@ pub async fn probe(host: &str, port: u16) -> Result<String> {
 }
 
 pub async fn connect(config: &Config) -> Result<Session> {
+    connect_with_keepalive(config, 0).await
+}
+
+/// A zero interval disables keepalives. Intervals above a day are capped.
+pub async fn connect_with_keepalive(config: &Config, seconds: u64) -> Result<Session> {
     validate(config)?;
-    connect_stream(config, socket(&config.host, config.port).await?).await
+    let socket = socket(&config.host, config.port).await?;
+    socket.set_nodelay(true)?;
+    establish(config, socket, seconds, None).await
 }
 
 fn validate(config: &Config) -> Result<()> {
@@ -246,14 +279,25 @@ fn validate(config: &Config) -> Result<()> {
 pub async fn connect_stream(config: &Config, socket: TcpStream) -> Result<Session> {
     validate(config)?;
     socket.set_nodelay(true)?;
+    establish(config, socket, 0, None).await
+}
+
+async fn establish<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
+    config: &Config,
+    socket: S,
+    seconds: u64,
+    jump: Option<Session>,
+) -> Result<Session> {
     let incoming = Routes::default();
+    let hint = Arc::default();
     let handler = Handler {
         trust: Trust::Pinned(config.fingerprint.clone()),
         incoming: incoming.clone(),
+        hint: Arc::clone(&hint),
     };
     let mut transport = timeout(
         OPEN_TIMEOUT,
-        client::connect_stream(options(), socket, handler),
+        client::connect_stream(options(seconds), socket, handler),
     )
     .await
     .context("SSH negotiation timed out")?
@@ -273,6 +317,9 @@ pub async fn connect_stream(config: &Config, socket: TcpStream) -> Result<Sessio
     Ok(Session(Arc::new(Connection {
         transport,
         incoming,
+        os_hint: hint.get().copied(),
+        os: OnceCell::new(),
+        _jump: jump,
     })))
 }
 
@@ -368,12 +415,42 @@ async fn authenticate(transport: &mut client::Handle<Handler>, config: &Config) 
 pub(crate) struct Connection {
     pub(crate) transport: client::Handle<Handler>,
     pub(crate) incoming: Routes,
+    pub(crate) os_hint: Option<&'static str>,
+    pub(crate) os: OnceCell<Option<&'static str>>,
+    _jump: Option<Session>,
 }
 
 #[derive(Clone)]
 pub struct Session(pub(crate) Arc<Connection>);
 
 impl Session {
+    async fn jump_stream(&self, host: &str, port: u16) -> Result<russh::ChannelStream<Msg>> {
+        let (host, port) = endpoint(host, port)?;
+        let channel = timeout(
+            OPEN_TIMEOUT,
+            self.0
+                .transport
+                .channel_open_direct_tcpip(host, port.into(), "127.0.0.1", 0),
+        )
+        .await
+        .context("SSH jump channel timed out")?
+        .context("Cannot open jump channel to target")?;
+        Ok(channel.into_stream())
+    }
+
+    /// Resolve and connect from the authenticated jump host. A separate SSH
+    /// key exchange probes the final destination, without sending credentials.
+    pub async fn probe_via(&self, host: &str, port: u16) -> Result<String> {
+        probe_stream(self.jump_stream(host, port).await?).await
+    }
+
+    /// Pinned nested SSH over direct-tcpip. No local port or agent forwarding.
+    pub async fn connect_via(&self, config: &Config, keepalive: u64) -> Result<Session> {
+        validate(config)?;
+        let stream = self.jump_stream(&config.host, config.port).await?;
+        establish(config, stream, keepalive, Some(self.clone())).await
+    }
+
     pub fn is_closed(&self) -> bool {
         self.0.transport.is_closed()
     }
@@ -401,6 +478,7 @@ struct PoolKey {
     username: String,
     pin: String,
     method: std::mem::Discriminant<Auth>,
+    keepalive: u64,
 }
 
 type Lease = tokio::sync::Mutex<Weak<Connection>>;
@@ -412,9 +490,18 @@ pub struct SessionPool(Arc<Mutex<HashMap<PoolKey, Arc<Lease>>>>);
 
 impl SessionPool {
     pub async fn acquire(&self, scope: &str, config: &Config) -> Result<Session> {
+        self.acquire_with_keepalive(scope, config, 0).await
+    }
+    pub async fn acquire_with_keepalive(
+        &self,
+        scope: &str,
+        config: &Config,
+        seconds: u64,
+    ) -> Result<Session> {
         ensure!(!scope.is_empty(), "Connection scope required");
         let key = PoolKey {
             scope: scope.to_owned(),
+            keepalive: seconds,
             host: config.host.clone(),
             port: config.port,
             username: config.username.clone(),
@@ -435,8 +522,22 @@ impl SessionPool {
         if let Some(connection) = lease.upgrade().filter(|c| !c.transport.is_closed()) {
             return Ok(Session(connection));
         }
-        let session = connect(config).await?;
+        let session = connect_with_keepalive(config, seconds).await?;
         *lease = Arc::downgrade(&session.0);
         Ok(session)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn keepalives_are_opt_in_and_bounded() {
+        assert_eq!(options(0).keepalive_interval, None);
+        assert_eq!(options(8).keepalive_interval, Some(Duration::from_secs(8)));
+        assert_eq!(
+            options(u64::MAX).keepalive_interval,
+            Some(Duration::from_secs(86_400))
+        );
     }
 }

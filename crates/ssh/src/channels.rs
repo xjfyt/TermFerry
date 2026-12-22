@@ -42,7 +42,18 @@ fn dimensions(cols: u32, rows: u32) -> Result<()> {
 
 impl Session {
     pub async fn pty(&self, cols: u32, rows: u32) -> Result<Pty> {
+        self.pty_with_term(cols, rows, "xterm-256color").await
+    }
+
+    pub async fn pty_with_term(&self, cols: u32, rows: u32, term: &str) -> Result<Pty> {
         dimensions(cols, rows)?;
+        ensure!(
+            (1..=64).contains(&term.len())
+                && term
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"-_.+".contains(&b)),
+            "Invalid terminal type"
+        );
         timeout(OPEN_TIMEOUT, async {
             let channel = self.0.transport.channel_open_session().await?;
             let (read, write) = channel.split();
@@ -57,7 +68,7 @@ impl Session {
                 _lease: self.clone(),
             };
             pty.write
-                .request_pty(true, "xterm-256color", cols, rows, 0, 0, &[])
+                .request_pty(true, term, cols, rows, 0, 0, &[])
                 .await?;
             pty.expect_success().await.context("PTY request rejected")?;
             pty.write.request_shell(true).await?;
@@ -189,7 +200,7 @@ impl Drop for Pty {
 
 // Raw russh channels do not send close on Drop. Protect canceled subsystem
 // negotiations until the channel has been moved into a close-on-drop stream.
-struct PendingChannel(Option<Channel<Msg>>);
+pub(crate) struct PendingChannel(pub(crate) Option<Channel<Msg>>);
 impl Drop for PendingChannel {
     fn drop(&mut self) {
         if let (Some(ch), Ok(runtime)) = (self.0.take(), Handle::try_current()) {
