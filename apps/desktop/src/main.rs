@@ -21,18 +21,20 @@ use tokio::task::JoinHandle;
 
 mod connect;
 mod hosts;
+mod motion;
 mod shell;
+use motion::{enter, glyph};
 mod workspace;
 use connect::Pending;
 use workspace::{Placement, Workspace};
 
-const BG: u32 = 0x1c2031;
-const SIDE: u32 = 0x282c3e;
-const RAISED: u32 = 0x3c4256;
-const MUTED: u32 = 0xa4acc5;
-const TEXT: u32 = 0xeff1fb;
-const BLUE: u32 = 0x2186e6;
-const ACCENT: u32 = 0x91caff;
+const BG: u32 = 0x151821;
+const SIDE: u32 = 0x1c202c;
+const RAISED: u32 = 0x242a39;
+const MUTED: u32 = 0x99a6bf;
+const TEXT: u32 = 0xe8edf7;
+const BLUE: u32 = 0x307cf3;
+const ACCENT: u32 = 0x84b7ff;
 const MINT: u32 = 0x83ddc1;
 const AMBER: u32 = 0xf8bd7a;
 
@@ -46,11 +48,7 @@ fn col() -> Div {
     div().flex().flex_col().min_w_0().min_h_0()
 }
 fn icon(name: I) -> impl IntoElement {
-    svg()
-        .path(name.path())
-        .text_color(rgb(TEXT))
-        .size(px(17.))
-        .flex_shrink_0()
+    glyph(name, 16., 0xc9d4e9)
 }
 fn button(id: impl Into<ElementId>, name: I, label: impl Into<SharedString>) -> Stateful<Div> {
     let label = label.into();
@@ -61,7 +59,8 @@ fn button(id: impl Into<ElementId>, name: I, label: impl Into<SharedString>) -> 
         .rounded(px(8.))
         .px(px(9.))
         .cursor_pointer()
-        .hover(|s| s.bg(rgba(0xffffff19)))
+        .hover(|s| s.bg(rgba(0xffffff12)))
+        .active(|s| s.bg(rgba(0xffffff21)))
         .child(icon(name))
         .when(!label.is_empty(), |el| el.child(label))
 }
@@ -278,7 +277,7 @@ impl Desktop {
         } else if s.error.is_some() {
             (self.t("同步异常", "Sync error").into(), AMBER)
         } else if !s.logged_in {
-            (self.t("本地保险库", "Local vault").into(), MUTED)
+            (self.t("仅本机", "Local only").into(), MUTED)
         } else if !s.approved {
             (self.t("等待授权", "Pending approval").into(), AMBER)
         } else if s.conflicts > 0 {
@@ -431,7 +430,7 @@ impl Render for Entry {
                     col()
                         .max_w(px(550.))
                         .gap_3()
-                        .child("无法打开本地保险库 · Vault unavailable")
+                        .child("无法打开本地加密数据 · Vault unavailable")
                         .child(div().text_sm().text_color(rgb(MUTED)).child(error))
                         .child(
                             "临时模式不会保存本机数据。Temporary mode does not persist local data.",
@@ -469,6 +468,25 @@ fn main() -> anyhow::Result<()> {
         .run(|cx| {
             gpui_kit::init(cx);
             Theme::change(ThemeMode::Dark, None, cx);
+            let theme = Theme::global_mut(cx);
+            theme.radius = px(7.);
+            theme.background = rgb(BG).into();
+            theme.foreground = rgb(TEXT).into();
+            theme.muted = rgb(RAISED).into();
+            theme.muted_foreground = rgb(MUTED).into();
+            theme.primary = rgb(BLUE).into();
+            theme.primary_hover = rgb(0x438aff).into();
+            theme.primary_active = rgb(0x2169d9).into();
+            theme.primary_foreground = rgb(0xffffff).into();
+            theme.secondary = rgb(RAISED).into();
+            theme.secondary_foreground = rgb(TEXT).into();
+            theme.secondary_hover = rgb(0x303748).into();
+            theme.border = rgb(0x303747).into();
+            theme.input = rgb(0x363e50).into();
+            theme.ring = rgb(BLUE).into();
+            theme.caret = rgb(ACCENT).into();
+            theme.popover = rgb(SIDE).into();
+            theme.popover_foreground = rgb(TEXT).into();
             cx.on_window_closed(|cx, _| {
                 if cx.windows().is_empty() {
                     cx.quit()

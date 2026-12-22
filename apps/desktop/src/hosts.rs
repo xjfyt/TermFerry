@@ -136,12 +136,26 @@ impl Desktop {
         }
     }
 
-    fn tools(&self, cx: &Cx) -> Div {
+    fn tools(&self, cx_window: &Window, cx: &Cx) -> Div {
+        let hint = |text: &'static str| {
+            move |_: &mut Window, cx: &mut App| -> AnyView {
+                cx.new(|_| component::tooltip::Tooltip::new(text)).into()
+            }
+        };
         let enabled = !self.search.read(cx).value().is_empty() || self.selected.is_some();
         let search = row()
-            .h(px(38.))
-            .px_2()
-            .bg(rgb(RAISED))
+            .h(px(39.))
+            .pl_3()
+            .pr(px(5.))
+            .gap(px(3.))
+            .border_1()
+            .border_color(rgb(if self.search.focus_handle(cx).is_focused(cx_window) {
+                BLUE
+            } else {
+                0x303747
+            }))
+            .bg(rgb(0x202532))
+            .child(glyph(I::Search, 16., MUTED))
             .rounded(px(10.))
             .child(
                 div()
@@ -157,7 +171,7 @@ impl Desktop {
                     .rounded_md()
                     .bg(rgb(BLUE))
                     .font_weight(FontWeight::SEMIBOLD)
-                    .when(!enabled, |el| el.opacity(0.5))
+                    .when(!enabled, |el| el.bg(rgb(0x303748)).text_color(rgb(MUTED)))
                     .when(enabled, |el| {
                         el.cursor_pointer()
                             .hover(|s| s.bg(rgb(0x379bfa)))
@@ -167,7 +181,7 @@ impl Desktop {
             );
         let mut actions = row()
             .h(px(40.))
-            .gap_1()
+            .gap(px(3.))
             .child(
                 button("host", I::Plus, self.t("新建主机", "New host"))
                     .bg(rgb(RAISED))
@@ -175,6 +189,7 @@ impl Desktop {
             )
             .child(
                 button("more", I::ChevronDown, "")
+                    .tooltip(hint(self.t("导入或更多操作", "Import and more")))
                     .bg(rgb(RAISED))
                     .on_click(cx.listener(|this, _, w, cx| this.actions(w, cx))),
             )
@@ -197,6 +212,7 @@ impl Desktop {
                     if self.list { I::LayoutGrid } else { I::List },
                     "",
                 )
+                .tooltip(hint(self.t("切换列表和卡片", "Switch list and grid")))
                 .on_click(cx.listener(|this, _, _, cx| {
                     this.list = !this.list;
                     let _ = this
@@ -207,6 +223,7 @@ impl Desktop {
             )
             .child(
                 button("tags", I::Tags, "")
+                    .tooltip(hint(self.t("按标签筛选", "Filter by tag")))
                     .when(self.tag.is_some(), |el| el.text_color(rgb(ACCENT)))
                     .on_click(cx.listener(|this, _, w, cx| {
                         this.overlay = Overlay::Tags;
@@ -215,17 +232,26 @@ impl Desktop {
                     })),
             )
             .child(
-                button("sort", I::ArrowDownAZ, "")
-                    .when(self.descending, |el| el.text_color(rgb(ACCENT)))
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.descending = !this.descending;
-                        let _ = this.store.set_preference(
-                            "desktop.descending",
-                            if this.descending { "true" } else { "false" },
-                        );
-                        this.selected = None;
-                        cx.notify()
-                    })),
+                button(
+                    "sort",
+                    if self.descending {
+                        I::ArrowUpAZ
+                    } else {
+                        I::ArrowDownAZ
+                    },
+                    "",
+                )
+                .tooltip(hint(self.t("切换排序", "Reverse order")))
+                .when(self.descending, |el| el.text_color(rgb(ACCENT)))
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.descending = !this.descending;
+                    let _ = this.store.set_preference(
+                        "desktop.descending",
+                        if this.descending { "true" } else { "false" },
+                    );
+                    this.selected = None;
+                    cx.notify()
+                })),
             );
         if self.panel.is_some() {
             actions = row().child(
@@ -238,10 +264,11 @@ impl Desktop {
             );
         }
         col()
-            .bg(rgb(SIDE))
-            .px_3()
-            .pt_2()
-            .pb_1()
+            .bg(rgb(BG))
+            .text_size(px(13.))
+            .px(px(20.))
+            .pt(px(17.))
+            .pb(px(8.))
             .gap_2()
             .flex_shrink_0()
             .child(search)
@@ -253,9 +280,9 @@ impl Desktop {
             1
         } else {
             let available = f32::from(w.viewport_size().width)
-                - 218.
+                - 230.
                 - if self.panel.is_some() { 380. } else { 0. };
-            ((available / 222.) as u16).clamp(1, 8)
+            ((available / 226.) as u16).clamp(1, 8)
         };
         let grid = || {
             div()
@@ -275,7 +302,7 @@ impl Desktop {
             content = content.child(
                 row()
                     .child(
-                        button("home", I::Vault, self.t("全部主机", "All hosts"))
+                        button("home", I::Server, self.t("全部主机", "All hosts"))
                             .text_color(rgb(ACCENT))
                             .on_drop(cx.listener(|this, drag: &HostDrag, _, cx| {
                                 this.move_host(&drag.0, None, cx)
@@ -348,7 +375,11 @@ impl Desktop {
             }
             content = content
                 .child(self.caption(self.t("分组", "Groups"), groups.len()))
-                .child(cards);
+                .child(
+                    cards.with_animation(("cards", self.list as usize), enter(200), |el, p| {
+                        el.opacity(p).relative().top(px(7. * (1. - p)))
+                    }),
+                );
         }
         if !rows.is_empty() {
             let mut cards = grid();
@@ -358,23 +389,21 @@ impl Desktop {
                 let edit = id.clone();
                 let menu = id.clone();
                 let mut detail = if h.username.is_empty() {
-                    "ssh".into()
+                    h.host.clone()
                 } else {
-                    format!("ssh, {}", h.username)
+                    format!("{}@{}", h.username, h.host)
                 };
-                if self.list {
-                    detail = format!(
-                        "{detail}   ·   {}:{}    {}",
-                        h.host,
-                        h.port,
-                        h.tags.join("  ")
-                    )
+                if h.port != 22 {
+                    detail.push_str(&format!(":{}", h.port));
+                }
+                if self.list && !h.tags.is_empty() {
+                    detail.push_str(&format!("   ·   {}", h.tags.join("  ")));
                 }
                 let palette = [
-                    (ACCENT, 0x314765),
-                    (MINT, 0x274b4a),
-                    (0xcab4ff, 0x433956),
-                    (0xf1aeaa, 0x503842),
+                    (ACCENT, 0x243b5c),
+                    (MINT, 0x214140),
+                    (0xcab4ff, 0x38304e),
+                    (0xf1aeaa, 0x432f3a),
                 ];
                 let (fg, bg) =
                     palette[name.bytes().fold(0usize, |a, b| a + b as usize) % palette.len()];
@@ -413,32 +442,25 @@ impl Desktop {
             }
             content = content
                 .child(self.caption(self.t("主机", "Hosts"), rows.len()))
-                .child(cards);
+                .child(
+                    cards.with_animation(("hosts", self.list as usize), enter(225), |el, p| {
+                        el.opacity(p).relative().top(px(7. * (1. - p)))
+                    }),
+                );
         } else if groups.is_empty() {
             let empty = query.is_empty() && self.tag.is_none();
             content = content.child(
                 col()
                     .items_center()
                     .justify_center()
-                    .h(px(374.))
-                    .gap_3()
-                    .child(
-                        row()
-                            .justify_center()
-                            .bg(rgb(0x30354a))
-                            .size(px(68.))
-                            .rounded(px(16.))
-                            .text_color(rgb(ACCENT))
-                            .child(
-                                svg()
-                                    .path((if empty { I::Server } else { I::Search }).path())
-                                    .text_color(rgb(ACCENT))
-                                    .size(px(30.)),
-                            ),
-                    )
+                    .h(px(
+                        (f32::from(w.viewport_size().height) - 256.).clamp(296., 680.)
+                    ))
+                    .gap(px(10.))
+                    .child(motion::welcome(empty))
                     .child(
                         div()
-                            .text_lg()
+                            .text_size(px(19.))
                             .font_weight(FontWeight::SEMIBOLD)
                             .child(if empty {
                                 self.t("添加第一台主机", "Add your first host")
@@ -448,7 +470,7 @@ impl Desktop {
                     )
                     .child(div().text_color(rgb(MUTED)).child(if empty {
                         self.t(
-                            "添加 SSH 连接，或从现有配置导入。",
+                            "新建 SSH 连接，或导入已有的 SSH 配置。",
                             "Save an SSH connection or import an existing configuration.",
                         )
                     } else {
@@ -457,12 +479,15 @@ impl Desktop {
                             "Adjust your search or enter an SSH address.",
                         )
                     }))
-                    .when(empty, |el| {
+                    .when(empty && self.panel.is_none(), |el| {
                         el.child(
                             row()
                                 .mt_2()
                                 .child(
                                     button("first", I::Plus, self.t("新建主机", "New host"))
+                                        .px_4()
+                                        .h(px(35.))
+                                        .hover(|s| s.bg(rgb(0x478eff)))
                                         .bg(rgb(BLUE))
                                         .on_click(cx.listener(|this, _, w, cx| {
                                             this.open(Page::Host(None), w, cx)
@@ -470,6 +495,10 @@ impl Desktop {
                                 )
                                 .child(
                                     button("import", I::FileUp, self.t("导入配置", "Import"))
+                                        .px_4()
+                                        .h(px(35.))
+                                        .border_1()
+                                        .border_color(rgb(0x333c50))
                                         .bg(rgb(RAISED))
                                         .on_click(cx.listener(|this, _, w, cx| {
                                             this.open(Page::Import, w, cx)
@@ -479,7 +508,7 @@ impl Desktop {
                     }),
             );
         }
-        col().flex_1().h_full().child(self.tools(cx)).child(
+        col().flex_1().h_full().child(self.tools(w, cx)).child(
             div()
                 .id("cards")
                 .flex_1()
@@ -498,11 +527,12 @@ impl Desktop {
             .min_w_0()
             .w_full()
             .rounded(px(10.))
-            .bg(rgb(if selected { 0x334965 } else { 0x2b3043 }))
+            .bg(rgb(if selected { 0x233b5e } else { 0x212633 }))
             .border_1()
-            .border_color(if selected { rgb(BLUE) } else { rgb(0x313648) })
+            .border_color(if selected { rgb(BLUE) } else { rgb(0x303747) })
             .cursor_pointer()
-            .hover(|s| s.bg(rgb(0x373d53)))
+            .hover(|s| s.bg(rgb(0x282f40)).border_color(rgb(0x43516a)).shadow_md())
+            .active(|s| s.bg(rgb(0x30394d)))
     }
     fn badge(&self, name: I, fg: u32, bg: u32) -> Div {
         row()
@@ -512,7 +542,7 @@ impl Desktop {
             .rounded(px(10.))
             .text_color(rgb(fg))
             .bg(rgb(bg))
-            .child(icon(name))
+            .child(glyph(name, if self.list { 15. } else { 19. }, fg))
     }
     fn labels(&self, name: &str, detail: String) -> Div {
         col()
@@ -538,7 +568,16 @@ impl Desktop {
             .text_sm()
             .font_weight(FontWeight::MEDIUM)
             .mt_2()
-            .child(format!("{label}   {count}"))
+            .child(label.to_owned())
+            .child(
+                div()
+                    .px(px(7.))
+                    .py(px(1.))
+                    .rounded_full()
+                    .text_xs()
+                    .bg(rgb(RAISED))
+                    .child(count.to_string()),
+            )
     }
 }
 

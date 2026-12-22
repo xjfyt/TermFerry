@@ -198,11 +198,11 @@ impl Desktop {
                     .flex_shrink_0()
                     .max_w(px(212.))
                     .bg(rgb(if self.view == View::Terminal(i) {
-                        0x53596a
+                        0x323c50
                     } else {
-                        0x434957
+                        0x222736
                     }))
-                    .hover(|s| s.bg(rgb(0x575e70)))
+                    .hover(|s| s.bg(rgb(0x394357)))
                     .on_drag(TabDrag(i, name.clone()), |drag, _, _, cx| {
                         cx.new(|_| drag.clone())
                     })
@@ -224,29 +224,32 @@ impl Desktop {
         }
         row()
             .w_full()
-            .h(px(52.))
+            .h(px(50.))
+            .border_b_1()
+            .border_color(rgb(0x292f3e))
+            .text_size(px(13.))
             .flex_shrink_0()
             .px_3()
             .gap_2()
-            .bg(rgb(0x3b3f4f))
+            .bg(rgb(0x191d28))
             .when(cfg!(target_os = "macos") && !w.is_fullscreen(), |e| {
                 e.pl(px(82.))
             })
             .child(
-                button("vault", I::Vault, self.t("保险库", "Vaults"))
+                button("vault", I::PanelsTopLeft, self.t("连接管理", "Connections"))
                     .bg(rgb(if self.view == View::Vault {
-                        0x53596a
+                        0x323c50
                     } else {
-                        0x454a59
+                        0x191d28
                     }))
                     .on_click(cx.listener(|this, _, w, cx| this.select(View::Vault, w, cx))),
             )
             .child(
                 button("sftp", I::FolderOpen, "SFTP")
                     .bg(rgb(if self.view == View::Files {
-                        0x53596a
+                        0x323c50
                     } else {
-                        0x454a59
+                        0x191d28
                     }))
                     .on_click(cx.listener(|this, _, w, cx| this.select(View::Files, w, cx))),
             )
@@ -311,20 +314,67 @@ impl Desktop {
         let mut nav = col()
             .flex_shrink_0()
             .h_full()
-            .w(px(185.))
-            .p(px(10.))
-            .gap_2()
+            .w(px(189.))
+            .relative()
+            .px(px(11.))
+            .pt(px(18.))
+            .pb(px(13.))
+            .gap(px(5.))
+            .text_size(px(13.5))
             .bg(rgb(SIDE))
             .border_r_1()
-            .border_color(rgb(0x363a4d));
+            .border_color(rgb(0x292f3e));
+        // A single moving selection keeps neighbouring rows stationary.
+        if let Some(idx) = items.iter().position(|(_, side, _, _)| self.side == *side) {
+            nav = nav.child(
+                div()
+                    .absolute()
+                    .left(px(10.))
+                    .right(px(10.))
+                    .h(px(37.))
+                    .bg(rgb(0x283650))
+                    .rounded(px(9.))
+                    .child(
+                        div()
+                            .absolute()
+                            .top(px(10.))
+                            .left(px(0.))
+                            .h(px(17.))
+                            .w(px(3.))
+                            .rounded_full()
+                            .bg(rgb(0x6ba5ff)),
+                    )
+                    .with_spring(
+                        "nav-selection",
+                        SpringAnimation::new(SpringConfig::new(580., 46., 1.))
+                            .to(px(18. + 42. * idx as f32)),
+                        |el, y| el.top(y),
+                    ),
+            );
+        }
         for (idx, (page, side, name, label)) in items.into_iter().enumerate() {
             nav = nav.child(
-                button(("nav", idx), name, label)
+                row()
+                    .id(("nav", idx))
+                    .flex_shrink_0()
+                    .cursor_pointer()
+                    .text_color(rgb(if self.side == side {
+                        0xdceaff
+                    } else {
+                        0xb3bed3
+                    }))
+                    .child(glyph(
+                        name,
+                        17.,
+                        if self.side == side { 0x85b6ff } else { MUTED },
+                    ))
+                    .child(label)
                     .px(px(12.))
                     .gap_3()
                     .h(px(37.))
                     .rounded(px(10.))
-                    .when(self.side == side, |s| s.bg(rgb(RAISED)))
+                    .hover(|s| s.bg(rgba(0xffffff0b)))
+                    .active(|s| s.bg(rgba(0xffffff16)))
                     .on_click(cx.listener(move |this, _, w, cx| {
                         if let Some(p) = page.as_ref() {
                             this.open(p.clone(), w, cx)
@@ -335,6 +385,7 @@ impl Desktop {
             );
         }
         nav.child(div().flex_1())
+            .child(div().h(px(1.)).mx_2().mb_2().bg(rgb(0x2c3343)))
             .child(
                 button("palette", I::Command, self.t("命令面板", "Commands"))
                     .text_color(rgb(MUTED))
@@ -348,14 +399,6 @@ impl Desktop {
                 )
                 .text_color(rgb(MUTED))
                 .on_click(cx.listener(|this, _, w, cx| this.select(View::Settings, w, cx))),
-            )
-            .child(
-                div()
-                    .text_xs()
-                    .pl_2()
-                    .py_1()
-                    .text_color(rgb(MUTED))
-                    .child(concat!("TermFerry   ", env!("CARGO_PKG_VERSION"))),
             )
     }
 
@@ -416,53 +459,138 @@ impl Desktop {
     }
 
     fn modal_body(&self, cx: &Cx) -> Div {
-        let cancel = button("cancel", I::X, self.t("取消", "Cancel"))
+        let cancel = row()
+            .id("cancel")
+            .cursor_pointer()
+            .rounded_md()
+            .px_3()
+            .h(px(31.))
+            .hover(|s| s.bg(rgb(RAISED)))
+            .child(self.t("取消", "Cancel"))
             .on_click(cx.listener(|this, _, w, cx| this.cancel(w, cx)));
         let body = col().gap_3();
         match &self.overlay {
-            Overlay::None=>self.connection_view(cx),
-            Overlay::Quit=>body.child(self.t("要关闭所有会话并退出 TermFerry 吗？未完成的传输将取消。","Close all sessions and quit TermFerry? Unfinished transfers will be cancelled."))
-                .child(row().justify_end().child(cancel)
-                    .child(button("quit",I::X,self.t("退出","Quit")).bg(rgb(BLUE)).on_click(cx.listener(|this,_,w,cx|{
-                        this.pending=None;
-                        this.files.update(cx,|f,cx|f.cancel_all(cx));
-                        if this.files.read(cx).busy(){
-                            this.overlay=Overlay::Error(this.t("正在取消文件传输，完成后请再次退出。","Cancelling transfers. Quit again after cleanup.").into());
-                            cx.notify();
-                        }else{w.remove_window()}
-                    })))),
-            Overlay::AboutToClose(i,k)=>{
-                let i=*i;let k=*k;
-                body.child(self.t("关闭正在运行的会话？","Close the active session?"))
-                    .child(row().justify_end().child(cancel).child(button("close-session",I::X,self.t("断开","Disconnect")).bg(rgb(BLUE))
-                        .on_click(cx.listener(move|this,_,w,cx|this.close_term(i,k,w,cx)))))
+            Overlay::None => self.connection_view(cx),
+            Overlay::Quit => body
+                .child(
+                    div()
+                        .text_lg()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(self.t("退出 TermFerry？", "Quit TermFerry?")),
+                )
+                .child(div().text_color(rgb(MUTED)).child(self.t(
+                    "所有会话将断开，未完成的传输将取消。",
+                    "All sessions will close and unfinished transfers will be cancelled.",
+                )))
+                .child(
+                    row().justify_end().child(cancel).child(
+                        button("quit", I::LogOut, self.t("退出", "Quit"))
+                            .bg(rgb(BLUE))
+                            .on_click(cx.listener(|this, _, w, cx| {
+                                this.pending = None;
+                                this.files.update(cx, |f, cx| f.cancel_all(cx));
+                                if this.files.read(cx).busy() {
+                                    this.overlay = Overlay::Error(
+                                        this.t(
+                                            "正在取消文件传输，完成后请再次退出。",
+                                            "Cancelling transfers. Quit again after cleanup.",
+                                        )
+                                        .into(),
+                                    );
+                                    cx.notify();
+                                } else {
+                                    w.remove_window()
+                                }
+                            })),
+                    ),
+                ),
+            Overlay::AboutToClose(i, k) => {
+                let i = *i;
+                let k = *k;
+                body.child(self.t("关闭正在运行的会话？", "Close the active session?"))
+                    .child(
+                        row().justify_end().child(cancel).child(
+                            button("close-session", I::Unplug, self.t("断开", "Disconnect"))
+                                .bg(rgb(BLUE))
+                                .on_click(
+                                    cx.listener(move |this, _, w, cx| this.close_term(i, k, w, cx)),
+                                ),
+                        ),
+                    )
             }
-            Overlay::Actions=>self.action_menu(cx),
-            Overlay::Error(message)=>body.child(row().text_color(rgb(AMBER)).child(icon(I::CircleAlert)).child("TermFerry"))
-                .child(message.clone()).child(button("dismiss",I::X,self.t("关闭","Close")).bg(rgb(RAISED))
-                    .on_click(cx.listener(|this,_,w,cx|this.cancel(w,cx)))),
-            Overlay::Tags=>{
-                let tags:std::collections::BTreeSet<_>=self.records.iter().filter_map(|r|if let Data::Host(h)=&r.data {Some(&h.tags)}else{None}).flatten().collect();
-                let mut body=body.child(self.t("按标签筛选","Filter by tag"));
-                if tags.is_empty(){body=body.child(div().text_color(rgb(MUTED)).child(self.t("编辑主机时可添加标签。","Add tags by editing a host.")))}
-                for(idx,tag)in tags.into_iter().enumerate(){
-                    let tag=tag.clone();
-                    body=body.child(button(("tag",idx),I::Tags,tag.clone()).on_click(cx.listener(move|this,_,w,cx|{
-                        this.go_group(None,w,cx);
-                        this.tag=Some(tag.clone());cx.notify()
-                    })));
+            Overlay::Actions => self.action_menu(cx),
+            Overlay::Error(message) => body
+                .child(
+                    row()
+                        .text_color(rgb(AMBER))
+                        .child(icon(I::CircleAlert))
+                        .child("TermFerry"),
+                )
+                .child(message.clone())
+                .child(
+                    button("dismiss", I::X, self.t("关闭", "Close"))
+                        .bg(rgb(RAISED))
+                        .on_click(cx.listener(|this, _, w, cx| this.cancel(w, cx))),
+                ),
+            Overlay::Tags => {
+                let tags: std::collections::BTreeSet<_> = self
+                    .records
+                    .iter()
+                    .filter_map(|r| {
+                        if let Data::Host(h) = &r.data {
+                            Some(&h.tags)
+                        } else {
+                            None
+                        }
+                    })
+                    .flatten()
+                    .collect();
+                let mut body = body.child(self.t("按标签筛选", "Filter by tag"));
+                if tags.is_empty() {
+                    body = body.child(
+                        div()
+                            .text_color(rgb(MUTED))
+                            .child(self.t("编辑主机时可添加标签。", "Add tags by editing a host.")),
+                    )
+                }
+                for (idx, tag) in tags.into_iter().enumerate() {
+                    let tag = tag.clone();
+                    body = body.child(button(("tag", idx), I::Tags, tag.clone()).on_click(
+                        cx.listener(move |this, _, w, cx| {
+                            this.go_group(None, w, cx);
+                            this.tag = Some(tag.clone());
+                            cx.notify()
+                        }),
+                    ));
                 }
                 body
             }
-            Overlay::HostMenu(id)=>{
-                let id=id.clone();
-                let edit=id.clone();
-                let files=id.clone();
-                body.child(button("open-host",I::SquareTerminal,self.t("在新标签中连接","Open in new tab"))
-                        .on_click(cx.listener(move|this,_,w,cx|this.connect_id(&id,Placement::New,w,cx))))
-                    .child(button("open-files",I::FolderOpen,"SFTP").on_click(cx.listener(move|this,_,w,cx|this.connect_id(&files,Placement::Files,w,cx))))
-                    .child(button("edit",I::Pencil,self.t("编辑主机","Edit host"))
-                        .on_click(cx.listener(move|this,_,w,cx|this.open(Page::Host(Some(edit.clone())),w,cx))))
+            Overlay::HostMenu(id) => {
+                let id = id.clone();
+                let edit = id.clone();
+                let files = id.clone();
+                body.child(
+                    button(
+                        "open-host",
+                        I::SquareTerminal,
+                        self.t("在新标签中连接", "Open in new tab"),
+                    )
+                    .on_click(cx.listener(move |this, _, w, cx| {
+                        this.connect_id(&id, Placement::New, w, cx)
+                    })),
+                )
+                .child(
+                    button("open-files", I::FolderOpen, "SFTP").on_click(cx.listener(
+                        move |this, _, w, cx| this.connect_id(&files, Placement::Files, w, cx),
+                    )),
+                )
+                .child(
+                    button("edit", I::Pencil, self.t("编辑主机", "Edit host")).on_click(
+                        cx.listener(move |this, _, w, cx| {
+                            this.open(Page::Host(Some(edit.clone())), w, cx)
+                        }),
+                    ),
+                )
             }
         }
     }
@@ -472,12 +600,17 @@ impl Render for Desktop {
     fn render(&mut self, w: &mut Window, cx: &mut Cx) -> impl IntoElement {
         let body = match self.view {
             View::Terminal(i) => self.workspace(i, cx).into_any_element(),
-            View::Files => self.files.clone().into_any_element(),
-            View::Settings => self
-                .settings
-                .as_ref()
-                .expect("settings view")
-                .clone()
+            View::Files => div()
+                .size_full()
+                .child(self.files.clone())
+                .with_animation("files-enter", enter(155), |el, p| el.opacity(p))
+                .into_any_element(),
+            View::Settings => div()
+                .size_full()
+                .child(self.settings.as_ref().expect("settings view").clone())
+                .with_animation("settings-enter", enter(185), |el, p| {
+                    el.opacity(p).relative().top(px(6. * (1. - p)))
+                })
                 .into_any_element(),
             View::Vault => {
                 let mut body = div().flex().size_full().child(self.side_bar(cx));
@@ -490,7 +623,12 @@ impl Render for Desktop {
                             .h_full()
                             .when(self.side == Side::Hosts, |e| e.w(px(380.)).flex_shrink_0())
                             .when(self.side != Side::Hosts, |e| e.flex_1())
-                            .child(panel),
+                            .child(panel)
+                            .with_animation(
+                                ("panel-enter", self.side as usize),
+                                enter(225),
+                                |el, p| el.opacity(p).relative().left(px(24. * (1. - p))),
+                            ),
                     );
                 }
                 body.into_any_element()
@@ -533,7 +671,7 @@ impl Render for Desktop {
                             .gap_2()
                             .rounded_xl()
                             .border_1()
-                            .border_color(rgb(0x4b5269))
+                            .border_color(rgb(0x374052))
                             .shadow_lg()
                             .bg(rgb(SIDE))
                             .on_mouse_down_out(cx.listener(|this, _, w, cx| this.cancel(w, cx)))
@@ -544,7 +682,10 @@ impl Render for Desktop {
                                         .on_click(cx.listener(|this, _, w, cx| this.cancel(w, cx))),
                                 ),
                             )
-                            .child(self.modal_body(cx)),
+                            .child(self.modal_body(cx))
+                            .with_animation("modal-enter", enter(170), |el, p| {
+                                el.opacity(p).relative().top(px(11. * (1. - p)))
+                            }),
                     ),
             );
         }
