@@ -19,7 +19,8 @@ use russh::{
     server::{self, Auth, ChannelOpenHandle, Msg, Session},
 };
 use termferry_ssh::{
-    Auth as Credential, Config, Forward, SessionPool, connect, connect_stream, probe,
+    Auth as Credential, Config, ConnectFailure, Forward, SessionPool, connect, connect_stream,
+    probe,
 };
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
@@ -319,10 +320,78 @@ async fn untrusted_key_blocks_login_before_authentication() {
     let (fixture, mut config) = fixture().await;
     assert_eq!(fixture.attempts.load(Ordering::SeqCst), 0);
     config.fingerprint = format!("SHA256:{}", "A".repeat(43));
-    assert!(connect(&config).await.is_err());
+    let error = connect(&config).await.err().unwrap();
+    assert_eq!(
+        error.downcast_ref::<ConnectFailure>(),
+        Some(&ConnectFailure::HostKeyChanged)
+    );
     config.fingerprint.clear();
     assert!(connect(&config).await.is_err());
     assert_eq!(fixture.attempts.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test]
+async fn pinned_socket_rejection_and_malformed_identity_are_distinct() {
+    let (fixture, mut config) = fixture().await;
+    config.auth = Credential::Password("rejected".into());
+    let socket = TcpStream::connect(fixture.addr).await.unwrap();
+    let error = connect_stream(&config, socket).await.err().unwrap();
+    assert_eq!(
+        error.downcast_ref::<ConnectFailure>(),
+        Some(&ConnectFailure::AuthRejected)
+    );
+    config.auth = Credential::Key {
+        private_key: "invalid".into(),
+        passphrase: None,
+    };
+    let socket = TcpStream::connect(fixture.addr).await.unwrap();
+    let error = connect_stream(&config, socket).await.err().unwrap();
+    assert_eq!(
+        error.downcast_ref::<ConnectFailure>(),
+        Some(&ConnectFailure::InvalidKey)
+    );
+    assert_eq!(fixture.attempts.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+async fn a_silent_server_does_not_delay_sixteen_other_terminals() {
+    timeout(Duration::from_secs(15), async {
+        let pool = SessionPool::default();
+        let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let mut hosts = Vec::new();
+        for _ in 0..16 {
+            hosts.push(fixture().await);
+        }
+        let mut silent = hosts[0].1.clone();
+        silent.port = listener.local_addr().unwrap().port();
+        let stalled_pool = pool.clone();
+        let stalled = tokio::spawn(async move { stalled_pool.acquire("demo", &silent).await });
+        let (_socket, _) = listener.accept().await.unwrap();
+        let mut tasks = tokio::task::JoinSet::new();
+        for (_, config) in &hosts {
+            let (pool, config) = (pool.clone(), config.clone());
+            tasks.spawn(async move {
+                let session = pool.acquire("demo", &config).await.unwrap();
+                let mut pty = session.pty(80, 24).await.unwrap();
+                assert_eq!(pty.recv().await.unwrap().unwrap(), b"ready");
+                (session, pty)
+            });
+        }
+        let mut terminals = Vec::new();
+        while let Some(result) = tasks.join_next().await {
+            terminals.push(result.unwrap());
+        }
+        assert_eq!(terminals.len(), 16);
+        assert!(!stalled.is_finished());
+        stalled.abort();
+        for (i, (_, pty)) in terminals.iter_mut().enumerate() {
+            let marker = format!("tab-{i}");
+            pty.write(marker.as_bytes()).await.unwrap();
+            assert_eq!(pty.recv().await.unwrap().unwrap(), marker.as_bytes());
+        }
+    })
+    .await
+    .unwrap();
 }
 
 #[tokio::test]
@@ -482,7 +551,11 @@ async fn target_key_and_credentials_are_distinct_from_jump() {
         };
         let pin = jump.probe_via(&dest.host, dest.port).await.unwrap();
         assert_ne!(pin, config.fingerprint);
-        assert!(jump.connect_via(&dest, 0).await.is_err());
+        let error = jump.connect_via(&dest, 0).await.err().unwrap();
+        assert_eq!(
+            error.downcast_ref::<ConnectFailure>(),
+            Some(&ConnectFailure::HostKeyChanged)
+        );
         dest.fingerprint = pin;
         let connected = jump.connect_via(&dest, 5).await.unwrap();
         drop(jump);

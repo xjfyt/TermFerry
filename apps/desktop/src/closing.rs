@@ -16,7 +16,7 @@ struct Impact {
     monitors: usize,
     transfers: usize,
     operation: bool,
-    pending: bool,
+    pending: usize,
     dirty: bool,
 }
 
@@ -38,6 +38,14 @@ impl Impact {
                 "Disconnect",
                 "SSH session",
                 "SSH sessions",
+            ),
+            (
+                self.pending,
+                "取消",
+                "个正在建立的连接",
+                "Cancel",
+                "connection in progress",
+                "connections in progress",
             ),
             (
                 self.local,
@@ -79,16 +87,6 @@ impl Impact {
                     format!("{en} {n} {}.", if n == 1 { singular } else { plural })
                 });
             }
-        }
-        if self.pending {
-            lines.push(
-                tr(
-                    zh,
-                    "将取消正在建立的连接。",
-                    "Cancel the connection in progress.",
-                )
-                .into(),
-            );
         }
         if self.operation {
             lines.push(
@@ -163,7 +161,7 @@ impl Desktop {
             state.operation = files.has_file_operation();
             state.tunnels = self.tunnels.values().filter(|t| !t.is_finished()).count();
             state.monitors = self.dashboard.count();
-            state.pending = self.pending.is_some();
+            state.pending = self.pending.iter().filter(|p| p.error.is_none()).count();
             state.dirty = self
                 .panel
                 .as_ref()
@@ -263,8 +261,11 @@ impl Desktop {
             dialog.phase = Phase::Waiting;
             dialog.confirm = false;
         }
-        if self.pending.is_some() {
-            self.cancel(w, cx);
+        if !self.pending.is_empty() {
+            self.pending.clear();
+            if matches!(self.view, View::Connecting(_)) {
+                self.view = View::Vault;
+            }
             w.focus(&self.root, cx);
         }
         self.files.update(cx, |files, cx| files.prepare_exit(cx));
@@ -547,12 +548,18 @@ mod tests {
             local: 1,
             tunnels: 2,
             operation: true,
-            pending: true,
+            pending: 4,
             dirty: true,
             transfers: 3,
             ..live
         };
         assert_eq!(mixed.details(true).len(), 7);
+        assert!(
+            mixed
+                .details(false)
+                .iter()
+                .any(|line| line == "Cancel 4 connections in progress.")
+        );
         assert!(mixed.details(false)[0].starts_with("Unsaved"));
         assert!(
             !Impact {

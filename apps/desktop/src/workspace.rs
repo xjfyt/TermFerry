@@ -62,6 +62,7 @@ impl Pane {
 }
 
 pub(super) struct Workspace {
+    pub(super) order: usize,
     pub panes: Vec<Pane>,
     pub active: usize,
     vertical: bool,
@@ -110,7 +111,9 @@ impl Desktop {
         }
         let term =
             cx.new(|cx| Terminal::local_with_options(&self.prefs.shell, &self.prefs.term, cx));
-        self.add_term(term, None, None, placement, w, cx)
+        self.next_attempt += 1;
+        let idx = self.add_term(term, None, None, placement, self.next_attempt, cx);
+        self.select(View::Terminal(idx), w, cx)
     }
 
     pub(super) fn add_term(
@@ -119,9 +122,9 @@ impl Desktop {
         remote: Option<(String, Host, ssh::Session)>,
         jump: Option<Host>,
         target: Placement,
-        w: &mut Window,
+        order: usize,
         cx: &mut Cx,
-    ) {
+    ) -> usize {
         self.configure_terminal(&term, cx);
         let mut startup = None;
         if let Some((_, host, _)) = &remote {
@@ -142,23 +145,28 @@ impl Desktop {
             exit_seen: false,
             reconnect_attempted: false,
         };
-        let idx = match target {
+        match target {
             Placement::Replace(i, k) if self.tabs.get(i).is_some_and(|t| k < t.panes.len()) => {
                 let tab = &mut self.tabs[i];
                 pane.reconnect_attempted = tab.panes[k].reconnect_attempted;
                 tab.panes[k] = pane;
-                tab.active = k;
+                if self.view != View::Terminal(i) {
+                    tab.active = k;
+                }
                 i
             }
             Placement::Split(i, vertical) if i < self.tabs.len() => {
                 let tab = &mut self.tabs[i];
-                tab.active = tab.panes.len();
+                if self.view != View::Terminal(i) {
+                    tab.active = tab.panes.len();
+                }
                 tab.vertical = vertical;
                 tab.panes.push(pane);
                 i
             }
             _ => {
                 self.tabs.push(Workspace {
+                    order,
                     panes: vec![pane],
                     active: 0,
                     vertical: false,
@@ -167,13 +175,16 @@ impl Desktop {
                 });
                 self.tabs.len() - 1
             }
-        };
-        self.select(View::Terminal(idx), w, cx);
+        }
     }
 
     pub(super) fn restore_focus(&self, w: &mut Window, cx: &mut Cx) {
         let focus = match self.view {
             View::Launcher => self.launch.focus_handle(cx),
+            View::Connecting(id) => self
+                .attempt(id)
+                .and_then(|p| p.focus(cx))
+                .unwrap_or_else(|| self.root.clone()),
             View::Terminal(i) if i < self.tabs.len() => {
                 let tab = &self.tabs[i];
                 tab.panes[tab.active].term.focus_handle(cx)
@@ -197,7 +208,7 @@ impl Desktop {
     }
 
     pub(super) fn check_exits(&mut self, w: &mut Window, cx: &mut Cx) {
-        if self.pending.is_some() || !matches!(self.overlay, Overlay::None) {
+        if !matches!(self.overlay, Overlay::None) {
             return;
         }
         let View::Terminal(i) = self.view else { return };
@@ -320,19 +331,32 @@ impl Desktop {
             self.select(View::Terminal(i), w, cx);
             return;
         }
+        let order = self.tab_views();
+        let neighbour = order
+            .iter()
+            .position(|v| *v == View::Terminal(i))
+            .and_then(|idx| {
+                order
+                    .get(idx + 1)
+                    .or_else(|| idx.checked_sub(1).and_then(|j| order.get(j)))
+            })
+            .copied()
+            .unwrap_or(View::Vault);
         self.tabs.remove(i);
         let n = self.tabs.len();
         self.last_tab = after_removal(self.last_tab, i, n);
         for view in [&mut self.view, &mut self.return_view] {
-            if let View::Terminal(active) = *view {
-                *view = if n == 0 {
-                    View::Vault
-                } else {
-                    View::Terminal(after_removal(active, i, n))
-                };
+            if *view == View::Terminal(i) {
+                *view = neighbour;
+            }
+            if let View::Terminal(active) = view
+                && *active > i
+            {
+                *active -= 1;
             }
         }
         if was_active {
+            self.scroll_tab(self.view);
             self.zoomed = false;
             self.pane_preview = None;
             self.tool = None;
@@ -355,6 +379,9 @@ impl Desktop {
     }
 
     pub(super) fn session_files(&mut self, i: usize, w: &mut Window, cx: &mut Cx) {
+        if let Some(id) = self.pending_files() {
+            return self.select(View::Connecting(id), w, cx);
+        }
         if self.edit_guard(cx) {
             return;
         }
@@ -409,7 +436,9 @@ impl Desktop {
         }
         let pane = tab.panes.remove(tab.active);
         tab.active = tab.active.min(tab.panes.len() - 1);
+        self.next_attempt += 1;
         self.tabs.push(Workspace {
+            order: self.next_attempt,
             panes: vec![pane],
             active: 0,
             alias: None,
@@ -420,8 +449,7 @@ impl Desktop {
     }
 
     fn merge_tabs(&mut self, from: usize, to: usize, w: &mut Window, cx: &mut Cx) {
-        if from == to || from >= self.tabs.len() || to >= self.tabs.len() || self.pending.is_some()
-        {
+        if from == to || from >= self.tabs.len() || to >= self.tabs.len() {
             return;
         }
         let removed = self.tabs.remove(from);

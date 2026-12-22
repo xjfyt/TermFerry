@@ -192,8 +192,29 @@ fn route(mut scene: Div, hop: Option<&str>, destination: &str, is_jump: bool, t:
 }
 
 impl Desktop {
-    pub(crate) fn connecting(&self, cx: &Cx) -> Div {
-        let p = self.pending.as_ref().expect("rendering pending connection");
+    pub(crate) fn connection_view(&self, id: usize, cx: &Cx) -> impl IntoElement {
+        let mut page = col()
+            .id(("connection-page", id))
+            .size_full()
+            .overflow_y_scroll()
+            .bg(rgb(BG))
+            .text_color(rgb(TEXT));
+        if let Some(p) = self.attempt(id) {
+            page = page.child(
+                col()
+                    .w_full()
+                    .min_h_full()
+                    .flex_shrink_0()
+                    .py_5()
+                    .items_center()
+                    .justify_center()
+                    .child(self.connection_body(p, cx)),
+            );
+        }
+        page
+    }
+    fn connection_body(&self, p: &Pending, cx: &Cx) -> Div {
+        let id = p.attempt;
         let hop = p.jump.as_ref().map(|h| self.os_for(h));
         let destination = self.os_for(&p.host);
         let stage = p.stage;
@@ -207,17 +228,25 @@ impl Desktop {
         } else {
             phase.label(self.prefs.zh).into()
         };
+        let running = p.error.is_none() && p.prompt.is_none();
         let diagram = div()
             .relative()
             .w(px(if hop.is_some() { 406. } else { 324. }))
             .h(px(140.))
-            .with_animation(
-                "ssh-route",
-                Animation::new(Duration::from_millis(1550))
-                    .repeat_synced()
-                    .with_max_fps(48.),
-                move |el, t| route(el, hop.as_deref(), &destination, stage.is_jump, t),
-            );
+            .flex_shrink_0();
+        let diagram = if running {
+            diagram
+                .with_animation(
+                    ("ssh-route", id),
+                    Animation::new(Duration::from_millis(1550))
+                        .repeat_synced()
+                        .with_max_fps(48.),
+                    move |el, t| route(el, hop.as_deref(), &destination, stage.is_jump, t),
+                )
+                .into_any_element()
+        } else {
+            route(diagram, hop.as_deref(), &destination, stage.is_jump, 0.).into_any_element()
+        };
         let body = col()
             .w(px(540.))
             .max_w_full()
@@ -240,62 +269,98 @@ impl Desktop {
                     .text_size(px(14.))
                     .text_color(rgb(MUTED))
                     .child(p.caption(self.prefs.zh)),
-            )
-            .child(
-                div()
-                    .text_size(px(14.))
-                    .text_color(rgb(ACCENT))
-                    .mt(px(22.))
-                    .child(status)
-                    .with_animation(
-                        ("ssh-phase", phase as usize * 2 + usize::from(stage.is_jump)),
-                        enter(180),
-                        |el, p| {
-                            el.relative()
-                                .top(px(5. * (1. - p)))
-                                .opacity(0.55 + 0.45 * p)
-                        },
-                    ),
-            )
-            .child(
-                row()
-                    .id("cancel-connect")
-                    .h(px(34.))
-                    .rounded(px(10.))
-                    .px_4()
-                    .mt(px(31.))
-                    .bg(rgb(SIDE))
-                    .border_1()
-                    .border_color(rgb(RAISED))
-                    .cursor_pointer()
-                    .hover(|s| s.bg(rgb(RAISED)))
-                    .active(|s| s.bg(rgb(0x32496c)))
-                    .child(self.t("取消", "Cancel"))
-                    .child(div().text_size(px(11.)).text_color(rgb(MUTED)).child("Esc"))
-                    .on_click(cx.listener(|this, _, w, cx| this.cancel(w, cx))),
             );
-        col()
-            .size_full()
-            .bg(rgb(BG))
-            .text_color(rgb(TEXT))
-            .items_center()
-            .justify_center()
-            .pb(px(44.))
-            .child(
-                body.with_animation("ssh-connect-enter", enter(215), |el, p| {
+        if let Some(message) = &p.error {
+            return body
+                .child(
+                    col()
+                        .w_full()
+                        .mt_5()
+                        .p_4()
+                        .rounded(px(14.))
+                        .bg(rgb(SIDE))
+                        .gap_2()
+                        .child(
+                            row()
+                                .text_color(rgb(0xff8c9b))
+                                .child(glyph(I::X, 16., 0xff8c9b))
+                                .child(self.t("连接失败", "Connection failed")),
+                        )
+                        .child(div().text_size(px(13.)).child(message.clone())),
+                )
+                .child(
+                    row()
+                        .mt_4()
+                        .child(
+                            button(("close-error", id), I::X, self.t("关闭", "Close"))
+                                .role(Role::Button)
+                                .aria_label(self.t("关闭", "Close"))
+                                .on_click(cx.listener(move |this, _, w, cx| {
+                                    this.cancel_attempt(id, w, cx)
+                                })),
+                        )
+                        .child(
+                            button(("retry", id), I::RotateCw, self.t("重试", "Retry"))
+                                .role(Role::Button)
+                                .aria_label(self.t("重试", "Retry"))
+                                .bg(rgb(BLUE))
+                                .on_click(
+                                    cx.listener(move |this, _, w, cx| {
+                                        this.retry_attempt(id, w, cx)
+                                    }),
+                                ),
+                        ),
+                );
+        }
+        if let Some(prompt) = &p.prompt {
+            return body.child(self.challenge(id, prompt, cx).with_animation(
+                ("verify", id),
+                enter(165),
+                |el, t| {
                     el.relative()
-                        .top(px(8. * (1. - p)))
-                        .opacity(0.72 + 0.28 * p)
-                }),
-            )
+                        .top(px(5. * (1. - t)))
+                        .opacity(0.55 + t * 0.45)
+                },
+            ));
+        }
+        body.child(
+            div()
+                .text_size(px(14.))
+                .text_color(rgb(ACCENT))
+                .mt(px(22.))
+                .child(status)
+                .with_animation(
+                    ("ssh-phase", phase as usize * 2 + usize::from(stage.is_jump)),
+                    enter(180),
+                    |el, p| {
+                        el.relative()
+                            .top(px(5. * (1. - p)))
+                            .opacity(0.55 + 0.45 * p)
+                    },
+                ),
+        )
+        .child(
+            row()
+                .id("cancel-connect")
+                .role(Role::Button)
+                .aria_label(self.t("取消连接", "Cancel connection"))
+                .h(px(34.))
+                .rounded(px(10.))
+                .px_4()
+                .mt(px(31.))
+                .bg(rgb(SIDE))
+                .border_1()
+                .border_color(rgb(RAISED))
+                .cursor_pointer()
+                .hover(|s| s.bg(rgb(RAISED)))
+                .active(|s| s.bg(rgb(0x32496c)))
+                .child(self.t("取消", "Cancel"))
+                .child(div().text_size(px(11.)).text_color(rgb(MUTED)).child("Esc"))
+                .on_click(cx.listener(move |this, _, w, cx| this.cancel_attempt(id, w, cx))),
+        )
     }
 
-    pub(crate) fn connection_view(&self, cx: &Cx) -> Div {
-        let p = self.pending.as_ref().expect("rendering active connection");
-        let Some(prompt) = &p.prompt else {
-            return self.connecting(cx);
-        };
-        let peer = p.active_host();
+    fn challenge(&self, id: usize, prompt: &Prompt, cx: &Cx) -> Div {
         let challenge = &prompt.question.challenge;
         let title = match challenge {
             Challenge::Fingerprint(_) => self.t("核对主机指纹", "Verify host fingerprint"),
@@ -304,28 +369,16 @@ impl Desktop {
             Challenge::Interactive => self.t("交互式认证", "Interactive authentication"),
         };
         let mut body = col()
+            .w_full()
+            .mt_5()
             .gap_3()
             .child(
-                row()
-                    .gap_3()
-                    .child(termferry_icons::badge(&self.os_for(peer), 41.))
-                    .child(
-                        col()
-                            .flex_1()
-                            .gap_1()
-                            .child(
-                                div()
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_size(px(17.))
-                                    .child(title),
-                            )
-                            .child(
-                                div()
-                                    .truncate()
-                                    .text_color(rgb(MUTED))
-                                    .child(peer.display_name().to_owned()),
-                            ),
-                    ),
+                row().gap_2().child(glyph(I::KeyRound, 16., AMBER)).child(
+                    div()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_size(px(16.))
+                        .child(title),
+                ),
             )
             .child(
                 div()
@@ -334,13 +387,12 @@ impl Desktop {
             );
         let action = if let Challenge::Fingerprint(value) = challenge {
             let key = col()
-                .bg(rgb(BG))
+                .bg(rgb(SIDE))
                 .rounded(px(10.))
                 .p_3()
                 .gap_2()
                 .child(
                     row()
-                        .child(glyph(I::KeyRound, 15., AMBER))
                         .child(self.t("首次连接", "First connection"))
                         .child(div().flex_1())
                         .child(
@@ -357,17 +409,24 @@ impl Desktop {
                             .aria_label(self.t("复制指纹", "Copy fingerprint"))
                             .text_size(px(12.))
                             .text_color(rgb(if prompt.copied { MINT } else { ACCENT }))
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                if let Some(prompt) =
-                                    this.pending.as_mut().and_then(|p| p.prompt.as_mut())
-                                    && let Challenge::Fingerprint(value) =
-                                        &prompt.question.challenge
-                                {
-                                    cx.write_to_clipboard(ClipboardItem::new_string(value.clone()));
-                                    prompt.copied = true;
-                                    cx.notify();
-                                }
-                            })),
+                            .on_click(cx.listener(
+                                move |this, _, _, cx| {
+                                    if let Some(prompt) = this
+                                        .pending
+                                        .iter_mut()
+                                        .find(|p| p.attempt == id)
+                                        .and_then(|p| p.prompt.as_mut())
+                                        && let Challenge::Fingerprint(value) =
+                                            &prompt.question.challenge
+                                    {
+                                        cx.write_to_clipboard(ClipboardItem::new_string(
+                                            value.clone(),
+                                        ));
+                                        prompt.copied = true;
+                                        cx.notify();
+                                    }
+                                },
+                            )),
                         ),
                 )
                 .child(
@@ -401,7 +460,9 @@ impl Desktop {
                     button("cancel-connect", I::X, self.t("取消", "Cancel"))
                         .role(Role::Button)
                         .aria_label(self.t("取消", "Cancel"))
-                        .on_click(cx.listener(|this, _, w, cx| this.cancel(w, cx))),
+                        .on_click(
+                            cx.listener(move |this, _, w, cx| this.cancel_attempt(id, w, cx)),
+                        ),
                 )
                 .child(
                     row()
@@ -417,7 +478,7 @@ impl Desktop {
                         .hover(|s| s.bg(rgb(0x438aff)))
                         .active(|s| s.bg(rgb(0x2169d9)))
                         .child(action)
-                        .on_click(cx.listener(|this, _, w, cx| this.answer(w, cx))),
+                        .on_click(cx.listener(move |this, _, w, cx| this.answer(id, w, cx))),
                 ),
         )
     }

@@ -44,16 +44,34 @@ struct Prompt {
     inputs: Vec<Field>,
 }
 pub(super) struct Pending {
-    host: Host,
+    pub(super) host: Host,
     jump: Option<Host>,
     id: String,
     target: Placement,
     worker: JoinHandle<()>,
-    attempt: Arc<()>,
+    background_monitor: bool,
+    pub(super) attempt: usize,
+    pub(super) order: usize,
+    pub(super) error: Option<String>,
+    anchor: Option<EntityId>,
+    origin: View,
+    origin_side: Side,
     stage: Stage,
     prompt: Option<Prompt>,
 }
 impl Pending {
+    pub(super) fn monitor_id(&self) -> Option<&str> {
+        (matches!(self.target, Placement::Monitor) && self.error.is_none())
+            .then_some(self.id.as_str())
+    }
+
+    pub(super) fn focus(&self, cx: &App) -> Option<FocusHandle> {
+        self.prompt
+            .as_ref()?
+            .inputs
+            .first()
+            .map(|f| f.focus_handle(cx))
+    }
     pub(super) fn waiting_for_input(&self) -> bool {
         self.prompt.is_some()
     }
@@ -212,7 +230,11 @@ impl Request {
             .await?;
             progress(Phase::SaveKey);
             ensure!(
-                pins()?.is_empty(),
+                self.store.trust_host(KnownHost {
+                    host: h.host.clone(),
+                    port: h.port,
+                    fingerprint: fingerprint.clone()
+                })?,
                 "{}",
                 tr(
                     zh,
@@ -220,11 +242,6 @@ impl Request {
                     "Host keys changed. Reconnect to verify."
                 )
             );
-            self.store.put(&Record::new(Data::KnownHost(KnownHost {
-                host: h.host.clone(),
-                port: h.port,
-                fingerprint: fingerprint.clone(),
-            })))?;
             fingerprint
         };
         progress(Phase::Identity);
@@ -252,7 +269,8 @@ impl Request {
             );
         }
         let passphrase = (!id.passphrase.is_empty()).then_some(id.passphrase);
-        let temporary = matches!(id.kind, AuthKind::Password) && id.password.is_empty();
+        let temporary = matches!(id.kind, AuthKind::Interactive)
+            || (matches!(id.kind, AuthKind::Password) && id.password.is_empty());
         let auth = match id.kind {
             AuthKind::Password => {
                 let password = if id.password.is_empty() {
@@ -423,17 +441,65 @@ impl Desktop {
         w: &mut Window,
         cx: &mut Cx,
     ) {
-        if self.pending.is_some() || self.edit_guard(cx) {
+        if self.edit_guard(cx) {
             return;
         }
-        let route = self.resolve_route(&id, &host);
-        let (destination, jump) = match route {
-            Ok(route) => route,
-            Err(error) => {
-                self.connection_error(&target, error.to_string(), cx);
-                return;
+        self.begin_ssh(id, host, target, false, w, cx)
+    }
+
+    pub(super) fn start_background_monitor(
+        &mut self,
+        id: String,
+        host: Host,
+        w: &mut Window,
+        cx: &mut Cx,
+    ) {
+        self.begin_ssh(id, host, Placement::Monitor, true, w, cx)
+    }
+
+    fn begin_ssh(
+        &mut self,
+        id: String,
+        host: Host,
+        target: Placement,
+        background_monitor: bool,
+        w: &mut Window,
+        cx: &mut Cx,
+    ) {
+        // A file pane, watch or named forwarding rule has one owner. SSH
+        // terminals, even for the same endpoint, always get separate attempts.
+        if let Some(p) = self.pending.iter().find(|p| {
+            p.error.is_none()
+                && match (&p.target, &target) {
+                    (Placement::Files, Placement::Files) => true,
+                    (Placement::Monitor, Placement::Monitor) => p.id == id,
+                    (Placement::Forward(a, _), Placement::Forward(b, _)) => a == b,
+                    _ => false,
+                }
+        }) {
+            if !background_monitor {
+                self.select(View::Connecting(p.attempt), w, cx);
             }
+            return;
+        }
+        let anchor = match target {
+            Placement::Split(i, _) => self.tabs.get(i).map(|t| t.panes[t.active].term.entity_id()),
+            Placement::Replace(i, k) => self
+                .tabs
+                .get(i)
+                .and_then(|t| t.panes.get(k))
+                .map(|p| p.term.entity_id()),
+            _ => None,
         };
+        if let Some(p) = self.pending.iter().find(|p| {
+            anchor.is_some()
+                && p.anchor == anchor
+                && matches!(p.target, Placement::Replace(..))
+                && matches!(target, Placement::Replace(..))
+        }) {
+            return self.select(View::Connecting(p.attempt), w, cx);
+        }
+        let route = self.resolve_route(&id, &host);
         let req = Request {
             keepalive: self.prefs.keepalive,
             term: self.prefs.term.clone(),
@@ -442,17 +508,38 @@ impl Desktop {
             target: target.clone(),
             zh: self.prefs.zh,
         };
-        let jump_snapshot = jump.as_ref().map(|j| j.host.clone());
+        let jump_snapshot = route
+            .as_ref()
+            .ok()
+            .and_then(|(_, jump)| jump.as_ref())
+            .map(|j| j.host.clone());
         let (tx, mut receiver) = mpsc::unbounded_channel();
         let worker = tokio::spawn(async move {
-            let result = req.run(destination, jump, &tx).await;
+            let result = match route {
+                Ok((destination, jump)) => req.run(destination, jump, &tx).await,
+                Err(e) => {
+                    let _ = tx.send(Update::Stage(Stage {
+                        phase: Phase::Identity,
+                        is_jump: false,
+                    }));
+                    Err(e)
+                }
+            };
             let _ = tx.send(Update::Ready(result));
         });
-        self.overlay = Overlay::None;
-        let attempt = Arc::new(());
+        if !background_monitor {
+            self.overlay = Overlay::None;
+        }
+        self.next_attempt += 1;
+        let attempt = self.next_attempt;
         let zh = self.prefs.zh;
-        self.pending = Some(Pending {
-            attempt: attempt.clone(),
+        self.pending.push(Pending {
+            attempt,
+            order: attempt,
+            anchor,
+            origin: self.view,
+            origin_side: self.side,
+            error: None,
             stage: Stage {
                 phase: Phase::KnownHosts,
                 is_jump: jump_snapshot.is_some(),
@@ -462,8 +549,12 @@ impl Desktop {
             id,
             target,
             worker,
+            background_monitor,
             prompt: None,
         });
+        if !background_monitor {
+            self.select(View::Connecting(attempt), w, cx);
+        }
         // Drive the UI directly from the worker. Fast paths can complete in
         // one frame, without a timer or an artificial animation delay.
         cx.spawn_in(w, async move |desktop, cx| {
@@ -481,14 +572,11 @@ impl Desktop {
                         // A cancelled connection may already have queued a prompt or
                         // a session. Never apply it to the next attempt, even for
                         // the same host and tab.
-                        if this
-                            .pending
-                            .as_ref()
-                            .is_none_or(|p| !Arc::ptr_eq(&p.attempt, &attempt))
-                        {
+                        let Some(slot) = this.pending.iter().position(|p| p.attempt == attempt)
+                        else {
                             return false;
-                        }
-                        this.handle_update(update, window, cx);
+                        };
+                        this.handle_update(slot, update, window, cx);
                         // Authentication may finish behind the quit prompt.
                         // Return to the new target if the user stays.
                         if let Some(dialog) = &mut this.closing
@@ -506,7 +594,9 @@ impl Desktop {
             }
         })
         .detach();
-        w.focus(&self.root, cx);
+        if !background_monitor {
+            w.focus(&self.root, cx);
+        }
         cx.notify();
     }
 
@@ -518,19 +608,166 @@ impl Desktop {
         cx.notify()
     }
 
-    pub(super) fn cancel(&mut self, w: &mut Window, cx: &mut Cx) {
-        if let Some(pending) = self.pending.take()
-            && matches!(pending.target, Placement::Files)
+    // Edits and sync can now arrive while a login is waiting for input.
+    // End that attempt instead of applying stale credentials to a new route.
+    pub(super) fn reconcile_attempts(&mut self, records: &[Record], cx: &mut Cx) {
+        self.dashboard.reconcile_queue(&self.records, records);
+        let identity = |items: &[Record], key: &str| items.iter().position(|r| r.id == key);
+        let message = self.t(
+            "连接配置已变更，请重试。",
+            "Connection settings changed. Retry to reload them.",
+        );
+        for p in &mut self.pending {
+            if p.error.is_some() {
+                continue;
+            }
+            let changed_identity = std::iter::once(&p.host)
+                .chain(p.jump.iter())
+                .filter_map(|h| h.identity_id.as_deref())
+                .any(|key| {
+                    identity(&self.records, key).map(|i| &self.records[i])
+                        != identity(records, key).map(|i| &records[i])
+                });
+            let changed_rule = match &p.target {
+                Placement::Forward(id, rule) => !records
+                    .iter()
+                    .any(|r| &r.id == id && matches!(&r.data,Data::Forward(f) if f==rule)),
+                _ => false,
+            };
+            if changed_identity
+                || changed_rule
+                || !workspace::unchanged(records, &p.id, &p.host, p.jump.as_ref())
+            {
+                p.worker.abort();
+                p.error = Some(message.to_owned());
+                p.prompt = None;
+                if matches!(p.target, Placement::Files) {
+                    self.files
+                        .update(cx, |f, cx| f.failed(message.to_owned(), cx));
+                }
+            }
+        }
+    }
+    pub(super) fn attempt(&self, id: usize) -> Option<&Pending> {
+        self.pending.iter().find(|p| p.attempt == id)
+    }
+    pub(super) fn pending_files(&self) -> Option<usize> {
+        self.pending
+            .iter()
+            .find(|p| matches!(p.target, Placement::Files) && p.error.is_none())
+            .map(|p| p.attempt)
+    }
+    pub(super) fn monitor_connecting(&self, id: &str) -> bool {
+        self.pending.iter().any(|p| p.monitor_id() == Some(id))
+    }
+    fn locate_pane(&self, anchor: EntityId) -> Option<(usize, usize)> {
+        self.tabs.iter().enumerate().find_map(|(i, t)| {
+            t.panes
+                .iter()
+                .position(|p| p.term.entity_id() == anchor)
+                .map(|k| (i, k))
+        })
+    }
+
+    fn return_from_attempt(&mut self, p: &Pending, w: &mut Window, cx: &mut Cx) {
+        if self.view != View::Connecting(p.attempt) {
+            return;
+        }
+        if self.closing.is_some() || !matches!(self.overlay, Overlay::None) {
+            self.view = View::Vault;
+            return;
+        }
+        if let Some((i, _)) = p.anchor.and_then(|a| self.locate_pane(a)) {
+            self.select(View::Terminal(i), w, cx)
+        } else if p.origin_side == Side::Dashboard || matches!(p.target, Placement::Monitor) {
+            self.show_dashboard(w, cx)
+        } else if matches!(p.target, Placement::Forward(..)) {
+            self.open(Page::Forwards, w, cx)
+        } else if p.origin == View::Files {
+            self.select(View::Files, w, cx)
+        } else if let View::Terminal(i) = p.origin
+            && i < self.tabs.len()
         {
+            self.select(View::Terminal(i), w, cx)
+        } else {
+            self.select(View::Vault, w, cx)
+        }
+    }
+
+    pub(super) fn cancel_attempt(&mut self, id: usize, w: &mut Window, cx: &mut Cx) {
+        let Some(slot) = self.pending.iter().position(|p| p.attempt == id) else {
+            return;
+        };
+        let p = self.pending.remove(slot);
+        if matches!(p.target, Placement::Files) && p.error.is_none() {
             self.files.update(cx, |f, cx| f.failed(String::new(), cx));
+        }
+        self.return_from_attempt(&p, w, cx);
+        cx.notify()
+    }
+    pub(super) fn cancel(&mut self, w: &mut Window, cx: &mut Cx) {
+        if matches!(self.overlay, Overlay::None)
+            && let View::Connecting(id) = self.view
+        {
+            return self.cancel_attempt(id, w, cx);
         }
         self.overlay = Overlay::None;
         self.restore_focus(w, cx);
         cx.notify()
     }
-
-    fn answer(&mut self, w: &mut Window, cx: &mut Cx) {
-        if let Some(prompt) = self.pending.as_mut().and_then(|p| p.prompt.take()) {
+    fn retry_attempt(&mut self, id: usize, w: &mut Window, cx: &mut Cx) {
+        if self.view != View::Connecting(id) {
+            return;
+        }
+        let Some(p) = self.attempt(id) else { return };
+        let (key, h, target) = (p.id.clone(), p.host.clone(), self.placement_now(p));
+        let order = p.order;
+        let before = self.next_attempt;
+        self.cancel_attempt(id, w, cx);
+        if matches!(target, Placement::Monitor) && self.dashboard.active_for(&key) {
+            return;
+        }
+        if let Placement::Forward(rule, _) = target {
+            if !self.tunnels.contains_key(&rule) {
+                self.toggle_forward(&rule, w, cx)
+            }
+        } else if key.is_empty() {
+            self.start_ssh(key, h, target, w, cx)
+        } else {
+            self.connect_id(&key, target, w, cx)
+        }
+        // Retry has a fresh cancellation token but stays in the original tab.
+        if self.next_attempt != before
+            && let Some(next) = self.pending.last_mut()
+        {
+            next.order = order;
+            self.scroll_tab(self.view);
+        }
+    }
+    // A slow connection can outlive tab moves, splits and pane removal.
+    fn placement_now(&self, p: &Pending) -> Placement {
+        let Some(a) = p.anchor else {
+            return p.target.clone();
+        };
+        match (self.locate_pane(a), &p.target) {
+            (Some((i, k)), Placement::Replace(..)) => Placement::Replace(i, k),
+            (Some((i, _)), Placement::Split(_, vertical)) => Placement::Split(i, *vertical),
+            _ => Placement::New,
+        }
+    }
+    fn answer(&mut self, id: usize, w: &mut Window, cx: &mut Cx) {
+        if self.view != View::Connecting(id)
+            || self.closing.is_some()
+            || !matches!(self.overlay, Overlay::None)
+        {
+            return;
+        }
+        if let Some(prompt) = self
+            .pending
+            .iter_mut()
+            .find(|p| p.attempt == id)
+            .and_then(|p| p.prompt.take())
+        {
             let answers = prompt
                 .inputs
                 .iter()
@@ -542,10 +779,16 @@ impl Desktop {
         }
     }
 
-    fn handle_update(&mut self, update: Update, w: &mut Window, cx: &mut Cx) {
+    fn handle_update(&mut self, slot: usize, update: Update, w: &mut Window, cx: &mut Cx) {
+        if self.pending[slot].error.is_some() {
+            return;
+        }
+        let attempt = self.pending[slot].attempt;
+        let visible = self.view == View::Connecting(attempt);
+        let unobstructed = self.closing.is_none() && matches!(self.overlay, Overlay::None);
         match update {
             Update::Stage(stage) => {
-                if let Some(p) = self.pending.as_mut() {
+                if let Some(p) = self.pending.get_mut(slot) {
                     if p.stage == stage {
                         return;
                     }
@@ -560,12 +803,12 @@ impl Desktop {
                             .placeholder(label.clone())
                             .masked(!*visible)
                     });
-                    cx.subscribe_in(&field, w, |this, field, ev: &InputEvent, w, cx| {
+                    cx.subscribe_in(&field, w, move |this, field, ev: &InputEvent, w, cx| {
                         if matches!(ev, InputEvent::PressEnter { .. })
                             && !field.read(cx).is_composing()
                         {
                             let Some(prompt) =
-                                this.pending.as_ref().and_then(|p| p.prompt.as_ref())
+                                this.attempt(attempt).and_then(|p| p.prompt.as_ref())
                             else {
                                 return;
                             };
@@ -575,17 +818,20 @@ impl Desktop {
                             if let Some(next) = prompt.inputs.get(idx + 1) {
                                 w.focus(&next.focus_handle(cx), cx)
                             } else {
-                                this.answer(w, cx)
+                                this.answer(attempt, w, cx)
                             }
                         }
                     })
                     .detach();
                     inputs.push(field);
                 }
-                if let Some(f) = inputs.first() {
+                if visible
+                    && unobstructed
+                    && let Some(f) = inputs.first()
+                {
                     w.focus(&f.focus_handle(cx), cx)
                 }
-                if let Some(p) = self.pending.as_mut() {
+                if let Some(p) = self.pending.get_mut(slot) {
                     p.prompt = Some(Prompt {
                         question,
                         inputs,
@@ -594,7 +840,7 @@ impl Desktop {
                 }
             }
             Update::Ready(result) => {
-                let p = self.pending.take().expect("active connection");
+                let mut p = self.pending.remove(slot);
                 self.log(
                     p.host.display_name(),
                     if result.is_ok() {
@@ -618,22 +864,39 @@ impl Desktop {
                     Ok(Connected::Terminal(pty, session)) => {
                         self.detect_remote_os(&p.host, &session);
                         let term = cx.new(|cx| Terminal::ssh(pty, cx));
-                        self.add_term(
+                        let idx = self.add_term(
                             term,
                             Some((p.id.clone(), p.host.clone(), session)),
                             p.jump.clone(),
-                            p.target.clone(),
-                            w,
+                            self.placement_now(&p),
+                            p.order,
                             cx,
                         );
+                        if self.return_view == View::Connecting(attempt) {
+                            self.return_view = View::Terminal(idx)
+                        }
+                        if visible {
+                            if unobstructed {
+                                self.select(View::Terminal(idx), w, cx);
+                            } else {
+                                self.view = View::Terminal(idx);
+                                self.last_tab = idx;
+                            }
+                        }
                     }
                     Ok(Connected::Monitor(session)) => {
                         self.detect_remote_os(&p.host, &session);
                         self.start_watch(p.id.clone(), p.host.clone(), p.jump.clone(), session, cx);
-                        self.restore_focus(w, cx);
+                        self.return_from_attempt(&p, w, cx);
                     }
                     Ok(Connected::Files(session)) => {
-                        self.select(View::Files, w, cx);
+                        if visible {
+                            if unobstructed {
+                                self.select(View::Files, w, cx);
+                            } else {
+                                self.view = View::Files;
+                            }
+                        }
                         self.files.update(cx, |f, cx| {
                             f.connected(p.id.clone(), session.clone(), w, cx)
                         });
@@ -643,20 +906,23 @@ impl Desktop {
                         self.detect_remote_os(&p.host, &session);
                         self.tunnels.insert(id, tunnel);
                         self.update_forwards(cx);
+                        self.return_from_attempt(&p, w, cx);
                     }
                     Err(err) => {
                         let phase = p.stage.phase.failure(self.prefs.zh);
                         let peer = p.active_host();
-                        self.connection_error(
-                            &p.target,
-                            format!(
-                                "{phase} · {}\n{}:{}\n{err:#}",
-                                peer.display_name(),
-                                peer.host,
-                                peer.port
-                            ),
-                            cx,
-                        )
+                        let error = format!("{phase} · {}:{}\n{err:#}", peer.host, peer.port);
+                        if matches!(p.target, Placement::Files) {
+                            self.files.update(cx, |f, cx| f.failed(error.clone(), cx));
+                        }
+                        if p.background_monitor && !visible {
+                            // Avoid leaving a tab for every unreachable host in a batch.
+                            self.dashboard.connect_failed(p.id.clone(), error);
+                        } else {
+                            p.error = Some(error);
+                            p.prompt = None;
+                            self.pending.insert(slot, p);
+                        }
                     }
                 }
             }
@@ -736,6 +1002,34 @@ impl Desktop {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[::core::prelude::v1::test]
+    fn independent_prompts_allow_out_of_order_completion_and_cancel() {
+        tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap()
+            .block_on(async {
+                let (a, mut ax) = mpsc::unbounded_channel();
+                let (b, mut bx) = mpsc::unbounded_channel();
+                let start = |tx: Sender| {
+                    tokio::spawn(async move {
+                        ask(&tx, Challenge::Username, String::new(), vec![]).await
+                    })
+                };
+                let first = start(a);
+                let second = start(b);
+                let Some(Update::Question(q1)) = ax.recv().await else {
+                    panic!()
+                };
+                let Some(Update::Question(q2)) = bx.recv().await else {
+                    panic!()
+                };
+                q2.answer.send(vec!["second".into()]).unwrap();
+                assert_eq!(second.await.unwrap().unwrap(), ["second"]);
+                assert!(!first.is_finished());
+                drop(q1);
+                assert!(first.await.unwrap().is_err());
+            });
+    }
     #[::core::prelude::v1::test]
     fn missing_or_recursive_jumps_never_fall_back_to_direct() {
         let jump = Record::new(Data::Host(Host::default()));

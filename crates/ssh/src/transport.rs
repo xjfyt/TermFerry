@@ -75,6 +75,29 @@ impl Drop for Auth {
     }
 }
 
+/// Safe categories for callers that need to localize sign-in errors without
+/// disclosing any details of the key, credential, or transport.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ConnectFailure {
+    HostKeyChanged,
+    AuthRejected,
+    InvalidKey,
+}
+
+impl std::fmt::Display for ConnectFailure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::HostKeyChanged => {
+                "SSH host key mismatch. Verify the key independently before reconnecting."
+            }
+            Self::AuthRejected => "SSH authentication rejected",
+            Self::InvalidKey => "Cannot unlock SSH identity. Check key format and passphrase.",
+        })
+    }
+}
+
+impl std::error::Error for ConnectFailure {}
+
 enum Trust {
     Probe(oneshot::Sender<String>),
     Pinned(String),
@@ -302,9 +325,7 @@ async fn establish<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
     .await
     .context("SSH negotiation timed out")?
     .map_err(|err| match err {
-        russh::Error::UnknownKey => anyhow::anyhow!(
-            "SSH host key mismatch. Verify the key independently before reconnecting."
-        ),
+        russh::Error::UnknownKey => ConnectFailure::HostKeyChanged.into(),
         other => anyhow::Error::new(other).context("SSH negotiation failed"),
     })?;
     let ok = timeout(
@@ -313,7 +334,7 @@ async fn establish<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
     )
     .await
     .context("SSH authentication timed out")??;
-    ensure!(ok, "SSH authentication rejected");
+    ensure!(ok, ConnectFailure::AuthRejected);
     Ok(Session(Arc::new(Connection {
         transport,
         incoming,
@@ -356,13 +377,8 @@ async fn authenticate(transport: &mut client::Handle<Handler>, config: &Config) 
                     }
                     _ => unreachable!(),
                 };
-                decode_secret_key(secret, passphrase.as_deref().filter(|p| !p.is_empty())).map_err(
-                    |_| {
-                        anyhow::anyhow!(
-                            "Cannot unlock SSH identity. Check key format and passphrase."
-                        )
-                    },
-                )
+                decode_secret_key(secret, passphrase.as_deref().filter(|p| !p.is_empty()))
+                    .map_err(|_| ConnectFailure::InvalidKey.into())
             })
             .await??;
             let hash = transport.best_supported_rsa_hash().await?.flatten();
@@ -523,7 +539,11 @@ impl SessionPool {
             });
             entries.entry(key).or_default().clone()
         };
-        let mut lease = slot.lock().await;
+        // Briefly coalesce simultaneous logins to one saved endpoint. A slow
+        // handshake must not serialize multiple tabs behind its full timeout.
+        let Ok(mut lease) = timeout(Duration::from_millis(750), slot.lock()).await else {
+            return connect_with_keepalive(config, seconds).await;
+        };
         if let Some(connection) = lease.upgrade().filter(|c| !c.transport.is_closed()) {
             return Ok(Session(connection));
         }
@@ -536,6 +556,37 @@ impl SessionPool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[tokio::test(flavor = "current_thread")]
+    async fn stalled_login_does_not_block_other_tabs() -> Result<()> {
+        // No SSH banner is returned. Every tab must reach TCP before any
+        // login completes, even when using exactly the same saved endpoint.
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await?;
+        let config = Config {
+            host: "127.0.0.1".into(),
+            port: listener.local_addr()?.port(),
+            username: "demo".into(),
+            fingerprint: format!("SHA256:{}", "A".repeat(43)),
+            auth: Auth::Password(String::new()),
+        };
+        let pool = SessionPool::default();
+        let mut attempts = tokio::task::JoinSet::new();
+        for _ in 0..12 {
+            let (pool, config) = (pool.clone(), config.clone());
+            attempts.spawn(async move { pool.acquire("same", &config).await });
+        }
+        let mut clients = Vec::new();
+        timeout(Duration::from_secs(5), async {
+            for _ in 0..12 {
+                clients.push(listener.accept().await?.0);
+            }
+            Ok::<_, std::io::Error>(())
+        })
+        .await??;
+        assert_eq!(attempts.len(), 12);
+        attempts.shutdown().await;
+        Ok(())
+    }
+
     #[test]
     fn keepalives_are_opt_in_and_bounded() {
         assert_eq!(options(0).keepalive_interval, None);
