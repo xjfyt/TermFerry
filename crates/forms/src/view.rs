@@ -1,4 +1,5 @@
 mod host;
+mod keys;
 mod library;
 use super::*;
 use chrono::{DateTime, Local};
@@ -340,60 +341,12 @@ impl Panel {
                 }
             }
             AuthKind::Key | AuthKind::KeyFile => {
-                if d.auth == AuthKind::KeyFile {
-                    editor = editor
-                        .child(
-                            d.field("key-path", self.t("本地私钥路径", "Local private key path")),
-                        )
-                        .child(self.button(
-                            "path",
-                            self.t("选择文件", "Browse…"),
-                            Action::SelectFile(FileUse::KeyPath),
-                            cx,
-                        ));
-                } else {
-                    editor = editor.child(
-                        row()
-                            .flex_wrap()
-                            .child(self.button(
-                                "import-key",
-                                self.t("导入私钥文件", "Import key file"),
-                                Action::SelectFile(FileUse::Identity),
-                                cx,
-                            ))
-                            .child(
-                                self.button(
-                                    "paste-key",
-                                    self.t("从剪贴板粘贴", "Paste key"),
-                                    Action::PasteKey,
-                                    cx,
-                                )
-                                .ghost(),
-                            ),
-                    );
-                    let state = if !d.key.is_empty() {
-                        self.t(
-                            "已读取私钥。如使用剪贴板，请及时清空。",
-                            "Key loaded. If pasted, clear your clipboard.",
-                        )
-                    } else if old.is_some() {
-                        self.t(
-                            "已保存私钥。导入将替换原私钥。",
-                            "A key is saved. Importing will replace it.",
-                        )
-                    } else {
-                        self.t(
-                            "支持 OpenSSH 或 PEM 私钥，内容不会显示。",
-                            "OpenSSH or PEM. The contents stay hidden.",
-                        )
-                    };
-                    editor = editor.child(hint(state));
-                }
+                editor = editor.child(self.key_picker(d, cx));
                 editor = editor.child(d.secret(
                     "passphrase",
                     self.t("私钥口令（可选）", "Passphrase (optional)"),
                 ));
-                if old.is_some_and(|i| !i.passphrase.is_empty()) && d.key.is_empty() {
+                if old.is_some_and(|i| !i.passphrase.is_empty()) && d.keys.private.is_empty() {
                     editor = editor.child(hint(self.t(
                         "原密钥未变时，留空保留原口令。",
                         "Blank keeps the passphrase for the same key.",

@@ -1,6 +1,22 @@
 use super::*;
 
 fn tool(id: impl Into<ElementId>, icon: I, label: &'static str) -> Stateful<Div> {
+    tool_with_hover(id, icon, label, SURFACE)
+}
+
+fn create_tool(title: &'static str) -> Stateful<Div> {
+    tool_with_hover("new", I::Plus, title, 0x535763)
+        .bg(rgb(SURFACE))
+        .child(title)
+}
+
+// GPUI permits only one hover style on an element, including in debug builds.
+fn tool_with_hover(
+    id: impl Into<ElementId>,
+    icon: I,
+    label: &'static str,
+    hover: u32,
+) -> Stateful<Div> {
     row()
         .id(id)
         .h(px(30.))
@@ -8,7 +24,7 @@ fn tool(id: impl Into<ElementId>, icon: I, label: &'static str) -> Stateful<Div>
         .rounded(px(10.))
         .cursor_pointer()
         .flex_shrink_0()
-        .hover(|s| s.bg(rgb(SURFACE)))
+        .hover(|s| s.bg(rgb(hover)))
         .active(|s| s.bg(rgb(0x32496c)))
         .child(glyph(icon, 16., TEXT))
         .tooltip(move |_, cx| -> AnyView {
@@ -91,10 +107,7 @@ impl Panel {
             }
             if let Some(title) = self.create_label() {
                 bar = bar.child(
-                    tool("new", I::Plus, title)
-                        .bg(rgb(SURFACE))
-                        .hover(|s| s.bg(rgb(0x535763)))
-                        .child(title)
+                    create_tool(title)
                         .on_click(cx.listener(|p, _, w, cx| p.run(Action::Edit(None), w, cx))),
                 );
             } else {
@@ -537,14 +550,33 @@ impl Panel {
             .h_full()
             .gap_0()
             .text_size(px(14.))
+            .bg(rgb(SIDE))
             .child(self.tools(width, cx))
             .child(
                 div()
                     .id("list-scroll")
+                    .bg(rgb(BASE))
+                    .rounded_tl(px(16.))
                     .flex_1()
                     .min_h_0()
                     .overflow_y_scroll()
                     .child(content),
             )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[::core::prelude::v1::test]
+    fn library_create_actions_build_without_duplicate_hover() {
+        // This is the same GPUI element construction used by Panel::tools.
+        // Registering hover twice panics here, even before opening a window.
+        for title in ["新建身份", "新建片段", "新建规则"] {
+            assert_eq!(Element::id(&create_tool(title)), Some("new".into()));
+        }
+        let search = tool("search-toggle", I::Search, "搜索");
+        assert_eq!(Element::id(&search), Some("search-toggle".into()));
     }
 }

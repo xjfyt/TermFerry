@@ -111,6 +111,8 @@ pub struct Identity {
     pub kind: AuthKind,
     pub password: String,
     pub private_key: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub public_key: String,
     pub passphrase: String,
     pub key_path: String,
 }
@@ -225,6 +227,18 @@ impl Default for Preferences {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn identities_preserve_public_keys_and_accept_older_snapshots() {
+        let mut identity: Identity =
+            serde_json::from_str(r#"{"kind":"key","private_key":"test-marker"}"#).unwrap();
+        assert!(identity.public_key.is_empty());
+        identity.public_key = "public-marker".to_owned();
+        let record = Record::new(RecordData::Identity(identity));
+        let roundtrip: Record =
+            serde_json::from_slice(&serde_json::to_vec(&record).unwrap()).unwrap();
+        assert!(roundtrip == record && roundtrip.sensitive());
+    }
+
     #[test]
     fn record_round_trip_and_storage_policy() {
         let mut host = Record::new(RecordData::Host(Host {

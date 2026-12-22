@@ -1,4 +1,4 @@
-//! Embedded operating-system badges and monochrome terminal tab symbols.
+//! Embedded desktop symbols, host-group badges and operating-system badges.
 use gpui_kit::{Div, ParentElement, Styled, div, linear_color_stop, linear_gradient, px, rgb, svg};
 
 struct Artwork {
@@ -57,6 +57,41 @@ fn artwork(slug: &str) -> Artwork {
         }
         _ => mark!("server", 0x309eff, 0x185ccd, 0.80),
     }
+}
+
+/// Keep toolbar, menu and tab variants on the same artwork. Let the caller
+/// supply the ink so that cutouts work on light and terminal-themed surfaces.
+pub fn glyph(
+    name: gpui_kit::assets::IconName,
+    color: gpui_kit::Rgba,
+    size: f32,
+) -> impl gpui_kit::IntoElement {
+    use gpui_kit::assets::IconName as I;
+    let mask = match name {
+        I::Vault => svg().data(include_bytes!("../assets/connections.svg")),
+        I::FolderOpen => svg().data(include_bytes!("../assets/folder.svg")),
+        I::FolderPlus => svg().data(include_bytes!("../assets/folder-plus.svg")),
+        _ => svg().path(name.path()),
+    };
+    mask.size(px(size)).flex_shrink_0().text_color(color)
+}
+
+/// Group and host badges share the same footprint in both grid and list views.
+pub fn group_badge(size: f32) -> Div {
+    div()
+        .flex()
+        .items_center()
+        .justify_center()
+        .flex_shrink_0()
+        .size(px(size))
+        .rounded(px(size * 0.3))
+        .bg(rgb(0x064a7a))
+        .child(
+            svg()
+                .data(include_bytes!("../assets/group.svg"))
+                .size(px(size * 0.5))
+                .text_color(rgb(0xffffff)),
+        )
 }
 
 /// A single-colour silhouette for terminal tabs.

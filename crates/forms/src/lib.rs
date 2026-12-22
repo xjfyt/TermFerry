@@ -9,6 +9,7 @@ use termferry_model::{
 use termferry_vault::Store;
 
 mod edit;
+mod keys;
 mod view;
 
 #[derive(Clone, PartialEq, Eq)]
@@ -68,6 +69,7 @@ enum Action {
     Pick(Pick),
     Choose(Pick, Option<String>),
     PasteKey,
+    DerivePublic,
     SelectFile(FileUse),
     Preview,
     Commit,
@@ -92,7 +94,8 @@ struct Draft {
     identity: Option<String>,
     host: Option<String>,
     inline: bool,
-    key: String,
+    keys: keys::Pair,
+    file_task: Option<Task<()>>,
     preview: Option<edit::Preview>,
     picker: Option<Pick>,
 }
@@ -258,6 +261,7 @@ impl Panel {
         self.discard = false;
         self.feedback = None;
         if let Some(draft) = &mut self.draft {
+            draft.keys.save_after = None;
             draft.picker = None;
             draft.refresh_dirty(cx);
         }
@@ -272,6 +276,9 @@ impl Panel {
     }
 
     fn run(&mut self, action: Action, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(d) = self.draft.as_mut() {
+            d.keys.save_after = None;
+        }
         if !matches!(action, Action::Pick(_))
             && let Some(d) = &mut self.draft
         {
@@ -316,20 +323,25 @@ impl Panel {
                     None
                 };
                 self.draft = Some(Draft::load(self, previous, window, cx)?);
+                self.verify_pair(false, cx);
             }
             Action::Save(connect) => {
-                let Some(draft) = self.draft.as_ref() else {
-                    return Ok(());
-                };
-                let id = draft.save(self, cx)?;
-                cx.emit(Event::Changed);
-                if connect {
-                    self.draft = None;
-                    cx.emit(Event::Connect(id));
-                } else {
-                    self.close_editor(cx);
-                    self.feedback = Some((self.t("已保存", "Saved").into(), false));
+                if let Some(d) = self.draft.as_mut() {
+                    if d.file_task.is_some() {
+                        return Err(self.t(
+                            "正在读取文件，请稍候。",
+                            "Please wait for the file to finish loading.",
+                        ));
+                    }
+                    if d.auth == AuthKind::Key
+                        && d.keys.check.is_some()
+                        && (d.inline || self.page == Page::Keys)
+                    {
+                        d.keys.save_after = Some(connect);
+                        return Ok(());
+                    }
                 }
+                self.save_draft(connect, cx)?;
             }
             Action::Remove(id) | Action::ConfirmRemove(id) => {
                 let all = self.records()?;
@@ -374,14 +386,17 @@ impl Panel {
                     .read_from_clipboard()
                     .and_then(|clip| clip.text())
                     .unwrap_or_default();
-                if !edit::looks_like_key(&key) {
-                    return Err(self.t(
-                        "请复制完整的 OpenSSH 或 PEM 私钥",
-                        "Copy a complete OpenSSH or PEM private key",
-                    ));
-                }
-                if let Some(d) = &mut self.draft {
-                    d.key = key;
+                let selected = keys::Selection::from_text(key).ok_or(self.t(
+                    "请复制完整的 OpenSSH 公钥或 OpenSSH、PEM 私钥。",
+                    "Copy an OpenSSH public key or an OpenSSH / PEM private key.",
+                ))?;
+                self.import_keys(selected, cx);
+            }
+            Action::DerivePublic => {
+                if let Some(d) = self.draft.as_mut() {
+                    d.keys.supplied = None;
+                    d.keys.stored = None;
+                    d.keys.reset_public = true;
                     d.refresh_dirty(cx);
                 }
             }
@@ -420,7 +435,13 @@ impl Panel {
                     Action::ToggleInline => {
                         d.inline = !d.inline;
                     }
-                    Action::Auth(kind) => d.auth = kind,
+                    Action::Auth(kind) => {
+                        d.file_task = None;
+                        d.auth = kind;
+                        d.refresh_dirty(cx);
+                        self.verify_pair(false, cx);
+                        return Ok(());
+                    }
                     Action::Kind(kind) => d.kind = kind,
                     Action::Preview => {
                         let text = d.body_text(cx);
@@ -438,6 +459,23 @@ impl Panel {
                 d.refresh_dirty(cx);
             }
         }
+        Ok(())
+    }
+
+    fn save_draft(&mut self, connect: bool, cx: &mut Context<Self>) -> Result<(), &'static str> {
+        let Some(draft) = self.draft.as_ref() else {
+            return Ok(());
+        };
+        let id = draft.save(self, cx)?;
+        cx.emit(Event::Changed);
+        if connect {
+            self.draft = None;
+            cx.emit(Event::Connect(id));
+        } else {
+            self.close_editor(cx);
+            self.feedback = Some((self.t("已保存", "Saved").into(), false));
+        }
+
         Ok(())
     }
 

@@ -152,6 +152,7 @@ impl Draft {
                     _ => return Err(mismatch),
                 };
                 d.auth = i.kind;
+                d.keys.stored = termferry_ssh::PublicIdentity::parse(&i.public_key);
                 d.initial_auth = i.kind;
                 values.extend([
                     ("label", label),
@@ -220,8 +221,11 @@ impl Draft {
                 input.update(cx, |input, cx| input.focus(window, cx));
             }
             d.initial.insert(field, input.read(cx).value());
-            cx.subscribe(&input, |panel, _, event: &InputEvent, cx| {
+            cx.subscribe(&input, move |panel, _, event: &InputEvent, cx| {
                 if matches!(event, InputEvent::Change) {
+                    if field == "passphrase" {
+                        panel.verify_pair(true, cx);
+                    }
                     panel.changed(cx);
                 }
             })
@@ -269,7 +273,7 @@ impl Draft {
             _ => (ForwardKind::default(), ""),
         };
         self.dirty = self.inline
-            || !self.key.is_empty()
+            || self.keys.changed()
             || (self.auth != self.initial_auth && !self.fields.contains_key("address"))
             || self.kind != kind
             || self.host.as_deref().unwrap_or_default() != target
@@ -303,7 +307,7 @@ impl Draft {
             .unwrap_or_default()
     }
 
-    fn raw(&self, id: &str, cx: &App) -> String {
+    pub(super) fn raw(&self, id: &str, cx: &App) -> String {
         self.fields
             .get(id)
             .map(|v| v.read(cx).value().to_string())
@@ -337,28 +341,23 @@ impl Draft {
             }
             AuthKind::Key | AuthKind::KeyFile => {
                 if self.auth == AuthKind::Key {
-                    next.private_key = if !self.key.is_empty() {
-                        self.key.clone()
-                    } else {
-                        old.map(|i| i.private_key.clone()).unwrap_or_default()
-                    };
-                    if !looks_like_key(&next.private_key) {
+                    next.private_key = self.private_key().to_owned();
+                    if next.private_key.is_empty() {
                         return Err(p.t("请先导入私钥", "Import a private key first"));
                     }
+                    next.public_key = self
+                        .keys
+                        .verified()
+                        .ok_or_else(|| self.keys.issue(p))?
+                        .openssh
+                        .clone();
                 } else {
                     next.key_path = self.raw("key-path", cx).trim().into();
                     if next.key_path.is_empty() {
                         return Err(p.t("请输入本机密钥路径", "Enter the local key path"));
                     }
                 }
-                next.passphrase = self.raw("passphrase", cx);
-                if let Some(i) = old
-                    && next.passphrase.is_empty()
-                    && self.key.is_empty()
-                    && i.key_path == next.key_path
-                {
-                    next.passphrase = i.passphrase.clone();
-                }
+                next.passphrase = self.passphrase(cx, &next.key_path);
             }
             AuthKind::Interactive => {}
         }
@@ -602,104 +601,6 @@ impl Draft {
         p.store
             .put_many(&rows)
             .map_err(|_| p.t("导入失败", "Import failed"))
-    }
-}
-
-impl Panel {
-    pub(super) fn choose_file(
-        &self,
-        use_for: FileUse,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let Some(d) = &self.draft else { return };
-        let target = d.fields.get("key-path").map(|f| f.entity_id());
-        let target_body = d.body.as_ref().map(|f| f.entity_id());
-        let prompt = cx.prompt_for_paths(PathPromptOptions {
-            files: true,
-            directories: false,
-            multiple: false,
-            prompt: Some(self.t("打开", "Open").into()),
-        });
-        cx.spawn_in(window, async move |this, cx| {
-            let value = match prompt.await {
-                Ok(Ok(None)) => return,
-                Ok(Ok(Some(mut files))) => {
-                    let Some(path) = files.pop() else { return };
-                    cx.background_executor()
-                        .spawn(async move {
-                            if !path.is_file() {
-                                return None;
-                            }
-                            if use_for == FileUse::KeyPath {
-                                return path.to_str().map(str::to_string);
-                            }
-                            use std::io::Read;
-                            let mut text = String::new();
-                            let limit = if use_for == FileUse::Config {
-                                512 * 1024
-                            } else {
-                                128 * 1024
-                            };
-                            let n = std::fs::File::open(path)
-                                .ok()?
-                                .take(limit + 1)
-                                .read_to_string(&mut text)
-                                .ok()?;
-                            if n as u64 > limit {
-                                return None;
-                            }
-                            if use_for == FileUse::Config {
-                                if text.contains("PRIVATE KEY-----") {
-                                    return None;
-                                }
-                            } else if !looks_like_key(&text) {
-                                return None;
-                            }
-                            Some(text)
-                        })
-                        .await
-                }
-                _ => None,
-            };
-            let _ = this.update_in(cx, move |panel, w, cx| {
-                let Some(d) = &mut panel.draft else { return };
-                if d.fields.get("key-path").map(|f| f.entity_id()) != target
-                    || d.body.as_ref().map(|f| f.entity_id()) != target_body
-                {
-                    return;
-                }
-                if let Some(text) = value {
-                    match use_for {
-                        FileUse::Identity => d.key = text,
-                        FileUse::KeyPath => {
-                            if let Some(field) = d.fields.get("key-path") {
-                                field.update(cx, |f, cx| f.set_value(text, w, cx));
-                            }
-                        }
-                        FileUse::Config => {
-                            if let Some(field) = &d.body {
-                                d.preview = None;
-                                field.update(cx, |f, cx| f.set_value(text, w, cx));
-                            }
-                        }
-                    }
-                    panel.changed(cx);
-                } else {
-                    panel.feedback = Some((
-                        panel
-                            .t(
-                                "无法读取，请检查文件格式和大小。",
-                                "Could not read the file. Check format and size.",
-                            )
-                            .to_owned(),
-                        true,
-                    ));
-                    cx.notify();
-                }
-            });
-        })
-        .detach();
     }
 }
 

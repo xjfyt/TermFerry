@@ -63,10 +63,36 @@ themes! {
     "latte","Catppuccin Latte",0xeff1f5,0x4c4f69,0xdc8a78;
     "wave","Kanagawa Wave",0x1f1f28,0xdcd7ba,0xc8c093;
     "rose-pine","Rosé Pine",0x191724,0xe0def4,0xebbcba;
+    "pine-moon","Rosé Pine Moon",0x232136,0xe0def4,0xc4a7e7;
+    "pine-dawn","Rosé Pine Dawn",0xfaf4ed,0x575279,0x907aa9;
+    "frappe","Catppuccin Frappé",0x303446,0xc6d0f5,0xf2d5cf;
+    "macchiato","Catppuccin Macchiato",0x24273a,0xcad3f5,0xf4dbd6;
+    "one-dark","One Dark",0x282c34,0xabb2bf,0x61afef;
+    "one-light","One Light",0xfafafa,0x383a42,0x4078f2;
+    "everforest","Everforest",0x2d353b,0xd3c6aa,0xa7c080;
+    "everforest-light","Everforest Light",0xfdf6e3,0x5c6a72,0x8da101;
+    "dusk","Dusk",0x251e34,0xeadcff,0xfa9db2;
+    "harbor","Harbor",0x11283b,0xc8e8ff,0x7ef2e9;
+    "amber","Amber CRT",0x160e01,0xffc050,0xffdda3;
+    "graphite","Graphite",0x212121,0xe6e6e6,0xbcbcbc;
+    "ink","Ink",0xf2f3f4,0x273038,0x0a6ca6;
+    "orchid","Orchid",0xf7effc,0x433554,0x8a44a9;
+    "alpine","Alpine",0xe9f3ef,0x214738,0x137363;
+    "twilight","Twilight",0x141414,0xf7f7f7,0xcf6a4c;
 }
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn theme_ids_are_unique_and_previews_are_legible() {
+        let mut ids = std::collections::HashSet::new();
+        for &(id, label) in TERMINAL_THEMES {
+            assert!(ids.insert(id) && !label.is_empty());
+            let (bg, fg, cursor) = terminal_palette(id);
+            assert_ne!(bg, fg);
+            assert_ne!(bg, cursor);
+        }
+    }
     #[test]
     fn upgraded_profiles_preserve_explicit_settings() {
         let p: crate::Preferences =
