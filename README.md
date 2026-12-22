@@ -1,7 +1,7 @@
 # TermFerry
 
 > **维护提示** — 更新入口、平台、分发方式或验证状态时同步本页
-> **最后验证** — 2026-12-22（首轮开发，验证范围见迭代台账）
+> **最后验证** — 2026-12-22（0.2.0 开发预览，验证范围见迭代台账）
 
 <img src="assets/TermFerry.png" alt="TermFerry" width="104">
 
@@ -20,6 +20,8 @@ cargo run --locked -p termferry-desktop -- --temporary
 ```
 
 日常启动去掉末尾的 `-- --temporary`。使用系统密钥库保护本地资料。支持中文、英语、主机与分组、身份、标签和分屏、本地终端、文件传输、命令片段、SSH Config 导入及转发。
+
+0.2.0 新增独立[设置窗口](docs/11-hosts/01-desktop/02-settings.md)、系统图标识别、单层跳板机和主机专属主题。默认深色，终端采用 Homebrew 和 [Adobe Source Code Pro](https://github.com/adobe-fonts/source-code-pro) 20 号字体。字体按 [SIL OFL](assets/LICENSE-SourceCodePro) 分发。已保存的外观可在「外观与语言」恢复默认。
 
 ## 二、从另一台电脑连接
 
