@@ -35,7 +35,7 @@ function language() {
 function signIn(kind: typeof signInKind = 'normal') {
   signInKind = kind
   clear()
-  const anchor = el('a', 'primary login-action', t('使用 Casdoor 登录', 'Sign in with Casdoor'), icon(ArrowRight, 19))
+  const anchor = el('a', 'primary login-action', t('登录', 'Sign in'), icon(ArrowRight, 19))
   anchor.href = '/v1/auth/login'
   const content = el('div', 'login',
     wordmark(), el('h1', '', t('连接你的主机', 'Connect to your hosts')),

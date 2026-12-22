@@ -1,6 +1,14 @@
 use super::*;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+// Pre-fill the editable field only. Binding a vault to a server requires a successful login.
+pub(super) fn sign_in_server(saved: &str) -> &str {
+    match saved.trim() {
+        "" => "https://servers.xjfyt.cn",
+        server => server,
+    }
+}
+
 fn code_box(value: &str) -> Div {
     div()
         .rounded(px(CONTROL_RADIUS))
@@ -77,17 +85,17 @@ impl Settings {
     pub(super) fn account(&self, status: &Status, cx: &Context<Self>) -> Div {
         if !status.logged_in {
             return card()
-                .child(title(self.t("连接自建服务", "Connect to your server")))
+                .child(title(self.t("登录 TermFerry", "Sign in to TermFerry")))
                 .child(caption(self.t(
-                    "填写 TermFerry 服务地址。身份验证会在系统浏览器中完成。",
-                    "Use the TermFerry service address. Sign-in opens in your system browser.",
+                    "点击登录后，将在系统浏览器中完成验证。",
+                    "Sign-in opens in your default browser.",
                 )))
                 .child(field(self.t("服务器地址", "Server URL"), &self.server))
                 .child(field(self.t("设备名称", "Device name"), &self.name))
                 .child(row().child(button(
                     cx,
                     "sign-in",
-                    self.t("使用 Casdoor 登录", "Sign in with Casdoor"),
+                    self.t("登录", "Sign in"),
                     PRIMARY,
                     |s, _, cx| {
                         let url = s.server.read(cx).value().trim().to_owned();
@@ -453,6 +461,25 @@ impl Settings {
             }),
             Action::Publish(t) => self.web_request(web::Request::Publish(t), cx),
             Action::Withdraw(t) => self.web_request(web::Request::Withdraw(t.id), cx),
+        }
+    }
+}
+
+#[cfg(test)]
+mod login_tests {
+    use super::sign_in_server;
+
+    #[test]
+    fn new_profile_offers_default_server() {
+        for saved in ["", "  "] {
+            assert_eq!(sign_in_server(saved), "https://servers.xjfyt.cn");
+        }
+    }
+
+    #[test]
+    fn saved_server_takes_precedence() {
+        for saved in ["https://sync.example.org:8443", "http://127.0.0.1:8080"] {
+            assert_eq!(sign_in_server(saved), saved);
         }
     }
 }

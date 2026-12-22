@@ -267,7 +267,7 @@ impl Settings {
             store,
             tab: Tab::Terminal,
             scroll: HashMap::new(),
-            server: input(status.server, false),
+            server: input(account::sign_in_server(&status.server).to_owned(), false),
             name: input(name, false),
             recovery: input(String::new(), true),
             alias: input("default".into(), false),
