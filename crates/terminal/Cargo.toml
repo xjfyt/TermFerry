@@ -1,0 +1,18 @@
+[package]
+repository.workspace = true
+rust-version.workspace = true
+name = "termferry-terminal"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+gpui-kit = "=1.1.0"
+alacritty_terminal = "=0.26.0"
+portable-pty = "0.9"
+termferry-ssh = { path = "../ssh" }
+tokio = { version = "1", features = ["rt", "macros", "sync", "time"] }
+async-channel = "2"
+regex = "1"
+unicode-width = "0.2"
+anyhow = "1"
