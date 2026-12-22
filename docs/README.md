@@ -14,7 +14,7 @@
 | 02 | [首轮验证](02-getting-started/01-first-iteration.md) | 前十个工作日、阻塞与取证 |
 | 03 | [自建配置](03-config/01-self-hosting.md) | Casdoor、PostgreSQL、网关与密钥 |
 | 04 | [模块职责](04-modules/01-overview.md) | 桌面会话、同步、Web SSH |
-| 05 | [验收与恢复](05-maintenance/01-acceptance.md) | 故障演练、性能与放行 |
+| 05 | [验收与恢复](05-maintenance/01-acceptance.md) · [真机测试清单](05-maintenance/02-desktop-checklist.md) | 故障演练、性能与放行 |
 | 06 | [构建专区](06-build/00-overview.md) | GitHub Actions 与安装包 |
 | 07 | [借鉴记录](07-inspired/00-overview.md) | 技术来源、落点及局限 |
 | 08 | [迭代台账](08-progress/04-iteration-ledger.md) | 任务编号、依赖与状态 |
