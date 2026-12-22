@@ -84,6 +84,7 @@ impl Files {
     }
 
     pub(super) fn edit_path(&mut self, side: Side, w: &mut Window, cx: &mut Context<Self>) {
+        self.view.active = Some(side);
         self.view.edit = Some((side, self.pane(side).serial));
         let pane = self.pane(side);
         pane.path.update(cx, |f, cx| {
@@ -244,8 +245,12 @@ impl Files {
     }
 
     pub(super) fn start_filter(&mut self, side: Side, w: &mut Window, cx: &mut Context<Self>) {
+        self.view.active = Some(side);
         self.view.search[side as usize] = true;
-        self.pane(side).filter.update(cx, |f, cx| f.focus(w, cx));
+        self.pane(side).filter.update(cx, |f, cx| {
+            f.focus(w, cx);
+            f.select_all(w, cx);
+        });
         cx.notify();
     }
 

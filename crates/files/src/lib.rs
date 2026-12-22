@@ -52,7 +52,8 @@ impl Pane {
             &path,
             window,
             move |this, field, event: &InputEvent, window, cx| {
-                if matches!(event, InputEvent::PressEnter { .. }) {
+                if matches!(event, InputEvent::PressEnter { .. }) && !field.read(cx).is_composing()
+                {
                     let dir = field.read(cx).value().to_string();
                     if !dir.is_empty() {
                         this.load(side, dir, false, window, cx)
@@ -145,6 +146,8 @@ pub struct Files {
     prompt: Option<actions::Prompt>,
     answer: Entity<InputState>,
     working: bool,
+    creating: usize,
+    cleanup_failed: bool,
     show_hidden: bool,
     confirm_delete: bool,
     associations: std::collections::BTreeMap<String, String>,
@@ -156,8 +159,9 @@ impl Files {
         cx.subscribe_in(
             &new_name,
             window,
-            |this, _, event: &InputEvent, window, cx| {
-                if matches!(event, InputEvent::PressEnter { .. }) {
+            |this, field, event: &InputEvent, window, cx| {
+                if matches!(event, InputEvent::PressEnter { .. }) && !field.read(cx).is_composing()
+                {
                     this.create_folder(window, cx)
                 }
             },
@@ -186,6 +190,8 @@ impl Files {
             prompt: None,
             answer: cx.new(|cx| InputState::new(window, cx)),
             working: false,
+            creating: 0,
+            cleanup_failed: false,
             show_hidden: false,
             confirm_delete: true,
             associations: Default::default(),
@@ -199,7 +205,24 @@ impl Files {
     }
 
     pub fn busy(&self) -> bool {
-        self.working || self.export.is_some() || self.current.is_some() || !self.queue.is_empty()
+        self.has_file_operation() || self.transfer_count() != 0
+    }
+
+    pub fn transfer_count(&self) -> usize {
+        self.queue.len() + usize::from(self.current.is_some()) + usize::from(self.export.is_some())
+    }
+
+    pub fn has_file_operation(&self) -> bool {
+        self.working || self.creating > 0
+    }
+
+    pub fn cleanup_failed(&self) -> bool {
+        self.cleanup_failed
+    }
+
+    pub fn prepare_exit(&mut self, cx: &mut Context<Self>) {
+        self.cleanup_failed = false;
+        self.cancel_all(cx);
     }
 
     pub fn cancel_all(&mut self, cx: &mut Context<Self>) {
@@ -345,6 +368,9 @@ impl Files {
         } else {
             None
         };
+        if mkdir {
+            self.creating += 1;
+        }
         self.prompt = None;
         let pane = self.pane_mut(side);
         pane.serial += 1;
@@ -369,6 +395,11 @@ impl Files {
             let result = task.await.map_err(anyhow::Error::from).and_then(|r| r);
             _ = cx.update(|window, cx| {
                 this.update(cx, move |this, cx| {
+                    if mkdir {
+                        this.creating -= 1;
+                        this.cleanup_failed |= result.is_err();
+                        cx.notify();
+                    }
                     let pane = this.pane_mut(side);
                     if serial != pane.serial {
                         return;
@@ -599,6 +630,7 @@ impl Files {
                             .into()
                         }
                         Err(e) => {
+                            this.cleanup_failed = true;
                             this.retry = Some(active.job.clone());
                             format!("{} · {e:#}", active.job.name)
                         }

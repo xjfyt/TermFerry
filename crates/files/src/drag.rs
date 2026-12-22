@@ -160,8 +160,13 @@ impl Files {
                 let complete = matches!(outcome, Ok(Ok(())));
                 this.status = match outcome {
                     Err(_) => std::mem::take(&mut this.status),
-                    Ok(Err(_)) if cancelled => this.tr("已取消", "Cancelled").into(),
-                    Ok(Err(err)) => format!("{} · {err:#}", this.tr("拖出失败", "Export failed")),
+                    Ok(Err(ref err)) if cancelled && err.to_string() == "Cancelled" => {
+                        this.tr("已取消", "Cancelled").into()
+                    }
+                    Ok(Err(err)) => {
+                        this.cleanup_failed = true;
+                        format!("{} · {err:#}", this.tr("拖出失败", "Export failed"))
+                    }
                     Ok(Ok(())) => this.tr("下载完成", "Download complete").into(),
                 };
                 if complete {

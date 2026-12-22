@@ -76,6 +76,7 @@ pub(super) fn begin(drag: &DragFile, export: Option<Export>) {
         }
         if code == 0 {
             export.run.cancel.cancel();
+            anyhow::bail!("Cancelled");
         }
         ensure!(code == 1, "Windows drag did not complete");
         Ok(())

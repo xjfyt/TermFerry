@@ -6,6 +6,7 @@ mod navigation;
 #[derive(Default)]
 pub(super) struct ViewState {
     fraction: Option<f32>,
+    active: Option<Side>,
     host: Option<String>,
     search: [bool; 2],
     edit: Option<(Side, usize)>,
@@ -377,6 +378,7 @@ impl Files {
                             return;
                         }
                         this.prompt = None;
+                        this.view.active = Some(side);
                         this.pane_mut(side).selected = Some(i);
                         if e.click_count() >= 2 {
                             this.activate(side, i, w, cx)
@@ -597,6 +599,10 @@ impl Files {
             .bg(rgb(BG))
             .border_1()
             .border_color(rgba(0))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, _, _, _| this.view.active = Some(side)),
+            )
             .child(self.render_header(side, compact, cx));
         if let Some(e) = &pane.error {
             panel = panel.child(
@@ -862,6 +868,46 @@ impl Render for Divider {
         div()
     }
 }
+impl Files {
+    // Keep shortcuts scoped to the most recently used pane. With no explicit
+    // selection, search the remote host picker or the connected directory.
+    pub fn file_shortcut(&mut self, key: &str, w: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.view.menu.is_some() {
+            return false;
+        }
+        if self.mkdir.is_some() || self.prompt.is_some() {
+            if key != "escape"
+                || self.new_name.read(cx).is_composing()
+                || self.answer.read(cx).is_composing()
+            {
+                return false;
+            }
+            self.mkdir = None;
+            self.prompt = None;
+            cx.notify();
+            return true;
+        }
+        let side = self.view.active.unwrap_or(Side::Remote);
+        if self.pane(side).filter.read(cx).is_composing()
+            || self.pane(side).path.read(cx).is_composing()
+        {
+            return false;
+        }
+        match key {
+            "f" => self.start_filter(side, w, cx),
+            "r" if side == Side::Local || self.session.is_some() => self.reload(side, w, cx),
+            _ => return false,
+        }
+        true
+    }
+
+    pub fn dismiss_menu(&mut self, cx: &mut Context<Self>) {
+        if self.view.menu.take().is_some() {
+            cx.notify()
+        }
+    }
+}
+
 impl Render for Files {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.observe_paths();

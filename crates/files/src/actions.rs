@@ -133,6 +133,8 @@ impl Files {
             _ = cx.update(|window, cx| {
                 this.update(cx, |this, cx| {
                     this.working = false;
+                    let success = result.is_ok();
+                    this.cleanup_failed |= !success;
                     match result {
                         Ok(()) if delete => {
                             this.status = this.tr("已删除", "Deleted").into();
@@ -147,6 +149,9 @@ impl Files {
                             this.status =
                                 format!("{} · {e:#}", this.tr("操作失败", "Action failed"));
                         }
+                    }
+                    if success {
+                        this.dismiss_success(cx);
                     }
                     cx.notify();
                 })

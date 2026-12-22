@@ -696,7 +696,12 @@ impl Settings {
             ("独显当前分屏", "Zoom active pane", "Shift + Enter"),
             ("上一窗格", "Previous pane", "Alt + ←"),
             ("下一窗格", "Next pane", "Alt + →"),
-            ("页面搜索或终端查找", "Search page or terminal", "F"),
+            (
+                "页面搜索、SFTP 筛选或终端查找",
+                "Search page, SFTP or terminal",
+                "F",
+            ),
+            ("刷新当前 SFTP 栏", "Refresh current SFTP pane", "R"),
             ("复制", "Copy", "C"),
             ("粘贴", "Paste", "V"),
             ("全选", "Select all", "A"),
