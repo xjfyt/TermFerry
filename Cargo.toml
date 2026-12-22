@@ -1,0 +1,25 @@
+[workspace]
+resolver = "3"
+members = [
+  "apps/desktop", "apps/server", "apps/gateway",
+  "crates/model", "crates/ssh", "crates/terminal", "crates/vault",
+  "crates/files", "crates/forms", "crates/settings", "crates/web",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+rust-version = "1.100"
+repository = "https://github.com/xjfyt/TermFerry"
+
+[profile.dev]
+debug = 0
+incremental = false
+
+[profile.test]
+debug = 0
+incremental = false
+
+[profile.release]
+strip = "debuginfo"
