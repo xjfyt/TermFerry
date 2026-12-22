@@ -401,14 +401,13 @@ impl Store {
             ensure!(rev > m.base_revision, "Invalid write receipt");
             self.update(|p| {
                 auth.check(p)?;
-                if let Some(item) = p.items.get_mut(&id) {
-                    if item
+                if let Some(item) = p.items.get_mut(&id)
+                    && item
                         .flight
                         .as_ref()
                         .is_some_and(|f| f.operation_id == m.operation_id)
-                    {
-                        acknowledge(item, rev, &m.read(&p.vault, key)?);
-                    }
+                {
+                    acknowledge(item, rev, &m.read(&p.vault, key)?);
                 }
                 Ok(())
             })?;

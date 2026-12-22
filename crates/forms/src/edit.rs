@@ -281,13 +281,12 @@ impl Draft {
                     }
                 }
                 next.passphrase = self.raw("passphrase", cx);
-                if let Some(i) = old {
-                    if next.passphrase.is_empty()
-                        && self.key.is_empty()
-                        && i.key_path == next.key_path
-                    {
-                        next.passphrase = i.passphrase.clone();
-                    }
+                if let Some(i) = old
+                    && next.passphrase.is_empty()
+                    && self.key.is_empty()
+                    && i.key_path == next.key_path
+                {
+                    next.passphrase = i.passphrase.clone();
                 }
             }
             AuthKind::Interactive => {}
@@ -322,13 +321,12 @@ impl Draft {
                 if !address(&host) {
                     return Err(invalid_address);
                 }
-                if let Some(id) = &self.group {
-                    if !all
+                if let Some(id) = &self.group
+                    && !all
                         .iter()
                         .any(|r| &r.id == id && matches!(r.data, Data::Group(_)))
-                    {
-                        return Err(p.t("请选择可用的分组", "Select an available group"));
-                    }
+                {
+                    return Err(p.t("请选择可用的分组", "Select an available group"));
                 }
                 let identity_id = if self.inline {
                     let mut name = get("identity-name");
@@ -465,58 +463,6 @@ impl Draft {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[::core::prelude::v1::test]
-    fn endpoint_fields_are_unambiguous() {
-        for value in ["host.example", "dev-1", "::1", "127.0.0.1"] {
-            assert!(address(value));
-        }
-        for value in ["ssh dev", "user@host", "host:22", ""] {
-            assert!(!address(value));
-        }
-        assert_eq!(port("0"), None);
-        assert_eq!(port("65536"), None);
-        assert_eq!(port("65535"), Some(65535));
-    }
-
-    #[::core::prelude::v1::test]
-    fn imports_protect_existing_aliases_and_reject_duplicates() {
-        let existing = Record::new(Data::Host(Host {
-            host: "host-a".into(),
-            label: "OLD".into(),
-            ..Default::default()
-        }));
-        let preview = Preview::parse(
-            "Host old\n HostName host-b\nHost new\n HostName host-c\nHost NEW\n HostName host-d"
-                .into(),
-        );
-        let selected = preview.selection(&[existing]);
-        assert_eq!(selected.iter().filter(|b| **b).count(), 1);
-        assert!(!selected[0]);
-    }
-
-    #[::core::prelude::v1::test]
-    fn related_records_are_protected() {
-        let h = Record::new(Data::Host(Host {
-            identity_id: Some("identity".into()),
-            group_id: Some("group".into()),
-            ..Default::default()
-        }));
-        let f = Record::new(Data::Forward(Forward {
-            host_id: h.id.clone(),
-            ..Default::default()
-        }));
-        let all = [h.clone(), f];
-        for id in ["identity", "group", &h.id] {
-            assert!(in_use(id, &all));
-        }
-        assert!(!in_use("different", &all));
-    }
-}
-
 impl Panel {
     pub(super) fn choose_file(
         &self,
@@ -612,5 +558,57 @@ impl Panel {
             });
         })
         .detach();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[::core::prelude::v1::test]
+    fn endpoint_fields_are_unambiguous() {
+        for value in ["host.example", "dev-1", "::1", "127.0.0.1"] {
+            assert!(address(value));
+        }
+        for value in ["ssh dev", "user@host", "host:22", ""] {
+            assert!(!address(value));
+        }
+        assert_eq!(port("0"), None);
+        assert_eq!(port("65536"), None);
+        assert_eq!(port("65535"), Some(65535));
+    }
+
+    #[::core::prelude::v1::test]
+    fn imports_protect_existing_aliases_and_reject_duplicates() {
+        let existing = Record::new(Data::Host(Host {
+            host: "host-a".into(),
+            label: "OLD".into(),
+            ..Default::default()
+        }));
+        let preview = Preview::parse(
+            "Host old\n HostName host-b\nHost new\n HostName host-c\nHost NEW\n HostName host-d"
+                .into(),
+        );
+        let selected = preview.selection(&[existing]);
+        assert_eq!(selected.iter().filter(|b| **b).count(), 1);
+        assert!(!selected[0]);
+    }
+
+    #[::core::prelude::v1::test]
+    fn related_records_are_protected() {
+        let h = Record::new(Data::Host(Host {
+            identity_id: Some("identity".into()),
+            group_id: Some("group".into()),
+            ..Default::default()
+        }));
+        let f = Record::new(Data::Forward(Forward {
+            host_id: h.id.clone(),
+            ..Default::default()
+        }));
+        let all = [h.clone(), f];
+        for id in ["identity", "group", &h.id] {
+            assert!(in_use(id, &all));
+        }
+        assert!(!in_use("different", &all));
     }
 }

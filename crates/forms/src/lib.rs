@@ -138,11 +138,11 @@ impl Panel {
     }
 
     pub fn set_defaults(&mut self, group_id: Option<String>, cx: &mut Context<Self>) {
-        if matches!(self.page, Page::Host(None)) {
-            if let Some(draft) = &mut self.draft {
-                draft.group = group_id;
-                cx.notify();
-            }
+        if matches!(self.page, Page::Host(None))
+            && let Some(draft) = &mut self.draft
+        {
+            draft.group = group_id;
+            cx.notify();
         }
     }
 
@@ -252,10 +252,10 @@ impl Panel {
                         "Remove linked hosts or rules first.",
                     ));
                 }
-                if let Some(d) = &self.draft {
-                    if d.original.as_ref() != Some(current) {
-                        return Err(self.stale());
-                    }
+                if let Some(d) = &self.draft
+                    && d.original.as_ref() != Some(current)
+                {
+                    return Err(self.stale());
                 }
                 if self.confirm.as_ref() != Some(current) {
                     self.confirm = Some(current.clone());

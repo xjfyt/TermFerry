@@ -322,10 +322,10 @@ impl Desktop {
     }
 
     pub(super) fn cancel(&mut self, w: &mut Window, cx: &mut Cx) {
-        if let Some(pending) = self.pending.take() {
-            if matches!(pending.target, Placement::Files) {
-                self.files.update(cx, |f, cx| f.failed(String::new(), cx));
-            }
+        if let Some(pending) = self.pending.take()
+            && matches!(pending.target, Placement::Files)
+        {
+            self.files.update(cx, |f, cx| f.failed(String::new(), cx));
         }
         self.overlay = Overlay::None;
         self.restore_focus(w, cx);

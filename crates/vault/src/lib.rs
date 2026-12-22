@@ -190,7 +190,7 @@ impl Store {
             let profile = Profile::fresh();
             if !ephemeral {
                 let entry = keyring::Entry::new("TermFerry", &handle)?;
-                let secret = Zeroizing::new(encoded(&*key));
+                let secret = Zeroizing::new(encoded(*key));
                 entry
                     .set_password(&secret)
                     .context("System credential storage is unavailable")?;

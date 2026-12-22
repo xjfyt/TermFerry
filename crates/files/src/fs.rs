@@ -215,14 +215,13 @@ pub async fn list(sftp: Option<&SftpSession>, path: String) -> Result<Listing> {
             let name = f.file_name();
             if let Some(name) = name.to_str()
                 && safe_name(name)
+                && let Ok(meta) = fs::symlink_metadata(f.path()).await
             {
-                if let Ok(meta) = fs::symlink_metadata(f.path()).await {
-                    entries.push(Entry {
-                        name: name.into(),
-                        meta: meta.into(),
-                    });
-                    continue;
-                }
+                entries.push(Entry {
+                    name: name.into(),
+                    meta: meta.into(),
+                });
+                continue;
             }
             skipped += 1;
         }
