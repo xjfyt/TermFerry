@@ -1,40 +1,65 @@
-# 设备、同步与会话接口草案
+# 设备、同步与会话接口
 
-> **维护提示** — 路由、字段、权限、错误或兼容规则变化时更新
-> **最后验证** — 2026-12-22（规划与来源复核，未运行产品）
+> **对应代码** — [API 路由](../../apps/server/src/main.rs)、[设备](../../apps/server/src/devices.rs)、[同步](../../apps/server/src/sync.rs)、[网关授权](../../crates/web/src/api.rs)
+>
+> **维护提示** — 路由、字段、权限、错误和兼容规则变化时更新
+> **最后验证** — 2026-12-22（依据实现核对，跨版本兼容性待验证）
 
-> **对应代码** — 尚无。下列接口仅用于编写契约测试，未对外提供服务。
+**CURRENT**。下表使用绝对路由。身份来自服务端验证的会话。所有设备、库与操作 ID 使用 UUID，记录 ID 使用不透明字符串。请求的 JSON 体上限为 1 MiB。
 
-**DRAFT**。建议统一使用 `/v1` 前缀。授权身份来自验证后的会话，不信任请求体中的用户或设备声明。所有请求限制体积、超时和并发数。
+## 一、认证与设备
 
-## 一、资源与鉴权
+Web 使用 HttpOnly、SameSite=Lax 的 `tf_session` Cookie，HTTPS 时设置 Secure。写入时传同源 Origin 及由 `GET /v1/me` 取得的 `X-CSRF-Token`。桌面使用 Authorization Bearer。两类凭据不可互换。
 
-先写固定样本与异常用例，再冻结协议。浏览器写入还需 CSRF 校验。
-
-| 操作 | 最低访问条件 | 行为与约束 |
+| 操作 | 访问条件 | 行为与约束 |
 |---|---|---|
-| `POST /devices` | 已验证 SSO | 创建待批准设备，响应不含明文密钥 |
-| `GET /devices` | 本人管理会话 | 设备名称、架构、版本、活跃与同步时间 |
-| `POST /devices/{id}/approve` | 可信设备与有效配对 | 校验绑定的请求和设备材料，拒绝重复消费 |
-| `POST /devices/{id}/revoke` | 重新验证的管理会话 | 幂等撤销，阻止旧设备继续拉取或提交 |
-| `POST /vaults/{id}/changes` | 本库可信设备 | 按操作 ID 去重，返回变更版本或冲突 |
-| `GET /vaults/{id}/changes` | 同上 | 游标、世代、页大小、高水位与下一页标识 |
-| `GET /vaults/{id}/snapshot` | 同上 | 固定版本快照与恢复游标，过旧时重建 |
-| `POST /web-targets` | 可信桌面与显式确认 | 发布最小授权记录，不接收桌面保险库密钥 |
-| `GET /web-targets` | 本人管理会话 | 只列出获准的主机摘要 |
-| `DELETE /web-targets/{id}` | 本人管理会话或可信设备 | 停止签发票据并回收已有网页会话 |
-| `POST /web-targets/{id}/tickets` | 经授权的浏览器会话 | 绑定目标版本与会话，短期单次使用 |
-| `WSS /terminal` | 同源、登录有效、首帧票据 | 二进制输入输出、尺寸与退出事件分离 |
+| `GET /healthz` | 无 | PostgreSQL 探活 |
+| `GET /v1/auth/login`、`GET /v1/auth/callback` | 浏览器 | Casdoor 登录，回调成功后转向根页面 |
+| `POST /v1/auth/desktop/start` | 无 | 输入 redirect_uri、challenge，返回 url 和 state |
+| `POST /v1/auth/desktop/finish` | 一次性登录 | 输入 state、code、verifier，返回 token、subject |
+| `GET /v1/me`、`POST /v1/logout` | 已登录 | 查询 subject、kind、csrf、device_id，或销毁本次会话 |
+| `POST /v1/devices` | 桌面 SSO | 绑定本会话。首台仅可在空库显式初始化。重登检查原设备公钥及设备秘密 |
+| `GET /v1/devices/me` | 已绑定桌面 | 查询本人设备状态及专属密钥信封 |
+| `GET /v1/devices` | 本人 Web 或可信桌面 | 设备 ID、名称、平台、架构、版本、状态、活跃与同步时间（Unix 秒） |
+| `PATCH /v1/devices/{id}` | 同上 | name 为非空无控制字符文本，最长 192 字节 |
+| `POST /v1/devices/{id}/approve` | 可信桌面 | 输入 public_key、envelope，检查未过期的待批申请与已登记公钥 |
+| `POST /v1/devices/{id}/recover` | 当前待批桌面 | 输入 proof、envelope。proof 为恢复材料派生的独立证明，禁止提交明文主密钥 |
+| `POST /v1/devices/{id}/revoke` | 本人 Web 或可信桌面 | 立即撤销该设备的桌面会话并移除设备密钥信封 |
 
-## 二、兼容与失败语义
+设备注册提交 id、name、platform、arch、version、public_key 和 device_secret。公钥和独立设备秘密均为 32 字节，使用 URL 安全 Base64 无填充编码。初始化另需 recovery_hash 和 envelope。成功后返回 vault_id、epoch 和设备状态 pending、trusted 或 revoked。新设备只有完成审批或恢复才能访问库。
 
-最小写入信封含 `operation_id`、`record_id`、`base_revision`、`schema_version`、`key_version`、`ciphertext` 与删除标识。去重范围含库和设备。相同操作不同载荷报冲突。设备无权时先拒绝，不能从旧回执读取结果。
+## 二、变更协议
 
-约定 401 处理登录失效，403 表示权限不足，409 返回版本冲突，410 要求重取快照，429 按退避重试。5xx 与连接中断沿用原操作 ID。错误只带安全原因码和关联号。无法识别的密文格式保留原文并阻止覆盖，提示升级。
+以下操作仅允许本库可信桌面。写入成功以数据库事务提交为准。服务端通过库行锁串行化变更与撤销。
 
-## 三、契约测试
+| 操作 | 参数 | 返回 |
+|---|---|---|
+| `POST /v1/vaults/{id}/changes` | operation_id、record_id、base_revision、schema_version、key_version、ciphertext、deleted、epoch | revision |
+| `GET /v1/vaults/{id}/changes` | epoch 必填，after 默认为零，until 为固定高水位 | 按 revision 递增的变更页 |
+| `GET /v1/vaults/{id}/snapshot` | after、until 和 epoch 均可选 | 截至高水位每记录仅最新一条，含删除标记 |
 
-至少保留当前与上一版客户端样本。测试新增可选字段、未知字段、重复重试、跨用户访问、断点分页和过旧客户端。Web 控制帧和终端字节各自解析，客户端文本不得被提升为授权指令。
+记录 ID 长度 1 至 128 字节，仅 ASCII 字母、数字、短横线和下划线。ciphertext 最多 786432 字节。创建从基础版本零开始，更新使用该记录上次 revision。幂等键为库、设备和 operation_id。重复相同载荷返回原回执，载荷变化拒绝。删除时在同一事务中撤销对应 Web 目标。当前追加保留记录，尚无自动日志压缩。
+
+每页最多 32 条，返回 epoch、changes、next、high_water、has_more。下一页传 after=next、until=high_water。应用页面后才推进本地游标。世代变化或游标超过现有版本时重新获取快照，保留未完成的写入。
+
+## 三、浏览器 SSH
+
+公开 Web 目标与加密变更数据独立。仅提交允许连接的目标信息与网关身份别名。不得上传桌面私钥。
+
+| 操作 | 访问条件 | 行为 |
+|---|---|---|
+| `POST /v1/web-targets` | 可信桌面 | 创建或替换显式发布记录 |
+| `GET /v1/web-targets` | 本人 Web 或可信桌面 | 列出已发布主机 |
+| `DELETE /v1/web-targets/{id}` | 同上 | 撤销发布 |
+| `POST /v1/web-targets/{id}/tickets` | 浏览器 | 签发一次性短期票据 |
+| `GET /v1/web-events` | 本人 Web 或可信桌面 | 最近 200 条连接事件 |
+| `WSS /terminal` | 同源浏览器与票据 | 首帧 ticket、cols 和 rows。终端数据走二进制帧，尺寸与退出走 JSON 控制帧 |
+
+## 四、失败语义与回归
+
+401 重新登录，403 拒绝访问或需要设备批准，409 表示冲突，410 重新取快照，429 按退避重试。连接中断和服务异常沿用原 operation_id，禁止自动重放终端输入。代理和提取器可能返回非 JSON 错误，客户端以状态码为先。
+
+服务层测试位于[测试文件](../../apps/server/src/tests.rs)。单元测试支持本地执行，数据库测试只在具备 CREATEDB 的隔离测试实例运行 `cargo test -p termferry-server -- --ignored`。不允许指向真实业务库。
 
 ---
 

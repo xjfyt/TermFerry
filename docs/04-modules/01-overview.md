@@ -1,26 +1,26 @@
 # 模块职责与依赖方向
 
 > **维护提示** — 新增进程、共享模型或运行依赖时更新
-> **最后验证** — 2026-12-22（规划与来源复核，未运行产品）
+> **最后验证** — 2026-12-22（实现阶段依赖复核）
 
-> **对应代码** — 尚无。名称仅用于下一阶段划分工作区。
+> **对应代码** — [工作区清单](../../Cargo.toml)。
 
-**DRAFT**。单一 Git 仓库和 Cargo Workspace，桌面、API 与网关分别构建和升级。以下为拟议职责。
+**CURRENT**。单一 Git 仓库和 Cargo Workspace，桌面、API 与网关分别构建和升级。控制台资源随 API 镜像分发。
 
 ## 一、宿主只装配需要的组件
 
 先按依赖方向确定边界。没有独立行为和验证需求的模块不提前拆成空 crate。
 
-| 拟议位置 | 责任 | 不允许的依赖 |
+| 位置 | 责任 | 不允许的依赖 |
 |---|---|---|
 | `apps/desktop` | GPUI 窗口、主题、语言、操作分发、后台任务入口 | 直接查询云数据库 |
 | `apps/server` | Axum、设备、同步事务、Web 路由、授权决策 | GPUI、桌面密钥 |
 | `apps/gateway` | 受控 SSH 出口、WebSocket、会话回收 | 直接遍历保险库 |
-| `apps/console` | 服务端模板与本地打包的 TypeScript、xterm.js | 桌面运行时、远端第三方脚本 |
-| `crates/model`、`crates/sync` | 版本化数据与变更协议 | 宿主句柄、UI 依赖 |
+| `apps/console` | 本地打包的 TypeScript、xterm.js | 桌面运行时、远端第三方脚本 |
+| [共享实体](../../crates/model/src/lib.rs)、[同步事务](../../apps/server/src/sync.rs) | 版本化数据与变更协议 | 宿主句柄、UI 依赖 |
 | `crates/ssh` | 认证、指纹、通道、传输和转发 | 默认信任策略、具体存储 |
-| `crates/terminal`、`crates/platform` | 终端网格、PTY、剪贴板、密钥库适配 | 服务端连接池 |
-| `crates/vault`、`crates/auth` | 密文封装、设备授权、OIDC 校验 | 任何将解密密钥传给同步服务的接口 |
+| [终端](../../crates/terminal/src/lib.rs) | 终端网格、PTY、剪贴板 | 服务端连接池 |
+| [保险库](../../crates/vault/src/lib.rs)、[认证](../../apps/server/src/auth.rs) | 密文封装、设备授权、OIDC 校验 | 任何将解密密钥传给同步服务的接口 |
 
 ## 二、按数据路径验收
 
@@ -29,7 +29,9 @@
 - [SSH、终端与文件传输](02-terminal.md)
 - [加密同步与恢复](03-sync.md)
 - [浏览器 SSH](04-web-ssh.md)
-- [接口草案](../10-developer-api/00-overview.md)
+- [双栏传输](05-files.md)
+- [主机与身份编辑](06-editing.md)
+- [服务接口](../10-developer-api/00-overview.md)
 
 ---
 
