@@ -1,7 +1,9 @@
 //! Persisted desktop entities. IDs are stable across moves, edits and devices.
 use serde::{Deserialize, Serialize};
 mod import;
+mod presets;
 pub use import::{ImportReport, import_ssh_config, parse_target};
+pub use presets::*;
 
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Record {
@@ -61,6 +63,12 @@ pub struct Host {
     pub identity_id: Option<String>,
     pub tags: Vec<String>,
     pub note: String,
+    /// An empty override leaves OS recognition local to each device.
+    pub os_icon: String,
+    pub backspace: String,
+    pub theme: String,
+    pub jump_id: Option<String>,
+    pub startup_snippet_id: Option<String>,
 }
 impl Default for Host {
     fn default() -> Self {
@@ -73,6 +81,11 @@ impl Default for Host {
             identity_id: None,
             tags: Vec::new(),
             note: String::new(),
+            os_icon: String::new(),
+            backspace: String::new(),
+            theme: String::new(),
+            jump_id: None,
+            startup_snippet_id: None,
         }
     }
 }
@@ -160,15 +173,51 @@ pub struct Preferences {
     pub font_size: u16,
     pub reconnect: bool,
     pub theme: String,
+    pub app_theme: String,
+    pub scrollback: usize,
+    pub copy_on_select: bool,
+    pub bell: bool,
+    pub option_as_meta: bool,
+    pub bright_bold: bool,
+    pub keyword_highlight: bool,
+    pub highlight_colors: [u32; 6],
+    pub detect_os: bool,
+    pub shell: String,
+    pub term: String,
+    pub keepalive: u64,
+    pub logs: bool,
+    pub show_hidden: bool,
+    pub confirm_delete: bool,
+    pub associations: std::collections::BTreeMap<String, String>,
 }
 impl Default for Preferences {
     fn default() -> Self {
         Self {
             zh: true,
-            font: String::new(),
-            font_size: 14,
-            reconnect: false,
-            theme: "dark".into(),
+            font: "Source Code Pro".into(),
+            font_size: 20,
+            reconnect: true,
+            theme: "homebrew".into(),
+            app_theme: "dark".into(),
+            scrollback: 40_000,
+            copy_on_select: false,
+            bell: false,
+            option_as_meta: true,
+            bright_bold: false,
+            keyword_highlight: true,
+            highlight_colors: [0xf05d62, 0xffcb00, 0x82d24f, 0x2196f3, 0x8585ff, 0xce5297],
+            detect_os: true,
+            shell: if cfg!(target_os = "macos") {
+                "/bin/zsh".into()
+            } else {
+                String::new()
+            },
+            term: "xterm-256color".into(),
+            keepalive: 0,
+            logs: true,
+            show_hidden: false,
+            confirm_delete: true,
+            associations: Default::default(),
         }
     }
 }
