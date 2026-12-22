@@ -3,11 +3,11 @@ import { t } from './ui'
 export type Account = { subject: string, csrf: string, kind: 'web' | 'desktop' }
 export type Target = {
   id: string, label: string, group: string, host: string, port: number,
-  username: string, fingerprint: string, identity: string, version: string
+  username: string, fingerprint: string, version: string, managed: boolean, available: boolean, can_prompt?: boolean
 }
 export type Device = {
   id: string, name: string, platform: string, arch: string, version: string,
-  last_active: number, last_sync: number | null, status: 'pending' | 'trusted' | 'revoked'
+  managed_ready?: boolean, delegated?: boolean, last_active: number, last_sync: number | null, status: 'pending' | 'trusted' | 'revoked'
 }
 export type Audit = { at: number, event: string, target_id: string, session_id: string }
 
@@ -53,5 +53,5 @@ export function targetPath(target: Target) {
 
 export function remote(target: Target) {
   const host = target.host.includes(':') ? '[' + target.host + ']' : target.host
-  return target.username + '@' + host + (target.port === 22 ? '' : ':' + target.port)
+  return (target.username ? target.username + '@' : '') + host + (target.port === 22 ? '' : ':' + target.port)
 }

@@ -39,7 +39,7 @@ function signIn(kind: typeof signInKind = 'normal') {
   anchor.href = '/v1/auth/login'
   const content = el('div', 'login',
     wordmark(), el('h1', '', t('连接你的主机', 'Connect to your hosts')),
-    el('p', 'intro', t('从浏览器打开 SSH 终端，管理已授权的设备。', 'Open SSH sessions in your browser and manage trusted devices.')))
+    el('p', 'intro', t('在浏览器中访问同步的主机和分组，直接打开 SSH 终端。', 'Find your synced hosts and groups, then open an SSH session in your browser.')))
   if (kind === 'failed') {
     content.append(el('p', 'error', t('无法访问登录服务。', 'The sign-in service is unavailable.')),
       button(t('重试', 'Retry'), RefreshCw, () => void bootstrap(), 'primary'))
@@ -125,8 +125,19 @@ function connect(target: Target) {
   const session = new Session(target, renderTabs, () => confirmClose(session), refresh => {
     closeTab(session)
     if (refresh) openPage('hosts')
-    else connect(target)
-  })
+    else if (!target.managed) connect(target)
+    else {
+      // Accepting a new host key changes the catalog version for the next ticket.
+      const owner = account
+      void request<Target[]>('web-targets').then(items => {
+        if (!owner || account !== owner) return
+        const updated = items.find(t => t.id === target.id)
+        if (updated && updated.host === target.host && updated.port === target.port &&
+          updated.username === target.username && (!target.fingerprint || target.fingerprint === updated.fingerprint)) connect(updated)
+        else openPage('hosts')
+      }).catch(() => { if (owner && account === owner) openPage('hosts') })
+    }
+  }, () => { if (page === 'hosts') void load() })
   sessions.add(session)
   app.append(session.panel)
   shell.hidden = true
@@ -152,7 +163,7 @@ async function load() {
     if (page === 'hosts') {
       const targets = await request<Target[]>('web-targets')
       if (generation !== requestID) return
-      hosts.mount(pageBody, targets, refresh)
+      hosts.mount(pageBody, targets, refresh, () => openPage('devices'))
     } else if (page === 'devices') {
       const devicesList = await request<Device[]>('devices')
       if (generation !== requestID) return

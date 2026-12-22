@@ -1,12 +1,12 @@
-import { dimensions, inputChunks, parseControl, socketURL } from './protocol'
+import { dimensions, inputChunks, parseControl, socketURL, trustFrame, type HostKey, type Login } from './protocol'
 import { Terminal } from '@xterm/xterm'
 import { FitAddon } from '@xterm/addon-fit'
-import { CircleStop, RotateCw, ZoomIn, ZoomOut } from 'lucide'
+import { CircleStop, RotateCw, ZoomIn, ZoomOut, ShieldCheck } from 'lucide'
 import '@xterm/xterm/css/xterm.css'
 import { ApiError, remote, request, targetPath, type Target } from './api'
-import { button, el, eventLabel, showDialog, t } from './ui'
+import { button, el, eventLabel, icon, showDialog, t } from './ui'
 
-type State = 'opening' | 'live' | 'closed'
+type State = 'opening' | 'verifying' | 'live' | 'closed'
 
 export class Session {
   readonly panel = el('section', 'terminal')
@@ -26,15 +26,24 @@ export class Session {
   private readonly encoder = new TextEncoder()
   private socket?: WebSocket
   private timeout?: number
+  private readonly prompt = el('div', 'host-verification')
+  private pending?: HostKey | Login
+  private trusted = false
   private status: State = 'opening'
   private reason = ''
   private queued = 0
   private disposed = false
 
   constructor(readonly target: Target, private readonly changed: () => void,
-    private readonly close: () => void, private readonly retry: (refresh: boolean) => void) {
+    private readonly close: () => void, private readonly retry: (refresh: boolean) => void,
+    private readonly refreshTargets: () => void) {
     this.motion.addEventListener('change', this.updateMotion)
-    this.panel.append(this.toolbar, this.viewport)
+    this.prompt.hidden = true
+    this.prompt.role = 'region'
+    this.prompt.onkeydown = event => {
+      if (event.key === 'Escape') this.finish('host_key_rejected')
+    }
+    this.panel.append(this.toolbar, this.prompt, this.viewport)
     this.term.loadAddon(this.fit)
     this.term.parser.registerOscHandler(52, () => true)
     this.term.parser.registerOscHandler(8, () => true)
@@ -90,7 +99,8 @@ export class Session {
     this.panel.hidden = !active
     if (active) {
       this.resize()
-      this.term.focus()
+      if (this.pending) this.prompt.querySelector<HTMLElement>('input:not([readonly]), button')?.focus()
+      else this.term.focus()
     } else {
       this.term.blur()
     }
@@ -106,8 +116,90 @@ export class Session {
     for (const chunk of inputChunks(data)) socket.send(chunk)
   }
 
+  private armTimeout(ms: number) {
+    clearTimeout(this.timeout)
+    this.timeout = window.setTimeout(() => this.finish('timeout'), ms)
+  }
+
+  private challenge(key: HostKey | Login) {
+    if (this.status !== 'opening') return this.finish('transport_error')
+    this.status = 'verifying'
+    this.pending = key
+    this.term.blur()
+    // The gateway allows 60 seconds per hop, independently of SSH setup time.
+    this.armTimeout(key.type === 'login' ? 95000 : 65000)
+    this.render()
+    this.changed()
+    if (!this.panel.hidden) this.prompt.querySelector<HTMLElement>('input:not([readonly]), button')?.focus()
+  }
+
+  private renderLogin(request: Login) {
+    const name = el('input')
+    name.value = request.username
+    name.readOnly = !!request.username
+    name.required = true
+    name.maxLength = 128
+    name.autocomplete = 'off'
+    const password = el('input')
+    password.type = 'password'
+    password.autocomplete = 'off'
+    password.required = true
+    const title = t('登录 SSH 主机', 'Sign in to SSH host')
+    this.prompt.setAttribute('aria-label', title)
+    const endpoint = (request.host.includes(':') ? '[' + request.host + ']' : request.host) + ':' + request.port
+    const form = el('form', 'verify-card',
+      el('h2', '', title), el('bdi', 'verify-endpoint', endpoint),
+      el('p', 'intro', t('仅用于本次连接，不保存到账号。', 'Used for this connection only. Not saved to your account.')),
+      el('label', 'hint', t('用户名', 'Username'), name))
+    if (request.passwordNeeded) form.append(el('label', 'hint', t('密码', 'Password'), password))
+    const cancel = button(t('取消', 'Cancel'), null, () => this.finish('closed'), 'muted-btn')
+    const submit = el('button', 'primary', t('连接', 'Connect'))
+    submit.type = 'submit'
+    form.append(el('div', 'actions', cancel, submit))
+    form.onsubmit = event => {
+      event.preventDefault()
+      if (this.disposed || this.pending !== request || this.status !== 'verifying') return
+      if (this.socket?.readyState !== WebSocket.OPEN) return this.finish('transport_error')
+      if (!name.value.trim()) return name.focus()
+      this.socket.send(JSON.stringify({ type: 'login', username: name.value.trim(), password: password.value }))
+      password.value = ''
+      this.pending = undefined
+      this.status = 'opening'
+      this.armTimeout(45000)
+      this.render()
+      this.changed()
+    }
+    this.prompt.replaceChildren(form)
+  }
+
+  private renderChallenge(key: HostKey) {
+    const decline = button(t('取消连接', 'Cancel connection'), null, () => this.finish('host_key_rejected'), 'muted-btn')
+    const trust = button(t('信任并继续', 'Trust and continue'), null, () => {
+      if (this.disposed || this.pending !== key || this.status !== 'verifying') return
+      if (this.socket?.readyState !== WebSocket.OPEN) return this.finish('transport_error')
+      this.socket.send(trustFrame(key))
+      this.trusted = true
+      this.pending = undefined
+      this.status = 'opening'
+      this.armTimeout(45000)
+      this.render()
+      this.changed()
+    }, 'primary')
+    const endpoint = (key.host.includes(':') ? '[' + key.host + ']' : key.host) + ':' + key.port
+    const title = t('核验 SSH 主机指纹', 'Verify SSH host key')
+    this.prompt.setAttribute('aria-label', title)
+    this.prompt.replaceChildren(el('article', 'verify-card',
+      el('div', 'identity', icon(ShieldCheck, 24), el('h2', '', title)),
+      el('p', 'intro', t('首次连接此主机，请通过可信渠道核对以下指纹。如果无法确认，请取消连接。', 'Verify this fingerprint with a trusted source before connecting for the first time. Cancel if you are unsure.')),
+      el('span', 'hint', t('本次连接节点', 'Current SSH hop')), el('bdi', 'verify-endpoint', endpoint),
+      el('span', 'hint', t('主机指纹', 'Host key fingerprint')), el('code', 'verify-print', key.fingerprint),
+      el('div', 'actions', decline, trust)))
+  }
+
   private finish(reason: string) {
     if (this.disposed || this.status === 'closed') return
+    this.pending = undefined
+    if (this.trusted) this.refreshTargets()
     this.status = 'closed'
     this.reason = reason
     clearTimeout(this.timeout)
@@ -119,7 +211,12 @@ export class Session {
   }
 
   render() {
-    const label = this.live ? eventLabel('opened') : this.status === 'opening' ? eventLabel('connecting') : eventLabel(this.reason)
+    this.prompt.hidden = !this.pending
+    if (this.pending?.type === 'login') this.renderLogin(this.pending)
+    else if (this.pending) this.renderChallenge(this.pending)
+    else this.prompt.replaceChildren()
+    const label = this.live ? eventLabel('opened') : this.pending ? eventLabel('verifying')
+      : this.status === 'opening' ? eventLabel('connecting') : eventLabel(this.reason)
     const details = el('span', 'endpoint truncate', remote(this.target))
     details.title = remote(this.target)
     const zoom = (delta: number) => {
@@ -142,7 +239,7 @@ export class Session {
     this.term.open(this.viewport)
     this.observer.observe(this.viewport)
     this.show(true)
-    this.timeout = window.setTimeout(() => this.finish('timeout'), 30000)
+    this.armTimeout(45000)
     try {
       if (!this.target.version) return this.finish('target_changed')
       const ticket = await request<{ ticket: string }>(targetPath(this.target) + '/tickets', 'POST', { version: this.target.version })
@@ -157,6 +254,7 @@ export class Session {
       socket.onmessage = e => {
         if (this.disposed || this.status === 'closed') return
         if (e.data instanceof ArrayBuffer) {
+          if (!this.live) return this.finish('transport_error')
           const bytes = new Uint8Array(e.data)
           this.queued += bytes.length
           if (this.queued > 8 * 1024 * 1024) return this.finish('transport_error')
@@ -165,7 +263,10 @@ export class Session {
         }
         try {
           const frame = parseControl(e.data)
-          if (frame.type === 'ready') {
+          if (frame.type === 'hostKey' || frame.type === 'login') {
+            this.challenge(frame)
+          } else if (frame.type === 'ready') {
+            if (this.status !== 'opening') return this.finish('transport_error')
             clearTimeout(this.timeout)
             this.status = 'live'
             this.term.options.disableStdin = false
@@ -173,6 +274,7 @@ export class Session {
             this.render()
             this.changed()
             if (!this.panel.hidden) this.term.focus()
+            if (this.trusted) { this.trusted = false; this.refreshTargets() }
           } else if (frame.type === 'exit' || frame.type === 'error') {
             this.finish(frame.reason || 'closed')
           } else this.finish('transport_error')
@@ -193,6 +295,7 @@ export class Session {
     this.motion.removeEventListener('change', this.updateMotion)
     this.observer.disconnect()
     this.socket?.close()
+    this.prompt.replaceChildren()
     this.term.dispose()
     this.panel.remove()
   }

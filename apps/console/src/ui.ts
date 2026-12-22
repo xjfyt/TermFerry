@@ -57,14 +57,22 @@ export function date(epoch: number | null) {
 
 export function eventLabel(code: string) {
   const names: Record<string, string> = {
-    published: t('已授权', 'Published'), revoked: t('已撤销', 'Revoked'),
+    published: t('主机已同步', 'Host synced'), revoked: t('已关闭网页访问', 'Web access disabled'),
     issued: t('已签发连接票据', 'Ticket issued'), connecting: t('正在连接', 'Connecting'),
     opened: t('已连接', 'Connected'), expired: t('登录或授权已过期', 'Session expired'),
     denied: t('网关拒绝访问', 'Gateway denied access'), closed: t('已断开', 'Disconnected'),
     ssh_failed: t('SSH 连接失败', 'SSH connection failed'), idle: t('空闲超时', 'Idle timeout'),
     timeout: t('连接超时', 'Connection timed out'), transport_error: t('网络中断', 'Network disconnected'),
     fingerprint: t('主机指纹不匹配', 'Host fingerprint mismatch'),
-    target_changed: t('主机授权已更新，请刷新', 'Target changed. Refresh to review.'),
+    target_changed: t('主机已更新，请刷新', 'Host changed. Refresh to review.'),
+    verifying: t('等待核验指纹', 'Verify host key'),
+    missing_identity: t('缺少可用的登录凭据', 'Missing credentials'),
+    host_key_changed: t('主机指纹已变更，连接已阻止', 'Host key changed. Connection blocked.'),
+    host_key_rejected: t('未信任主机指纹', 'Host key not accepted'),
+    address_denied: t('网关不允许访问该地址', 'Address blocked by gateway'),
+    unreachable: t('主机不可达', 'Host unreachable'),
+    auth_failed: t('SSH 身份验证失败', 'SSH authentication failed'),
+    invalid_key: t('无法读取登录密钥', 'Invalid login key'),
     busy: t('会话过多，请稍后再试', 'Session limit reached'),
     unavailable: t('网关暂时不可用', 'Gateway unavailable'),
   }

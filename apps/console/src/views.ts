@@ -1,10 +1,11 @@
-import { Ellipsis, Folder, Info, LayoutGrid, Link2Off, List, Monitor, Pencil, RefreshCw, Search, Server, ShieldCheck, ShieldOff, SquareTerminal, X } from 'lucide'
+import { directory, type Availability } from './directory'
+import { ArrowDownAZ, ArrowUpAZ, ChevronRight, KeyRound, Ellipsis, Folder, Info, LayoutGrid, Link2Off, List, Monitor, Pencil, RefreshCw, Search, Server, ShieldCheck, ShieldOff, SquareTerminal, X } from 'lucide'
 import { remote, request, targetPath, type Account, type Audit, type Device, type Target } from './api'
 import { button, date, el, eventLabel, icon, showDialog, t, type Icon } from './ui'
 
 export type Page = 'hosts' | 'devices' | 'logs' | 'account'
 export function pageTitle(page: Page) {
-  return { hosts: t('我的主机', 'Hosts'), devices: t('登录设备', 'Devices'), logs: t('连接日志', 'Activity'),
+  return { hosts: t('主机', 'Hosts'), devices: t('登录设备', 'Devices'), logs: t('连接日志', 'Activity'),
     account: t('账户与安全', 'Account & security') }[page]
 }
 
@@ -22,10 +23,29 @@ function pair(name: string, value: string) {
   return el('div', 'pair', el('span', 'hint', name), el('bdi', 'value', value))
 }
 
+type SyncSummary = { records: number, last_sync: number | null }
+
+function syncOverview(targets: Target[], devices: () => void) {
+  const last = el('span', 'hint', t('正在读取同步状态…', 'Checking sync…'))
+  const ready = targets.filter(target => target.available !== false).length
+  const overview = el('div', 'sync-overview',
+    el('span', 'sync-metric', icon(Server, 16), t('主机 ', 'Hosts '), el('strong', '', String(targets.length))),
+    el('span', 'sync-metric', icon(KeyRound, 16), t('已有凭据 ', 'With credentials '), el('strong', '', String(ready))),
+    el('div', 'sync-when', last, button(t('登录设备', 'Devices'), Monitor, devices)))
+  void request<SyncSummary>('sync-summary').then(summary => {
+    last.textContent = summary.last_sync
+      ? t('同步记录 ', 'Records ') + summary.records + t(' · 上次同步 ', ' · Last sync ') + date(summary.last_sync)
+      : t('还没有同步记录', 'No sync recorded yet')
+  }).catch(() => { last.textContent = t('暂时无法获取同步状态', 'Sync status unavailable') })
+  return overview
+}
+
 export class HostsView {
   private search = ''
   private group = ''
   private list = false
+  private descending = false
+  private availability: Availability = 'all'
   private targets: Target[] = []
   private rows = el('div', 'rows')
   private input = el('input')
@@ -37,6 +57,7 @@ export class HostsView {
 
   reset() {
     this.targets = this.matches = []
+    this.availability = 'all'
     this.group = this.search = this.input.value = ''
     this.rows.replaceChildren()
     this.filter.replaceChildren()
@@ -45,12 +66,12 @@ export class HostsView {
   focus() { this.input.focus(); this.input.select() }
 
   private launchFirst() {
-    if (this.matches.length === 1) this.open(this.matches[0])
+    if (this.matches.length === 1) this.launchTarget(this.matches[0])
     else this.rows.querySelector<HTMLButtonElement>('.connect')?.focus()
   }
 
-  mount(container: HTMLElement, targets: Target[], refresh: () => void) {
-    this.targets = targets.sort((a, b) => a.label.localeCompare(b.label, undefined, { numeric: true }))
+  mount(container: HTMLElement, targets: Target[], refresh: () => void, showDevices: () => void) {
+    this.targets = targets
     if (!targets.some(x => x.group === this.group)) this.group = ''
     this.input = el('input')
     this.input.type = 'search'
@@ -61,74 +82,130 @@ export class HostsView {
     this.input.setAttribute('aria-label', this.input.placeholder)
     this.input.oninput = () => { this.search = this.input.value; this.draw() }
     this.input.onkeydown = e => {
+      if (e.key === 'Escape' && !e.isComposing && !this.search && this.group) {
+        this.group = ''
+        this.draw()
+        return
+      }
       if (e.isComposing) return
       if (e.key === 'Enter') {
         e.preventDefault()
         this.launchFirst()
       }
-      if (e.key === 'ArrowDown') {
+      if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
         e.preventDefault()
-        this.rows.querySelector<HTMLButtonElement>('.connect')?.focus()
+        const hosts = this.rows.querySelectorAll<HTMLButtonElement>('.connect')
+        hosts[e.key === 'ArrowDown' ? 0 : hosts.length - 1]?.focus()
       }
     }
     this.launch = button(t('连接', 'Connect'), null, () => this.launchFirst(), 'primary')
     this.filter = el('div', 'filters')
     const searchbar = el('div', 'search', icon(Search, 19), this.input, el('kbd', '', '/'), this.launch)
     this.rows = el('div', 'rows')
-    container.replaceChildren(heading('hosts', refresh), searchbar, this.filter, this.rows)
+    this.rows.onkeydown = e => {
+      if (e.isComposing || !(e.target instanceof HTMLButtonElement)) return
+      if (e.key === 'Escape') {
+        e.preventDefault()
+        this.focus()
+        return
+      }
+      if (!e.target.classList.contains('connect') || !['ArrowUp', 'ArrowDown'].includes(e.key)) return
+      const cards = [...this.rows.querySelectorAll<HTMLButtonElement>('.connect')]
+      const index = cards.indexOf(e.target)
+      e.preventDefault()
+      cards[(index + (e.key === 'ArrowUp' ? -1 : 1) + cards.length) % cards.length]?.focus()
+    }
+    container.replaceChildren(heading('hosts', refresh), syncOverview(targets, showDevices))
+    if (targets.length) container.append(searchbar, this.filter)
+    container.append(this.rows)
     this.draw()
   }
 
+  private launchTarget(target: Target) {
+    if (target.available !== false || target.can_prompt) return this.open(target)
+    showDialog(t('无法建立连接', 'Cannot connect'),
+      el('p', '', t('请在桌面端检查主机指纹和跳板机配置。同步完成后刷新主机列表。', 'Check the host key and jump host for this host in the desktop app. Refresh this list after syncing.'),
+        el('strong', 'subject', target.label)))
+  }
+
   private draw() {
-    const changeGroup = (group: string) => { this.group = group; this.draw() }
+    const changeGroup = (group: string) => {
+      this.group = group
+      this.search = this.input.value = ''
+      this.draw()
+      this.input.focus()
+    }
     const toggle = button(this.list ? t('卡片视图', 'Grid view') : t('列表视图', 'List view'),
       this.list ? LayoutGrid : List, () => { this.list = !this.list; this.draw() }, 'solo')
-    const groups = new Set(this.targets.map(x => x.group).filter(Boolean))
-    this.filter.replaceChildren()
-    if (groups.size) {
-      const all = button(t('全部', 'All'), null, () => changeGroup(''), this.group ? '' : 'active')
-      const groupButtons = el('div', 'group-buttons', all)
-      for (const name of groups) {
-        const btn = button(name, Folder, () => changeGroup(name), this.group === name ? 'active' : '')
-        groupButtons.append(btn)
-      }
-      this.filter.append(groupButtons)
-    }
-    const needle = this.search.toLocaleLowerCase().trim()
-    this.matches = this.targets.filter(target =>
-      (!this.group || target.group === this.group) &&
-      [target.label, target.group, remote(target)].some(v => v.toLocaleLowerCase().includes(needle)))
-    const count = this.matches.length
-    this.launch.disabled = !count
-    this.filter.append(el('span', 'count', count + t(' 台主机', count === 1 ? ' host' : ' hosts')), toggle)
+    const sort = button(this.descending ? t('按名称升序', 'Sort A–Z') : t('按名称降序', 'Sort Z–A'),
+      this.descending ? ArrowUpAZ : ArrowDownAZ, () => { this.descending = !this.descending; this.draw() }, 'solo')
+    const filter = el('select', 'availability')
+    filter.setAttribute('aria-label', t('筛选主机', 'Filter hosts'))
+    filter.add(new Option(t('全部主机', 'All hosts'), 'all'))
+    filter.add(new Option(t('已有凭据', 'With credentials'), 'ready'))
+    filter.add(new Option(t('缺少凭据', 'Missing credentials'), 'missing'))
+    filter.value = this.availability
+    filter.onchange = () => { this.availability = filter.value as Availability; this.draw() }
+    const { matches, groups } = directory(this.targets, this.group, this.search, this.availability, this.descending)
+    this.matches = matches
+    this.launch.disabled = !matches.length
+    const path = el('div', 'breadcrumb')
+    if (this.group) path.append(button(t('全部分组', 'Groups'), Folder, () => changeGroup('')),
+      icon(ChevronRight, 15), el('bdi', 'truncate', this.group))
+    else path.append(el('span', 'hint', this.search
+      ? t('搜索结果', 'Search results')
+      : (this.descending ? t('名称降序', 'Name Z–A') : t('名称升序', 'Name A–Z'))))
+    this.filter.replaceChildren(path, filter, sort, toggle)
+    this.rows.replaceChildren()
     if (!this.targets.length) {
-      this.rows.replaceChildren(empty(Server, t('还没有授权的主机', 'No authorized hosts'),
-        t('在桌面端打开主机设置，确认指纹并启用 Web SSH。', 'In the desktop app, verify the host fingerprint and enable Web SSH.')))
-    } else if (!count) {
-      this.rows.replaceChildren(empty(Search, t('没有匹配的主机', 'No results found'),
-        t('试试其他搜索词或分组。', 'Try another search or group.')))
-    } else {
-      this.rows.replaceChildren(el('div', this.list ? 'host-list' : 'host-grid', ...this.matches.map(x => this.card(x))))
+      this.rows.append(empty(Server, t('暂无主机', 'No hosts yet'),
+        t('在桌面端添加主机并同步，然后刷新此页面。', 'Add a host in the desktop app, sync, then refresh this page.')))
+      return
     }
+    if (!matches.length) {
+      const msg = empty(Search, t('没有匹配的主机', 'No results found'),
+        t('试试其他搜索词或筛选条件。', 'Try another search or filter.'))
+      msg.append(button(t('清除筛选', 'Clear filters'), X, () => { this.availability = 'all'; changeGroup('') }, 'muted-btn'))
+      this.rows.append(msg)
+      return
+    }
+    if (!this.group && groups.length && !this.search.trim()) {
+      const folders = el('div', 'folder-grid')
+      for (const [name, count] of groups) {
+        const folder = button('', null, () => changeGroup(name), 'folder')
+        folder.title = name
+        folder.append(el('span', 'folder-icon', icon(Folder, 22)), el('bdi', 'truncate', name),
+          el('span', 'count', String(count)))
+        folders.append(folder)
+      }
+      this.rows.append(el('h2', 'section-label', t('分组', 'Groups'), el('span', 'count', String(groups.length))), folders)
+    }
+    this.rows.append(el('h2', 'section-label', t('主机', 'Hosts'), el('span', 'count', String(matches.length))),
+      el('div', this.list ? 'host-list' : 'host-grid', ...matches.map(x => this.card(x))))
   }
 
   private card(target: Target) {
-    const connect = button('', null, () => this.open(target), 'connect')
-    connect.title = t('连接到 ', 'Connect to ') + target.label
+    const missing = target.available === false
+    const connect = button('', null, () => this.launchTarget(target), 'connect')
+    connect.title = (missing ? t('缺少凭据 · ', 'Missing credentials · ') : t('连接到 ', 'Connect to ')) + target.label
     const name = el('bdi', 'truncate', target.label)
-    connect.append(el('span', 'server', icon(SquareTerminal, 22)),
+    connect.append(el('span', 'server', icon(missing ? KeyRound : SquareTerminal, 22)),
       el('span', 'name', name, el('bdi', 'hint truncate', remote(target))),
-      el('span', 'host-tail', target.group || 'SSH'))
+      el('span', 'host-tail',
+        ...(target.group ? [icon(Folder, 13), el('bdi', 'truncate', target.group)] : []),
+        el('span', 'host-status', target.can_prompt ? t('连接时输入', 'Sign in on connect') : missing ? t('检查配置', 'Check settings') : 'SSH')))
     const more = button(t('主机详情', 'Host details'), Ellipsis, () => {
       const details = el('div', 'pairs',
         pair(t('名称', 'Name'), target.label), pair(t('目标', 'Target'), remote(target)),
         pair(t('分组', 'Group'), target.group || '—'),
-        pair(t('网关身份', 'Gateway identity'), target.identity),
-        pair(t('主机指纹', 'Fingerprint'), target.fingerprint))
-      const revoke = button(t('撤销网页授权', 'Revoke web access'), Link2Off, () => {
+        pair(t('登录凭据', 'Credentials'), target.can_prompt ? t('仅本次连接', 'Session only') : missing ? t('不可用', 'Unavailable') : t('已配置', 'Configured')),
+        pair(t('主机指纹', 'Fingerprint'), target.fingerprint || t('首次连接时核验', 'Verify on first connection')))
+      const revoke = button(t('关闭网页访问', 'Disable web access'), Link2Off, () => {
         revoke.closest('dialog')?.close()
-        showDialog(t('撤销网页授权？', 'Revoke web access?'),
-          el('p', '', t('网页会话将断开，桌面连接不受影响。', 'Browser sessions will close. Desktop access is unaffected.'),
+        showDialog(t('关闭网页访问？', 'Disable web access?'),
+          el('p', '', target.managed
+            ? t('网页会话将断开。可在桌面端重新开启这台主机的网页访问，桌面连接不受影响。', 'Browser sessions will close. Restore web access from the desktop app. Desktop connections are unaffected.')
+            : t('网页会话将断开，桌面连接不受影响。', 'Browser sessions will close. Desktop access is unaffected.'),
             el('strong', 'subject', target.label)), t('撤销', 'Revoke'), async () => {
               await request(targetPath(target), 'DELETE')
               this.removed(target)
@@ -136,7 +213,7 @@ export class HostsView {
       }, 'subtle-danger')
       showDialog(t('主机详情', 'Host details'), el('div', '', details, revoke))
     }, 'solo')
-    return el('article', 'host', connect, more)
+    return el('article', missing ? 'host missing' : 'host', connect, more)
   }
 }
 
@@ -144,7 +221,9 @@ export function devices(container: HTMLElement, items: Device[], refresh: () => 
   const labels = { trusted: t('已信任', 'Trusted'), pending: t('待批准', 'Pending'), revoked: t('已撤销', 'Revoked') }
   const list = el('div', 'items')
   container.replaceChildren(heading('devices', refresh),
-    el('p', 'intro', t('这是同步账户的设备列表。请在已信任的桌面设备上批准新设备。', 'Approve new devices from a trusted desktop before they can sync.')), list)
+    el('p', 'intro', items.some(d => d.managed_ready)
+      ? t('新设备登录后会自动同步主机和凭据。请撤销不再使用的设备。', 'New devices sync hosts and credentials on sign-in. Revoke devices you no longer use.')
+      : t('请在已信任的桌面设备上批准新设备。', 'Approve new devices from a trusted desktop before they can sync.')), list)
   for (const item of items) {
     const path = 'devices/' + encodeURIComponent(item.id)
     const row = el('article', 'device item',
@@ -194,7 +273,7 @@ export function activity(container: HTMLElement, items: Audit[], refresh: () => 
   const draw = () => {
     rows.replaceChildren()
     for (const item of items.filter(x => !filter.value || x.event === filter.value)) {
-      const problem = ['denied', 'ssh_failed', 'timeout', 'transport_error', 'fingerprint'].includes(item.event)
+      const problem = ['denied', 'ssh_failed', 'timeout', 'transport_error', 'fingerprint', 'host_key_changed', 'host_key_rejected', 'address_denied', 'unreachable', 'auth_failed', 'missing_identity', 'invalid_key'].includes(item.event)
       const label = el('div', 'log-target', item.target_id)
       label.title = t('主机 ID', 'Target ID')
       const ref = el('div', 'log-target', item.session_id || '—')
@@ -226,6 +305,6 @@ export function accountView(container: HTMLElement, user: Account, logout: () =>
       button(t('退出登录', 'Sign out'), X, logout, 'subtle-danger')),
     el('div', 'account-block',
       el('h2', '', t('设备恢复', 'Device recovery')),
-      el('p', 'intro', t('新设备需由已信任的桌面端批准，或在桌面端使用离线恢复凭据。网站不会索取你的恢复密钥。', 'Approve a new device from a trusted desktop or use its offline recovery option. This site will never ask for your recovery key.')),
+      el('p', 'intro', t('启用托管后，登录即可同步。若新设备显示待批准，请在受信设备上批准，或在桌面端使用离线恢复码。网页不会索取恢复码。', 'Managed devices sync on sign-in. For pending devices, use a trusted desktop or an offline recovery code. This site will never ask for your recovery code.')),
       notices))
 }
