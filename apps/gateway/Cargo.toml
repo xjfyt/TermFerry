@@ -16,3 +16,7 @@ termferry-ssh = { path = "../../crates/ssh" }
 termferry-web = { path = "../../crates/web", default-features = false }
 tokio = { version = "1", features = ["macros","rt-multi-thread","net","fs","time","sync","signal"] }
 uuid = "1"
+
+[dev-dependencies]
+futures-util = { version = "0.3", features = ["sink"] }
+tokio-tungstenite = "0.29"

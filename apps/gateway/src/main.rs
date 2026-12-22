@@ -1,3 +1,4 @@
+mod managed;
 mod policy;
 
 use anyhow::{Context, Result, ensure};
@@ -11,6 +12,7 @@ use axum::{
     response::Response,
     routing::get,
 };
+use managed::Failure;
 use policy::Route;
 use reqwest::{Client, Url};
 use serde::{Deserialize, Serialize};
@@ -81,9 +83,11 @@ impl Gateway {
                 && endpoint.path() == "/",
             "invalid TF_GATEWAY_API"
         );
-        let routes: Vec<Route> =
-            serde_json::from_slice(&tokio::fs::read(env::var("TF_GATEWAY_ROUTES")?).await?)
-                .context("invalid gateway routes file")?;
+        let routes: Vec<Route> = match env::var_os("TF_GATEWAY_ROUTES") {
+            Some(path) => serde_json::from_slice(&tokio::fs::read(path).await?)
+                .context("invalid gateway routes file")?,
+            None => Vec::new(),
+        };
         for r in &routes {
             r.validate()?;
         }
@@ -127,13 +131,17 @@ impl Gateway {
         }
     }
 
-    async fn session(&self, ws: &mut WebSocket, lease: &Lease, hello: &Hello) -> WsResult<()> {
+    async fn static_session(
+        &self,
+        lease: &Lease,
+        hello: &Hello,
+    ) -> WsResult<(termferry_ssh::Session, Pty)> {
         let mut allowed = self.routes.iter().filter(|r| r.matches(&lease.target));
         let route = allowed.next().ok_or(Event::Denied)?;
         if allowed.next().is_some() {
             return Err(Event::Denied);
         }
-        let (session, mut pty) = timeout(Duration::from_secs(15), async {
+        timeout(Duration::from_secs(15), async {
             let config = route.config().await?;
             let socket = TcpStream::connect(route.addr()).await?;
             let session = termferry_ssh::connect_stream(&config, socket).await?;
@@ -142,7 +150,25 @@ impl Gateway {
         })
         .await
         .map_err(|_| Event::Timeout)?
-        .map_err(|_| Event::SshFailed)?;
+        .map_err(|_| Event::SshFailed)
+    }
+
+    async fn session(
+        &self,
+        ws: &mut WebSocket,
+        lease: &Lease,
+        hello: &Hello,
+    ) -> Result<(), Failure> {
+        let (session, mut pty) = if let Some(blob) = &lease.managed {
+            let session = self.managed_session(ws, lease, blob).await?;
+            let pty = timeout(Duration::from_secs(10), session.pty(hello.cols, hello.rows))
+                .await
+                .map_err(|_| Event::Timeout)?
+                .map_err(|_| Event::SshFailed)?;
+            (session, pty)
+        } else {
+            self.static_session(lease, hello).await?
+        };
         let outcome = async {
             self.post(
                 "report",
@@ -165,19 +191,19 @@ impl Gateway {
             let _ = session.disconnect().await;
         })
         .await;
-        outcome
+        outcome.map_err(Into::into)
     }
 
-    async fn open(&self, ws: &mut WebSocket, cookie_hash: String) -> WsResult<()> {
+    async fn open(&self, ws: &mut WebSocket, cookie_hash: String) -> Result<(), Failure> {
         let hello = match timeout(Duration::from_secs(5), ws.recv()).await {
             Ok(Some(Ok(Message::Text(text)))) if text.len() <= 512 => {
                 serde_json::from_str::<Hello>(&text).map_err(|_| Event::Denied)?
             }
-            _ => return Err(Event::Denied),
+            _ => return Err(Event::Denied.into()),
         };
         dimensions(hello.cols, hello.rows)?;
         if hello.ticket.len() != 64 || !hello.ticket.bytes().all(|c| c.is_ascii_hexdigit()) {
-            return Err(Event::Denied);
+            return Err(Event::Denied.into());
         }
         let lease: Lease = self
             .post(
@@ -193,10 +219,13 @@ impl Gateway {
             .map_err(|_| Event::Denied)?;
         // Keep revocation checks independent from a blocked WS or SSH write.
         let outcome = tokio::select! {
-            reason=self.watch(lease.trace)=>Err(reason),
+            reason=self.watch(lease.trace)=>Err(reason.into()),
             result=self.session(ws,&lease,&hello)=>result,
         };
-        let event = outcome.err().unwrap_or(Event::Closed);
+        let event = outcome
+            .err()
+            .map(|failure| failure.event)
+            .unwrap_or(Event::Closed);
         let _ = self
             .post(
                 "report",
@@ -313,7 +342,7 @@ async fn upgrade(
             let _slot = slot;
             let result = match app.open(&mut ws, cookie).await {
                 Ok(()) => json!({"type":"exit","reason":"closed"}),
-                Err(e) => json!({"type":"error","reason":e.code()}),
+                Err(e) => json!({"type":"error","reason":e.code}),
             };
             let _ = send(&mut ws, Message::Text(result.to_string().into())).await;
             let _ = send(&mut ws, Message::Close(None)).await;

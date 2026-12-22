@@ -36,7 +36,7 @@ ENTRYPOINT ["/opt/termferry/server"]
 
 FROM runtime AS gateway
 COPY --from=build /out/gateway ./gateway
-ENV TF_GATEWAY_BIND=0.0.0.0:8081 TF_GATEWAY_ROUTES=/run/secrets/routes.json
+ENV TF_GATEWAY_BIND=0.0.0.0:8081
 EXPOSE 8081
 HEALTHCHECK --interval=15s --timeout=4s --start-period=20s --retries=3 \
     CMD ["curl","-fsS","http://127.0.0.1:8081/healthz"]

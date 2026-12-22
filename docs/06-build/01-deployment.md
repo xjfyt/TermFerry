@@ -27,7 +27,7 @@ cp -n routes.example.json secrets/gateway/routes.json
 1. `DATABASE_URL` 由容器内应用访问。`127.0.0.1` 在容器中表示容器自身。指向实际可达的 PostgreSQL 主机，使用专有数据库与账号。应用启动时运行迁移，若另配迁移角色，需给运行角色授权访问表与序列。可选项无值时整行保持注释。
 2. `TF_PUBLIC_URL` 为独立 HTTPS 来源，不带路径。Web 回调为该来源下的 `/v1/auth/callback`。首次初始化只在本人主体 ID 已配置后临时启用 `TF_ALLOW_BOOTSTRAP=true`。批准首台设备后设回 `false`，执行 `docker compose up -d --no-build server` 使其生效。
 3. `TF_GATEWAY_SECRET` 使用新的强随机值，例如 `openssl rand -hex 32` 的本地输出。API 与网关需要相同值。变更后需同时重建对应容器。不要复用 OIDC secret。
-4. `routes.json` 默认为 `[]`。这使服务可以启动，同时没有可被网关连接的目标。启用真实 Web SSH 前，按[网关设计](../04-modules/04-web-ssh.md)核对专用身份、固定地址与主机指纹。路由和密钥文件仅在网关目录提供，修改后重启网关。私钥和口令均不能出现在镜像、Git、命令行和日志里。
+4. `routes.json` 默认为 `[]`。这使服务可以启动，同时没有可被网关连接的目标。启用真实 Web SSH 前，确认使用[托管模式](../04-modules/03-sync.md)还是静态路由。托管模式的网关可使用空数组路由文件，API 需单独保管并备份托管密钥。使用静态路由时按[网关设计](../04-modules/04-web-ssh.md)核对专用身份、固定地址与主机指纹。路由和密钥文件仅在网关目录提供，修改后重启网关。私钥和口令均不能出现在镜像、Git、命令行和日志里。
 
 ## 二、构建或加载
 
@@ -52,7 +52,7 @@ docker compose ps
 ssh -N -o ExitOnForwardFailure=yes -L 127.0.0.1:9080:127.0.0.1:9080 user@server.example.org
 ```
 
-在另一个本地终端运行 `curl -fsS http://127.0.0.1:9080/healthz` 检查数据库在线。匿名请求 `/v1/me` 应拒绝访问。测试 Web SSH 需另行配置网关路由与真实测试身份，健康检查不替代联调。
+在另一个本地终端运行 `curl -fsS http://127.0.0.1:9080/healthz` 检查数据库在线。匿名请求 `/v1/me` 应拒绝访问。测试 Web SSH 需有网关可达的授权测试目标，健康检查不替代联调。
 
 ## 四、备份、升级与回退
 
