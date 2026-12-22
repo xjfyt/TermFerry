@@ -1,0 +1,560 @@
+use super::*;
+
+#[derive(Clone)]
+struct HostDrag(String, String);
+impl Render for HostDrag {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        row()
+            .p_2()
+            .bg(rgb(RAISED))
+            .rounded_md()
+            .text_color(rgb(TEXT))
+            .child(icon(I::Server))
+            .child(self.1.clone())
+    }
+}
+
+fn matches(h: &Host, query: &str, group: Option<&str>, tag: Option<&str>) -> bool {
+    if let Some(tag) = tag
+        && !h.tags.iter().any(|t| t == tag)
+    {
+        return false;
+    }
+    if query.is_empty() {
+        return h.group_id.as_deref() == group;
+    }
+    [h.display_name(), &h.host, &h.username, &h.note]
+        .into_iter()
+        .chain(h.tags.iter().map(String::as_str))
+        .any(|s| s.to_lowercase().contains(query))
+}
+
+impl Desktop {
+    fn visible(&self, cx: &Cx) -> Vec<(&str, &Host)> {
+        let query = self.search.read(cx).value().trim().to_lowercase();
+        let mut rows: Vec<_> = self
+            .records
+            .iter()
+            .filter_map(|r| {
+                let Data::Host(h) = &r.data else { return None };
+                let orphaned = h.group_id.is_some()
+                    && self.group.is_none()
+                    && !self.records.iter().any(|g| {
+                        matches!(&g.data, Data::Group(_)) && Some(&g.id) == h.group_id.as_ref()
+                    });
+                let group = if orphaned {
+                    h.group_id.as_deref()
+                } else {
+                    self.group.as_deref()
+                };
+                let tag_query = if self.tag.is_some() && query.is_empty() {
+                    h.group_id.as_deref()
+                } else {
+                    group
+                };
+                matches(h, &query, tag_query, self.tag.as_deref()).then_some((r.id.as_str(), h))
+            })
+            .collect();
+        rows.sort_by_cached_key(|(_, h)| h.display_name().to_lowercase());
+        if self.descending {
+            rows.reverse()
+        }
+        rows
+    }
+
+    pub(super) fn step_selection(&mut self, back: bool, cx: &mut Cx) {
+        let len = self.visible(cx).len();
+        self.selected = match (len, self.selected, back) {
+            (0, _, _) => None,
+            (_, None, true) => Some(len - 1),
+            (_, None, false) => Some(0),
+            (_, Some(idx), true) => Some((idx + len - 1) % len),
+            (_, Some(idx), false) => Some((idx + 1) % len),
+        };
+        cx.notify();
+    }
+
+    pub(super) fn launch_selection(&mut self, w: &mut Window, cx: &mut Cx) {
+        if self.pending.is_some() || self.search.read(cx).is_composing() {
+            return;
+        }
+        let text = self.search.read(cx).value();
+        let input = text.trim();
+        let rows = self.visible(cx);
+        if let Some((id, h)) = self
+            .selected
+            .and_then(|idx| rows.get(idx))
+            .or_else(|| (!input.is_empty() && rows.len() == 1).then(|| &rows[0]))
+        {
+            self.start_ssh((*id).to_string(), (*h).clone(), Placement::New, w, cx);
+        } else if rows.is_empty() || input.starts_with("ssh ") || input.contains('@') {
+            match termferry_model::parse_target(input) {
+                Ok(host) => self.start_ssh(String::new(), host, Placement::New, w, cx),
+                Err(error) => {
+                    self.overlay = Overlay::Error(error);
+                    cx.notify()
+                }
+            }
+        } else {
+            self.overlay = Overlay::Error(
+                self.t(
+                    "请选择一台主机，或输入 ssh user@hostname。",
+                    "Select a host or type ssh user@hostname.",
+                )
+                .into(),
+            );
+            cx.notify();
+        }
+    }
+
+    pub(super) fn go_group(&mut self, id: Option<String>, w: &mut Window, cx: &mut Cx) {
+        if self.edit_guard(cx) {
+            return;
+        }
+        if self.group != id {
+            let _ = self
+                .store
+                .set_preference("desktop.last_group", id.as_deref().unwrap_or_default());
+        }
+        self.group = id;
+        self.selected = None;
+        self.tag = None;
+        self.search.update(cx, |s, cx| s.set_value("", w, cx));
+        self.select(View::Vault, w, cx);
+    }
+
+    fn move_host(&mut self, id: &str, group: Option<String>, cx: &mut Cx) {
+        let Some(mut record) = self.records.iter().find(|r| r.id == id).cloned() else {
+            return;
+        };
+        if let Data::Host(h) = &mut record.data {
+            h.group_id = group;
+            if let Err(err) = self.store.put(&record) {
+                self.overlay = Overlay::Error(err.to_string())
+            }
+            self.reload(cx);
+        }
+    }
+
+    fn tools(&self, cx: &Cx) -> Div {
+        let enabled = !self.search.read(cx).value().is_empty() || self.selected.is_some();
+        let search = row()
+            .h(px(38.))
+            .px_2()
+            .bg(rgb(RAISED))
+            .rounded(px(10.))
+            .child(
+                div()
+                    .min_w_0()
+                    .flex_1()
+                    .child(Input::new(&self.search).appearance(false).cleanable(true)),
+            )
+            .child(
+                div()
+                    .id("connect")
+                    .px_3()
+                    .py(px(3.))
+                    .rounded_md()
+                    .bg(rgb(BLUE))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .when(!enabled, |el| el.opacity(0.5))
+                    .when(enabled, |el| {
+                        el.cursor_pointer()
+                            .hover(|s| s.bg(rgb(0x379bfa)))
+                            .on_click(cx.listener(|this, _, w, cx| this.launch_selection(w, cx)))
+                    })
+                    .child(self.t("连接", "Connect")),
+            );
+        let mut actions = row()
+            .h(px(40.))
+            .gap_1()
+            .child(
+                button("host", I::Plus, self.t("新建主机", "New host"))
+                    .bg(rgb(RAISED))
+                    .on_click(cx.listener(|this, _, w, cx| this.open(Page::Host(None), w, cx))),
+            )
+            .child(
+                button("more", I::ChevronDown, "")
+                    .bg(rgb(RAISED))
+                    .on_click(cx.listener(|this, _, w, cx| this.actions(w, cx))),
+            )
+            .child(
+                button("new-group", I::FolderPlus, self.t("新建组", "Group"))
+                    .on_click(cx.listener(|this, _, w, cx| this.open(Page::Group(None), w, cx))),
+            )
+            .child(
+                button(
+                    "terminal",
+                    I::SquareTerminal,
+                    self.t("本地终端", "Terminal"),
+                )
+                .on_click(cx.listener(Self::local)),
+            )
+            .child(div().flex_1())
+            .child(
+                button(
+                    "layout",
+                    if self.list { I::LayoutGrid } else { I::List },
+                    "",
+                )
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.list = !this.list;
+                    let _ = this
+                        .store
+                        .set_preference("desktop.list", if this.list { "true" } else { "false" });
+                    cx.notify()
+                })),
+            )
+            .child(
+                button("tags", I::Tags, "")
+                    .when(self.tag.is_some(), |el| el.text_color(rgb(ACCENT)))
+                    .on_click(cx.listener(|this, _, w, cx| {
+                        this.overlay = Overlay::Tags;
+                        w.focus(&this.root, cx);
+                        cx.notify()
+                    })),
+            )
+            .child(
+                button("sort", I::ArrowDownAZ, "")
+                    .when(self.descending, |el| el.text_color(rgb(ACCENT)))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.descending = !this.descending;
+                        let _ = this.store.set_preference(
+                            "desktop.descending",
+                            if this.descending { "true" } else { "false" },
+                        );
+                        this.selected = None;
+                        cx.notify()
+                    })),
+            );
+        if self.panel.is_some() {
+            actions = row().child(
+                button(
+                    "terminal",
+                    I::SquareTerminal,
+                    self.t("本地终端", "Terminal"),
+                )
+                .on_click(cx.listener(Self::local)),
+            );
+        }
+        col()
+            .bg(rgb(SIDE))
+            .px_3()
+            .pt_2()
+            .pb_1()
+            .gap_2()
+            .flex_shrink_0()
+            .child(search)
+            .child(actions)
+    }
+
+    pub(super) fn hosts(&self, w: &Window, cx: &Cx) -> Div {
+        let columns = if self.list {
+            1
+        } else {
+            let available = f32::from(w.viewport_size().width)
+                - 218.
+                - if self.panel.is_some() { 380. } else { 0. };
+            ((available / 222.) as u16).clamp(1, 8)
+        };
+        let grid = || {
+            div()
+                .grid()
+                .grid_cols(columns)
+                .gap(px(if self.list { 5. } else { 12. }))
+                .w_full()
+        };
+        let query = self.search.read(cx).value().trim().to_lowercase();
+        let rows = self.visible(cx);
+        let mut content = col().gap_3().p(px(20.)).flex_shrink_0();
+        if let Some(current) = self
+            .group
+            .as_ref()
+            .and_then(|id| self.records.iter().find(|r| &r.id == id))
+        {
+            content = content.child(
+                row()
+                    .child(
+                        button("home", I::Vault, self.t("全部主机", "All hosts"))
+                            .text_color(rgb(ACCENT))
+                            .on_drop(cx.listener(|this, drag: &HostDrag, _, cx| {
+                                this.move_host(&drag.0, None, cx)
+                            }))
+                            .on_click(cx.listener(|this, _, w, cx| this.go_group(None, w, cx))),
+                    )
+                    .child(icon(I::ChevronRight))
+                    .child(current.label().to_string()),
+            );
+        }
+        if let Some(tag) = self.tag.clone() {
+            content = content.child(
+                row().child(button("clear-filter", I::X, tag).bg(rgb(RAISED)).on_click(
+                    cx.listener(|this, _, _, cx| {
+                        this.tag = None;
+                        this.selected = None;
+                        cx.notify()
+                    }),
+                )),
+            );
+        }
+        let mut groups: Vec<_> = self
+            .records
+            .iter()
+            .filter(|r| {
+                matches!(r.data, Data::Group(_))
+                    && r.label().to_lowercase().contains(&query)
+                    && self.group.is_none()
+                    && self.tag.is_none()
+            })
+            .collect();
+        groups.sort_by_cached_key(|r| r.label().to_lowercase());
+        if self.descending {
+            groups.reverse()
+        }
+        if !groups.is_empty() {
+            let mut cards = grid();
+            for (idx, record) in groups.iter().enumerate() {
+                let id = record.id.clone();
+                let open = id.clone();
+                let edit = id.clone();
+                let count = self
+                    .records
+                    .iter()
+                    .filter(|r| matches!(&r.data,Data::Host(h) if h.group_id.as_ref()==Some(&id)))
+                    .count();
+                cards = cards.child(
+                    self.card(("group", idx), false)
+                        .on_click(cx.listener(move |this, _, w, cx| {
+                            this.go_group(Some(open.clone()), w, cx)
+                        }))
+                        .on_drop(cx.listener(move |this, drag: &HostDrag, _, cx| {
+                            this.move_host(&drag.0, Some(id.clone()), cx)
+                        }))
+                        .drag_over::<HostDrag>(|el, _, _, _| el.bg(rgb(0x365780)))
+                        .child(self.badge(I::FolderOpen, AMBER, 0x483f38))
+                        .child(self.labels(
+                            record.label(),
+                            format!("{} {}", count, self.t("台主机", "hosts")),
+                        ))
+                        .child(
+                            button(("edit-group", idx), I::Pencil, "")
+                                .text_color(rgb(MUTED))
+                                .on_click(cx.listener(move |this, _, w, cx| {
+                                    cx.stop_propagation();
+                                    this.open(Page::Group(Some(edit.clone())), w, cx)
+                                })),
+                        ),
+                );
+            }
+            content = content
+                .child(self.caption(self.t("分组", "Groups"), groups.len()))
+                .child(cards);
+        }
+        if !rows.is_empty() {
+            let mut cards = grid();
+            for (idx, (id, h)) in rows.iter().enumerate() {
+                let name = h.display_name().to_owned();
+                let id = (*id).to_string();
+                let edit = id.clone();
+                let menu = id.clone();
+                let mut detail = if h.username.is_empty() {
+                    "ssh".into()
+                } else {
+                    format!("ssh, {}", h.username)
+                };
+                if self.list {
+                    detail = format!(
+                        "{detail}   ·   {}:{}    {}",
+                        h.host,
+                        h.port,
+                        h.tags.join("  ")
+                    )
+                }
+                let palette = [
+                    (ACCENT, 0x314765),
+                    (MINT, 0x274b4a),
+                    (0xcab4ff, 0x433956),
+                    (0xf1aeaa, 0x503842),
+                ];
+                let (fg, bg) =
+                    palette[name.bytes().fold(0usize, |a, b| a + b as usize) % palette.len()];
+                cards = cards.child(
+                    self.card(("host-card", idx), self.selected == Some(idx))
+                        .on_drag(HostDrag(id.clone(), name.clone()), |drag, _, _, cx| {
+                            cx.new(|_| drag.clone())
+                        })
+                        .on_mouse_down(
+                            MouseButton::Right,
+                            cx.listener(move |this, _, w, cx| {
+                                this.selected = Some(idx);
+                                this.overlay = Overlay::HostMenu(menu.clone());
+                                w.focus(&this.root, cx);
+                                cx.notify();
+                            }),
+                        )
+                        .on_click(cx.listener(move |this, e: &ClickEvent, w, cx| {
+                            this.selected = Some(idx);
+                            if e.click_count() >= 2 {
+                                this.connect_id(&id, Placement::New, w, cx)
+                            }
+                            cx.notify();
+                        }))
+                        .child(self.badge(I::Terminal, fg, bg))
+                        .child(self.labels(&name, detail))
+                        .child(
+                            button(("edit-host", idx), I::Pencil, "")
+                                .text_color(rgb(MUTED))
+                                .on_click(cx.listener(move |this, _, w, cx| {
+                                    cx.stop_propagation();
+                                    this.open(Page::Host(Some(edit.clone())), w, cx)
+                                })),
+                        ),
+                );
+            }
+            content = content
+                .child(self.caption(self.t("主机", "Hosts"), rows.len()))
+                .child(cards);
+        } else if groups.is_empty() {
+            let empty = query.is_empty() && self.tag.is_none();
+            content = content.child(
+                col()
+                    .items_center()
+                    .justify_center()
+                    .h(px(374.))
+                    .gap_3()
+                    .child(
+                        row()
+                            .justify_center()
+                            .bg(rgb(0x30354a))
+                            .size(px(68.))
+                            .rounded(px(16.))
+                            .text_color(rgb(ACCENT))
+                            .child(
+                                svg()
+                                    .path((if empty { I::Server } else { I::Search }).path())
+                                    .size(px(30.)),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .text_lg()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(if empty {
+                                self.t("添加第一台主机", "Add your first host")
+                            } else {
+                                self.t("未找到主机", "No results found")
+                            }),
+                    )
+                    .child(div().text_color(rgb(MUTED)).child(if empty {
+                        self.t(
+                            "添加 SSH 连接，或从现有配置导入。",
+                            "Save an SSH connection or import an existing configuration.",
+                        )
+                    } else {
+                        self.t(
+                            "调整搜索条件，或直接输入 SSH 地址。",
+                            "Adjust your search or enter an SSH address.",
+                        )
+                    }))
+                    .when(empty, |el| {
+                        el.child(
+                            row()
+                                .mt_2()
+                                .child(
+                                    button("first", I::Plus, self.t("新建主机", "New host"))
+                                        .bg(rgb(BLUE))
+                                        .on_click(cx.listener(|this, _, w, cx| {
+                                            this.open(Page::Host(None), w, cx)
+                                        })),
+                                )
+                                .child(
+                                    button("import", I::FileUp, self.t("导入配置", "Import"))
+                                        .bg(rgb(RAISED))
+                                        .on_click(cx.listener(|this, _, w, cx| {
+                                            this.open(Page::Import, w, cx)
+                                        })),
+                                ),
+                        )
+                    }),
+            );
+        }
+        col().flex_1().h_full().child(self.tools(cx)).child(
+            div()
+                .id("cards")
+                .flex_1()
+                .min_h_0()
+                .overflow_y_scroll()
+                .child(content),
+        )
+    }
+
+    fn card(&self, id: (&'static str, usize), selected: bool) -> Stateful<Div> {
+        row()
+            .id(id)
+            .gap_3()
+            .px_3()
+            .h(px(if self.list { 51. } else { 78. }))
+            .min_w_0()
+            .w_full()
+            .rounded(px(10.))
+            .bg(rgb(if selected { 0x334965 } else { 0x2b3043 }))
+            .border_1()
+            .border_color(if selected { rgb(BLUE) } else { rgb(0x313648) })
+            .cursor_pointer()
+            .hover(|s| s.bg(rgb(0x373d53)))
+    }
+    fn badge(&self, name: I, fg: u32, bg: u32) -> Div {
+        row()
+            .flex_shrink_0()
+            .justify_center()
+            .size(px(if self.list { 29. } else { 38. }))
+            .rounded(px(10.))
+            .text_color(rgb(fg))
+            .bg(rgb(bg))
+            .child(icon(name))
+    }
+    fn labels(&self, name: &str, detail: String) -> Div {
+        col()
+            .flex_1()
+            .gap_1()
+            .child(
+                div()
+                    .truncate()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(name.to_string()),
+            )
+            .child(
+                div()
+                    .truncate()
+                    .text_color(rgb(MUTED))
+                    .text_xs()
+                    .child(detail),
+            )
+    }
+    fn caption(&self, label: &str, count: usize) -> Div {
+        row()
+            .text_color(rgb(MUTED))
+            .text_sm()
+            .font_weight(FontWeight::MEDIUM)
+            .mt_2()
+            .child(format!("{label}   {count}"))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[::core::prelude::v1::test]
+    fn global_search_finds_nested_hosts_without_leaking_other_groups() {
+        let h = Host {
+            label: "开发 Foo".into(),
+            group_id: Some("dev".into()),
+            tags: vec!["prod".into()],
+            ..Default::default()
+        };
+        assert!(!matches(&h, "", None, None));
+        assert!(matches(&h, "开发", None, None));
+        assert!(matches(&h, "foo", None, Some("prod")));
+        assert!(!matches(&h, "foo", None, Some("local")));
+    }
+}
