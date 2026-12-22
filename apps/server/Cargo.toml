@@ -26,4 +26,5 @@ url = "2"
 uuid = { version = "1", features = ["v4","serde"] }
 
 [dev-dependencies]
+termferry-record-crypto = { path = "../../crates/record-crypto" }
 tower = { version = "0.5", features = ["util"] }

@@ -100,7 +100,7 @@ async fn authenticate(app: &App, req: &mut Request) -> Result<Session> {
         COALESCE(d.status='trusted',false) AS trusted
         FROM tf_sessions s LEFT JOIN tf_devices d ON d.id=s.device_id
         WHERE s.token_hash=$1 AND s.kind=$2 AND s.subject=$3 AND s.expires_at>now()
-        AND (s.device_id IS NULL OR d.status IN ('trusted','pending'))",
+        AND (s.device_id IS NULL OR (d.status IN ('trusted','pending') AND (NOT d.delegated OR s.managed_v1)))",
     )
     .bind(digest(token))
     .bind(kind)

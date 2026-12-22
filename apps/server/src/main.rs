@@ -100,9 +100,11 @@ fn router(app: App, dir: &str) -> Router {
     ));
     let private = Router::new()
         .route("/v1/me", get(auth::me))
+        .route("/v1/sync-summary", get(devices::sync_summary))
         .route("/v1/logout", post(auth::logout))
         .route("/v1/devices", get(devices::list).post(devices::register))
         .route("/v1/devices/me", get(devices::own))
+        .route("/v1/devices/managed", post(devices::provision))
         .route("/v1/devices/{id}", patch(devices::rename))
         .route("/v1/devices/{id}/approve", post(devices::approve))
         .route("/v1/devices/{id}/recover", post(devices::recover))

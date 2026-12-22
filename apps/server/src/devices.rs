@@ -24,16 +24,50 @@ pub struct Device {
     last_active: i64,
     last_sync: Option<i64>,
     envelope: Option<String>,
+    delegated_envelope: Option<String>,
     vault_id: Uuid,
     epoch: Uuid,
+    delegated: bool,
+    #[sqlx(skip)]
+    managed_public: Option<String>,
+    #[sqlx(skip)]
+    managed_ready: bool,
+}
+
+#[derive(Serialize, sqlx::FromRow)]
+pub struct SyncSummary {
+    records: i64,
+    last_sync: Option<i64>,
+}
+
+/// Only aggregate metadata is visible to management sessions. Count the
+/// latest live revision of each record, never log entries or SSH grants.
+pub async fn sync_summary(
+    State(app): State<App>,
+    Extension(s): Extension<Session>,
+) -> Result<Json<SyncSummary>> {
+    s.management()?;
+    let summary = sqlx::query_as(
+        "SELECT (SELECT count(*) FROM (
+            SELECT DISTINCT ON (vault_id,record_id) deleted FROM tf_changes
+            WHERE subject=$1 ORDER BY vault_id,record_id,revision DESC
+        ) AS latest WHERE NOT deleted) AS records,
+        (SELECT floor(extract(epoch FROM max(last_sync)))::bigint FROM tf_devices
+            WHERE subject=$1 AND status='trusted') AS last_sync",
+    )
+    .bind(&s.subject)
+    .fetch_one(&app.db)
+    .await?;
+    Ok(Json(summary))
 }
 
 // The web console can inspect the roster, not read device envelopes.
 const SELECT: &str = "SELECT d.id,d.name,d.platform,d.arch,d.version,d.public_key,d.status,
     floor(extract(epoch FROM d.last_active))::bigint AS last_active,
     floor(extract(epoch FROM d.last_sync))::bigint AS last_sync,
-    CASE WHEN d.id=$2 THEN d.envelope ELSE NULL END AS envelope,
-    v.id AS vault_id,v.epoch
+    CASE WHEN d.id=$2 AND NOT d.delegated THEN d.envelope ELSE NULL END AS envelope,
+    CASE WHEN d.id=$2 AND d.delegated THEN d.envelope ELSE NULL END AS delegated_envelope,
+    d.delegated,v.id AS vault_id,v.epoch
     FROM tf_devices d JOIN tf_vaults v ON d.subject=v.subject WHERE d.subject=$1";
 
 #[derive(Deserialize)]
@@ -45,6 +79,8 @@ pub struct Register {
     version: String,
     public_key: String,
     device_secret: String,
+    #[serde(default)]
+    managed_v1: bool,
     recovery_hash: Option<String>,
     envelope: Option<String>,
 }
@@ -66,32 +102,47 @@ fn check_envelope(s: &str) -> Result<()> {
 
 async fn device(conn: &mut PgConnection, subject: &str, id: Uuid) -> Result<Json<Device>> {
     let q = format!("{SELECT} AND d.id=$2");
-    Ok(Json(
-        sqlx::query_as(&q)
-            .bind(subject)
-            .bind(id)
-            .fetch_one(conn)
-            .await?,
-    ))
+    let mut device: Device = sqlx::query_as(&q)
+        .bind(subject)
+        .bind(id)
+        .fetch_one(&mut *conn)
+        .await?;
+    if termferry_web::managed_enabled() {
+        device.managed_public = termferry_web::managed_public();
+        device.managed_ready = termferry_web::managed_ready(conn, subject).await?;
+    }
+    Ok(Json(device))
 }
 
 pub async fn own(State(app): State<App>, Extension(s): Extension<Session>) -> Result<Json<Device>> {
-    let mut conn = app.db.acquire().await?;
-    device(&mut conn, &s.subject, s.device()?).await
+    let id = s.device()?;
+    // Promotion invalidates old pending sessions. Serialize with promotion,
+    // then revalidate the binding before exposing any key material.
+    let (mut tx, _) = locked(&app, &s).await?;
+    let result = device(&mut tx, &s.subject, id).await?;
+    tx.commit().await?;
+    Ok(result)
 }
+
 pub async fn list(
     State(app): State<App>,
     Extension(s): Extension<Session>,
 ) -> Result<Json<Vec<Device>>> {
     s.management()?;
+    // Listing is metadata-only. Envelopes are read from /devices/me.
     let q = format!("{SELECT} ORDER BY d.last_active DESC,d.id");
-    Ok(Json(
-        sqlx::query_as(&q)
-            .bind(&s.subject)
-            .bind(s.device_id)
-            .fetch_all(&app.db)
-            .await?,
-    ))
+    let mut devices: Vec<Device> = sqlx::query_as(&q)
+        .bind(&s.subject)
+        .bind(Option::<Uuid>::None)
+        .fetch_all(&app.db)
+        .await?;
+    if termferry_web::managed_enabled() {
+        let ready = termferry_web::managed_ready(&mut *app.db.acquire().await?, &s.subject).await?;
+        for d in &mut devices {
+            d.managed_ready = ready;
+        }
+    }
+    Ok(Json(devices))
 }
 
 // One lock order across initial registration, approval, sync, and revocation.
@@ -159,40 +210,87 @@ pub async fn register(
             sqlx::Error::RowNotFound => Error(StatusCode::FORBIDDEN, "bootstrap_disabled"),
             e => e.into(),
         })?;
+    // Only a new login can turn a pending registration into a trusted one.
+    // Never assume freshness from a request flag or the client clock.
+    let fresh: bool = sqlx::query_scalar(
+        "SELECT device_id IS NULL AND COALESCE(authenticated_at>now()-interval '5 minutes',false)
+         FROM tf_sessions WHERE id=$1 AND kind='desktop' AND subject=$2
+         AND device_id IS NOT DISTINCT FROM $3 AND expires_at>now() FOR UPDATE",
+    )
+    .bind(s.id)
+    .bind(&s.subject)
+    .bind(s.device_id)
+    .fetch_one(&mut *tx)
+    .await?;
     let hash = digest(&q.device_secret);
-    let envelope = if created {
-        let data = q.envelope.as_deref().ok_or(INVALID)?;
-        check_envelope(data)?;
-        Some(data)
+    let existing: Option<(String, String, String, bool)> = sqlx::query_as(
+        "SELECT status,public_key,secret_hash,delegated FROM tf_devices
+         WHERE id=$1 AND subject=$2 FOR UPDATE",
+    )
+    .bind(q.id)
+    .bind(&s.subject)
+    .fetch_optional(&mut *tx)
+    .await?;
+    if let Some((status, public, secret, delegated)) = &existing
+        && (status == "revoked"
+            || public != &q.public_key
+            || !equal(secret, &hash)
+            || (*delegated && !q.managed_v1))
+    {
+        return Err(FORBIDDEN);
+    }
+    let eligible = fresh
+        && q.managed_v1
+        && !created
+        && existing
+            .as_ref()
+            .is_none_or(|(status, ..)| status == "pending");
+    let delegated = if eligible && termferry_web::managed_enabled() {
+        termferry_web::device_envelope(&mut tx, &s.subject, &q.public_key)
+            .await
+            .map_err(|_| Error(StatusCode::SERVICE_UNAVAILABLE, "delegation_unavailable"))?
     } else {
         None
     };
-    let result=sqlx::query(
-        "INSERT INTO tf_devices(id,subject,name,platform,arch,version,public_key,secret_hash,status,envelope)
-        VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)
+    let envelope = if created {
+        Some(q.envelope.as_deref().ok_or(INVALID)?)
+    } else {
+        delegated.as_deref()
+    };
+    if let Some(data) = envelope {
+        check_envelope(data)?;
+    }
+    if existing.is_some() && delegated.is_some() {
+        // This transaction owns the account lock and the fresh login is still
+        // unbound. A pending token must not inherit the upgraded device's trust.
+        sqlx::query("DELETE FROM tf_sessions WHERE subject=$1 AND device_id=$2")
+            .bind(&s.subject)
+            .bind(q.id)
+            .execute(&mut *tx)
+            .await?;
+    }
+    let result = sqlx::query(
+        "INSERT INTO tf_devices(id,subject,name,platform,arch,version,public_key,secret_hash,status,envelope,delegated)
+        VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)
         ON CONFLICT(id) DO UPDATE SET last_active=now(),platform=EXCLUDED.platform,
-        arch=EXCLUDED.arch,version=EXCLUDED.version,requested_at=now()
+        arch=EXCLUDED.arch,version=EXCLUDED.version,requested_at=now(),
+        status=CASE WHEN EXCLUDED.delegated THEN 'trusted' ELSE tf_devices.status END,
+        envelope=COALESCE(EXCLUDED.envelope, tf_devices.envelope),
+        delegated=(tf_devices.delegated OR EXCLUDED.delegated)
         WHERE tf_devices.subject=EXCLUDED.subject AND tf_devices.secret_hash=EXCLUDED.secret_hash
         AND tf_devices.public_key=EXCLUDED.public_key AND tf_devices.status<>'revoked'")
         .bind(q.id).bind(&s.subject).bind(&q.name).bind(&q.platform).bind(&q.arch).bind(&q.version)
-        .bind(&q.public_key).bind(hash).bind(if created {"trusted"}else{"pending"}).bind(envelope)
-        .execute(&mut *tx).await?;
+        .bind(&q.public_key).bind(hash).bind(if envelope.is_some() {"trusted"}else{"pending"}).bind(envelope)
+        .bind(delegated.is_some()).execute(&mut *tx).await?;
     if result.rows_affected() != 1 {
         return Err(FORBIDDEN);
     }
-    let affected = sqlx::query(
-        "UPDATE tf_sessions SET device_id=$1 WHERE id=$2 AND subject=$3
-        AND (device_id IS NULL OR device_id=$1) AND expires_at>now()",
-    )
-    .bind(q.id)
-    .bind(s.id)
-    .bind(&s.subject)
-    .execute(&mut *tx)
-    .await?
-    .rows_affected();
-    if affected != 1 {
-        return Err(FORBIDDEN);
-    }
+    sqlx::query("UPDATE tf_sessions SET device_id=$1,managed_v1=$2 WHERE id=$3")
+        .bind(q.id)
+        .bind(q.managed_v1)
+        .bind(s.id)
+        .execute(&mut *tx)
+        .await?;
     let output = device(&mut tx, &s.subject, q.id).await?;
     tx.commit().await?;
     Ok(output)
@@ -213,6 +311,48 @@ pub struct Rename {
     name: String,
 }
 
+#[derive(Deserialize)]
+pub struct Provision {
+    envelope: String,
+}
+
+// Delegated desktops may read/write records but never distribute their records
+// key as a vault master. Only an existing master holder can bootstrap delegation.
+async fn require_master(conn: &mut PgConnection, s: &Session) -> Result<()> {
+    sqlx::query(
+        "SELECT id FROM tf_devices WHERE id=$1 AND subject=$2
+        AND status='trusted' AND NOT delegated FOR UPDATE",
+    )
+    .bind(s.device()?)
+    .bind(&s.subject)
+    .fetch_one(conn)
+    .await?;
+    Ok(())
+}
+
+pub async fn provision(
+    State(app): State<App>,
+    Extension(s): Extension<Session>,
+    Json(q): Json<Provision>,
+) -> Result<StatusCode> {
+    s.desktop()?;
+    s.management()?;
+    if !termferry_web::managed_enabled() {
+        return Err(FORBIDDEN);
+    }
+    check_envelope(&q.envelope)?;
+    let (mut tx, _) = locked(&app, &s).await?;
+    require_master(&mut tx, &s).await?;
+    if termferry_web::managed_ready(&mut tx, &s.subject).await? {
+        return Err(crate::CONFLICT);
+    }
+    termferry_web::provision(&mut tx, &s.subject, &q.envelope)
+        .await
+        .map_err(|_| INVALID)?;
+    tx.commit().await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
 pub async fn approve(
     State(app): State<App>,
     Extension(s): Extension<Session>,
@@ -223,8 +363,9 @@ pub async fn approve(
     s.management()?;
     check_envelope(&q.envelope)?;
     let (mut tx, _) = locked(&app, &s).await?;
+    require_master(&mut tx, &s).await?;
     sqlx::query(
-        "UPDATE tf_devices SET status='trusted',envelope=$4
+        "UPDATE tf_devices SET status='trusted',delegated=false,envelope=$4
         WHERE id=$1 AND subject=$2 AND public_key=$3 AND status='pending'
         AND requested_at > now()-interval '15 minutes' RETURNING id",
     )
@@ -256,8 +397,17 @@ pub async fn recover(
     if !equal(&known, &digest(&q.proof)) {
         return Err(FORBIDDEN);
     }
-    sqlx::query("UPDATE tf_devices SET status='trusted',envelope=$3
-        WHERE id=$1 AND subject=$2 AND status='pending' AND requested_at>now()-interval '15 minutes' RETURNING id")
+    // An older pending or delegated session must not inherit access to a
+    // freshly recovered master envelope.
+    sqlx::query("DELETE FROM tf_sessions WHERE subject=$1 AND device_id=$2 AND id<>$3")
+        .bind(&s.subject)
+        .bind(id)
+        .bind(s.id)
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query("UPDATE tf_devices SET status='trusted',envelope=$3,delegated=false
+        WHERE id=$1 AND subject=$2 AND ((status='pending' AND requested_at>now()-interval '15 minutes')
+        OR (status='trusted' AND delegated)) RETURNING id")
         .bind(id).bind(&s.subject).bind(q.envelope).fetch_one(&mut *tx).await?;
     tx.commit().await?;
     Ok(StatusCode::NO_CONTENT)
@@ -270,7 +420,7 @@ pub async fn revoke(
 ) -> Result<StatusCode> {
     s.management()?;
     let (mut tx, _) = locked(&app, &s).await?;
-    sqlx::query("UPDATE tf_devices SET status='revoked',envelope=NULL WHERE id=$1 AND subject=$2 RETURNING id")
+    sqlx::query("UPDATE tf_devices SET status='revoked',envelope=NULL,delegated=false WHERE id=$1 AND subject=$2 RETURNING id")
         .bind(id).bind(&s.subject).fetch_one(&mut *tx).await?;
     sqlx::query("DELETE FROM tf_sessions WHERE device_id=$1 AND subject=$2")
         .bind(id)

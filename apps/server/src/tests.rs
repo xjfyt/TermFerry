@@ -108,6 +108,7 @@ async fn paired_devices_share_an_ordered_log_and_revoke_immediately(pool: PgPool
     let epoch = a["epoch"].as_str().unwrap();
     let pull = format!("{changes}?epoch={epoch}");
     request(&r, &two, &pull, None, 403).await;
+    request(&r, &two, "/v1/sync-summary", None, 403).await;
     let approve = format!("/v1/devices/{b_id}/approve");
     let proof = json!({"public_key":b["public_key"],"envelope":URL_SAFE_NO_PAD.encode([2;80])});
     request(&r, &one, &approve, Some(proof.clone()), 204).await;
@@ -121,6 +122,10 @@ async fn paired_devices_share_an_ordered_log_and_revoke_immediately(pool: PgPool
     );
     assert_eq!(initial, replay);
     assert_eq!(initial["revision"], 1);
+    assert_eq!(
+        request(&r, &one, "/v1/sync-summary", None, 200).await["records"],
+        1
+    );
     op["ciphertext"] = json!("mismatch");
     request(&r, &one, &changes, Some(op.clone()), 409).await;
     op["operation_id"] = json!(Uuid::new_v4());
@@ -134,6 +139,10 @@ async fn paired_devices_share_an_ordered_log_and_revoke_immediately(pool: PgPool
     let snap = request(&r, &one, &changes.replace("changes", "snapshot"), None, 200).await;
     assert_eq!(snap["changes"].as_array().unwrap().len(), 1);
     assert_eq!(snap["changes"][0]["deleted"], true);
+    assert_eq!(
+        request(&r, &one, "/v1/sync-summary", None, 200).await["records"],
+        0
+    );
     request(
         &r,
         &two,
@@ -159,6 +168,17 @@ async fn web_cookies_need_csrf_and_correct_origin(pool: PgPool) {
     let app = App::new(pool, config()).unwrap();
     let token = session(&app, "web").await;
     let r = router(app, "unused");
+    let summary = HttpRequest::get("/v1/sync-summary")
+        .header(header::COOKIE, format!("tf_session={token}"))
+        .body(Body::empty())
+        .unwrap();
+    let response = r.clone().oneshot(summary).await.unwrap();
+    assert_eq!(response.status().as_u16(), 200);
+    let body = to_bytes(response.into_body(), 1024).await.unwrap();
+    assert_eq!(
+        serde_json::from_slice::<Value>(&body).unwrap(),
+        json!({"records":0,"last_sync":null})
+    );
     for (origin, csrf, status) in [
         ("https://wrong.example.org", "csrf-fixture", 403),
         ("https://console.example.org", "wrong", 403),
@@ -183,6 +203,7 @@ async fn web_cookies_need_csrf_and_correct_origin(pool: PgPool) {
 async fn bootstrap_is_explicit_and_recovery_does_not_accept_invalid_proofs(pool: PgPool) {
     let mut cfg = config();
     cfg.bootstrap = false;
+    termferry_web::migrate(&pool).await.unwrap();
     let server = App::new(pool.clone(), cfg).unwrap();
     let one = session(&server, "desktop").await;
     let two = session(&server, "desktop").await;
@@ -263,4 +284,124 @@ async fn snapshot_uses_a_stable_watermark_across_concurrent_writes(pool: PgPool)
     .await;
     let restored = request(&r, &one, &snapshot, None, 200).await;
     assert_eq!(restored["epoch"], new_epoch.to_string());
+}
+
+#[sqlx::test]
+#[ignore = "requires isolated PostgreSQL with CREATEDB"]
+async fn managed_enrollment_is_opt_in_and_never_reuses_a_pending_session(pool: PgPool) {
+    use termferry_record_crypto::{public, random, seal, unseal};
+    termferry_web::migrate(&pool).await.unwrap();
+    let app = App::new(pool.clone(), config()).unwrap();
+    let owner = session(&app, "desktop").await;
+    let old = session(&app, "desktop").await;
+    let r = router(app.clone(), "unused");
+    let a = request(&r, &owner, "/v1/devices", Some(registration(1)), 200).await;
+    assert_eq!(a["delegated"], false);
+    assert!(a["delegated_envelope"].is_null());
+    let secret = random();
+    let mut b = registration(2);
+    b["public_key"] = json!(public(&secret));
+    b["managed_v1"] = json!(true);
+    let pending = request(&r, &old, "/v1/devices", Some(b.clone()), 200).await;
+    assert_eq!(pending["status"], "pending");
+    let managed = "/v1/devices/managed";
+    request(
+        &r,
+        &old,
+        managed,
+        Some(json!({"envelope":b["envelope"]})),
+        403,
+    )
+    .await;
+    if !termferry_web::managed_enabled() {
+        // No ambient key, no automatic escalation even with the capability.
+        request(
+            &r,
+            &owner,
+            managed,
+            Some(json!({"envelope":b["envelope"]})),
+            403,
+        )
+        .await;
+        assert!(a["managed_public"].is_null());
+        return;
+    }
+
+    let records = random();
+    let envelope = seal(a["managed_public"].as_str().unwrap(), &records).unwrap();
+    let provision = json!({"envelope":envelope});
+    request(&r, &owner, managed, Some(provision.clone()), 204).await;
+    request(&r, &owner, managed, Some(provision.clone()), 409).await;
+    assert_eq!(
+        request(&r, &old, "/v1/devices", Some(b.clone()), 200).await["status"],
+        "pending"
+    );
+    let mut stale = b.clone();
+    stale["device_secret"] = json!(URL_SAFE_NO_PAD.encode([8; 32]));
+    let new = session(&app, "desktop").await;
+    request(&r, &new, "/v1/devices", Some(stale), 403).await;
+    let accepted = request(&r, &new, "/v1/devices", Some(b.clone()), 200).await;
+    assert_eq!(accepted["status"], "trusted");
+    assert_eq!(accepted["managed_ready"], true);
+    assert_eq!(accepted["delegated"], true);
+    assert!(accepted["envelope"].is_null());
+    assert_eq!(
+        unseal(&secret, accepted["delegated_envelope"].as_str().unwrap()).unwrap(),
+        records
+    );
+    request(&r, &old, "/v1/devices/me", None, 401).await;
+    request(&r, &new, managed, Some(provision), 403).await;
+    let relogin = session(&app, "desktop").await;
+    let mut legacy = b.clone();
+    legacy.as_object_mut().unwrap().remove("managed_v1");
+    request(&r, &relogin, "/v1/devices", Some(legacy), 403).await;
+    request(&r, &relogin, "/v1/devices", Some(b.clone()), 200).await;
+    let current = request(&r, &relogin, "/v1/devices/me", None, 200).await;
+    assert_eq!(
+        current["delegated_envelope"],
+        accepted["delegated_envelope"]
+    );
+    assert!(current["envelope"].is_null());
+
+    let third = session(&app, "desktop").await;
+    let c = request(&r, &third, "/v1/devices", Some(registration(3)), 200).await;
+    assert_eq!(c["status"], "pending");
+    let path = format!("/v1/devices/{}/approve", c["id"].as_str().unwrap());
+    let approval = json!({"public_key":c["public_key"],"envelope":b["envelope"]});
+    request(&r, &new, &path, Some(approval.clone()), 403).await;
+    request(&r, &owner, &path, Some(approval), 204).await;
+
+    let id = b["id"].as_str().unwrap();
+    let recovery = json!({"proof":"recovery-fixture","envelope":b["envelope"]});
+    request(
+        &r,
+        &new,
+        &format!("/v1/devices/{id}/recover"),
+        Some(recovery),
+        204,
+    )
+    .await;
+    request(&r, &relogin, "/v1/devices/me", None, 401).await;
+    let recovered = request(&r, &new, "/v1/devices/me", None, 200).await;
+    assert_eq!(recovered["delegated"], false);
+    assert_eq!(recovered["envelope"], b["envelope"]);
+    assert!(recovered["delegated_envelope"].is_null());
+    request(
+        &r,
+        &owner,
+        &format!("/v1/devices/{id}/revoke"),
+        Some(json!({})),
+        204,
+    )
+    .await;
+    let rejected = session(&app, "desktop").await;
+    request(&r, &rejected, "/v1/devices", Some(b), 403).await;
+
+    let fresh = session(&app, "desktop").await;
+    let mut d = registration(4);
+    d["public_key"] = json!(public(&random()));
+    d["managed_v1"] = json!(true);
+    let enrolled = request(&r, &fresh, "/v1/devices", Some(d), 200).await;
+    assert_eq!(enrolled["delegated"], true);
+    assert_eq!(enrolled["status"], "trusted");
 }

@@ -22,6 +22,7 @@
 | `TF_OIDC_DESKTOP_SUBJECT` | 可选。默认与 Web 主体相同。两个应用签发的 `sub` 不同时，在部署前独立验证同一人并显式设置 |
 | `TF_WEB_CLIENT_ID`、`TF_WEB_CLIENT_SECRET` | 必填。Web 机密应用，提供 Token 端点的表单方式客户端认证 |
 | `TF_DESKTOP_CLIENT_ID` | 必填。桌面公开应用，允许带 PKCE S256 的授权码流程，不向桌面发送客户端 secret |
+| `TF_MANAGED_KEY` | 可选。仅 API 持有的独立托管密钥，启用后允许登录即同步与全量网页授权。请先阅读[托管模式](../04-modules/03-sync.md) |
 | `TF_ALLOW_BOOTSTRAP` | 默认 false。仅初始化空库时临时设为 true，可信首台设备完成注册后立即恢复 false |
 | `TF_BIND` | 开发默认 `127.0.0.1:8080`。容器仅在内部网络监听，外部通过反向代理 |
 | `TF_CONSOLE_DIR` | 默认 `apps/console/dist`，相对于运行目录。必须只含编译出的公开静态资源 |

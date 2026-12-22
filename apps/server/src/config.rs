@@ -34,6 +34,9 @@ pub fn trusted_url(s: &str) -> bool {
 
 impl Config {
     pub fn load() -> Result<Self> {
+        if env::var("TF_MANAGED_KEY").is_ok_and(|value| !value.is_empty()) {
+            ensure!(termferry_web::managed_enabled(), "Invalid TF_MANAGED_KEY");
+        }
         let public_url = required("TF_PUBLIC_URL")?.trim_end_matches('/').to_owned();
         let issuer = required("TF_OIDC_ISSUER")?;
         let discovery = env::var("TF_OIDC_DISCOVERY_URL").unwrap_or_else(|_| {
