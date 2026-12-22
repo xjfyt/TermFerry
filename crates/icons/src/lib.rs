@@ -36,6 +36,16 @@ fn artwork(slug: &str) -> (u32, &'static [u8]) {
     }
 }
 
+/// A single-colour silhouette for terminal tabs.
+pub fn symbol(slug: &str, size: f32, color: gpui_kit::Rgba) -> impl gpui_kit::IntoElement {
+    let (_, bytes) = artwork(slug);
+    svg()
+        .data(bytes)
+        .size(px(size))
+        .flex_shrink_0()
+        .text_color(color)
+}
+
 /// Render the operating-system badge at a given logical size, e.g. 20 or 40 px.
 /// An unknown or empty slug never implies Linux or a successful OS probe.
 pub fn badge(slug: &str, size: f32) -> Div {

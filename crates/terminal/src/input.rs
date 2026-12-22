@@ -1,6 +1,6 @@
 //! Keyboard escape sequences, native composition and selection routing.
 use super::*;
-use alacritty_terminal::index::Line;
+use alacritty_terminal::{index::Line, term::cell::Flags};
 use std::ops::Range;
 use unicode_width::UnicodeWidthStr;
 
@@ -98,6 +98,41 @@ fn key_sequence(key: &str, m: Modifiers, app: bool, backspace: Option<u8>) -> Op
     Some(out)
 }
 
+fn click_selection(
+    term: &Term<Responses>,
+    point: GridPoint,
+    side: Side,
+    count: usize,
+    block: bool,
+) -> Selection {
+    let kind = match count {
+        2 => SelectionType::Semantic,
+        3.. => SelectionType::Lines,
+        _ if block => SelectionType::Block,
+        _ => SelectionType::Simple,
+    };
+    let mut point = point;
+    if kind == SelectionType::Semantic
+        && point.column.0 > 0
+        && term.grid()[point].flags.contains(Flags::WIDE_CHAR_SPACER)
+    {
+        point.column -= 1;
+    }
+    let cell = &term.grid()[point];
+    // Searching from a separator would span both adjacent words. Keep
+    // Alacritty's matching-pair behavior when clicking a bracket.
+    if kind == SelectionType::Semantic
+        && term.semantic_escape_chars().contains(cell.c)
+        && !"()[]{}<>".contains(cell.c)
+        && !cell.flags.contains(Flags::LEADING_WIDE_CHAR_SPACER)
+    {
+        let mut selection = Selection::new(SelectionType::Simple, point, Side::Left);
+        selection.include_all();
+        return selection;
+    }
+    Selection::new(kind, point, side)
+}
+
 impl Terminal {
     pub fn select_all(&mut self, cx: &mut Context<Self>) {
         let start = GridPoint::new(self.term.topmost_line(), Column(0));
@@ -184,7 +219,7 @@ impl Terminal {
     fn location(&self, p: Point<Pixels>) -> (usize, usize, Side) {
         let x = f32::from(p.x - self.surface.left()) / self.cell_w;
         let y = f32::from(p.y - self.surface.top()) / self.cell_h;
-        let side = if x.fract() >= 0.5 {
+        let side = if x >= self.term.columns() as f32 || x.fract() >= 0.5 {
             Side::Right
         } else {
             Side::Left
@@ -198,13 +233,50 @@ impl Terminal {
 
     fn grid_location(&self, p: Point<Pixels>) -> (GridPoint, Side) {
         let (x, y, side) = self.location(p);
-        (
-            GridPoint::new(
-                Line(y as i32 - self.term.grid().display_offset() as i32),
-                Column(x),
-            ),
-            side,
-        )
+        let point = GridPoint::new(
+            Line(y as i32 - self.term.grid().display_offset() as i32),
+            Column(x),
+        );
+        // The two cells of a wide character form one selectable glyph.
+        let flags = self.term.grid()[point].flags;
+        let side = if flags.contains(Flags::WIDE_CHAR) {
+            Side::Left
+        } else if flags.contains(Flags::WIDE_CHAR_SPACER) {
+            Side::Right
+        } else {
+            side
+        };
+        (point, side)
+    }
+
+    fn extend_selection(&mut self, position: Point<Pixels>) {
+        let (point, side) = self.grid_location(position);
+        if let Some(selection) = &mut self.term.selection {
+            selection.update(point, side);
+        }
+    }
+
+    // The div only receives mouse moves inside its hitbox. While dragging,
+    // continue selecting history when the pointer rests above/below the grid.
+    fn drag_edge(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let p = window.mouse_position();
+        if self.viewport.contains(&p) || self.term.selection.is_none() {
+            return;
+        }
+        let distance = if p.y < self.viewport.top() {
+            self.viewport.top() - p.y
+        } else if p.y > self.viewport.bottom() {
+            self.viewport.bottom() - p.y
+        } else {
+            px(0.)
+        };
+        if distance != px(0.) {
+            let lines = (f32::from(distance) / self.cell_h).clamp(-6., 6.);
+            self.term
+                .scroll_display(Scroll::Delta((lines.signum() + lines.trunc()) as i32));
+        }
+        self.extend_selection(p);
+        cx.notify();
     }
 
     fn mouse_mode(&self, m: Modifiers) -> bool {
@@ -253,14 +325,23 @@ impl Terminal {
             self.report_mouse(button, e.position, e.modifiers, false);
         } else if e.button == MouseButton::Left {
             let (point, side) = self.grid_location(e.position);
-            self.selecting = true;
-            let kind = match e.click_count {
-                2 => SelectionType::Semantic,
-                3.. => SelectionType::Lines,
-                _ if e.modifiers.alt => SelectionType::Block,
-                _ => SelectionType::Simple,
-            };
-            self.term.selection = Some(Selection::new(kind, point, side));
+            self.term.selection = Some(click_selection(
+                &self.term,
+                point,
+                side,
+                e.click_count,
+                e.modifiers.alt,
+            ));
+            self.selection_drag = Some(cx.spawn_in(window, async move |this, cx| {
+                loop {
+                    cx.background_executor()
+                        .timer(Duration::from_millis(50))
+                        .await;
+                    if this.update_in(cx, Self::drag_edge).is_err() {
+                        break;
+                    }
+                }
+            }));
         } else if e.button == MouseButton::Right && self.copy_on_select {
             self.read_paste(cx);
         }
@@ -268,22 +349,30 @@ impl Terminal {
     }
 
     pub(super) fn release(&mut self, e: &MouseUpEvent, _: &mut Window, cx: &mut Context<Self>) {
-        if self.selecting && self.copy_on_select && e.button == MouseButton::Left {
-            self.copy_selection(cx);
+        if e.button == MouseButton::Left && self.selection_drag.take().is_some() {
+            if !self.viewport.contains(&e.position) {
+                self.extend_selection(e.position);
+            }
+            if self.copy_on_select {
+                self.copy_selection(cx);
+            }
+            cx.notify();
         }
-        self.selecting = false;
-        if let Some(button) = self.mouse_button.take() {
+        if let Some(button) = self.mouse_button
+            && matches!(
+                (e.button, button),
+                (MouseButton::Left, 0) | (MouseButton::Middle, 1) | (MouseButton::Right, 2)
+            )
+        {
+            self.mouse_button = None;
+            self.last_motion = None;
             self.report_mouse(button, e.position, e.modifiers, true);
         }
-        cx.notify();
     }
 
     pub(super) fn motion(&mut self, e: &MouseMoveEvent, _: &mut Window, cx: &mut Context<Self>) {
-        if self.selecting && e.dragging() {
-            let (point, side) = self.grid_location(e.position);
-            if let Some(s) = self.term.selection.as_mut() {
-                s.update(point, side)
-            }
+        if self.selection_drag.is_some() && e.dragging() {
+            self.extend_selection(e.position);
             cx.notify();
         } else if self.mouse_mode(e.modifiers)
             && (self.term.mode().contains(TermMode::MOUSE_MOTION)
@@ -334,6 +423,9 @@ impl Terminal {
             }
         } else {
             self.term.scroll_display(Scroll::Delta(delta));
+            if self.selection_drag.is_some() {
+                self.extend_selection(e.position);
+            }
         }
         cx.stop_propagation();
         cx.notify();
@@ -455,6 +547,26 @@ impl EntityInputHandler for Terminal {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[::core::prelude::v1::test]
+    fn select_words_and_wrapped_logical_lines() {
+        let (mut term, _) =
+            super::super::grid_tests::replay("状态：db-01.local\r\nnext".as_bytes(), 10);
+        let mut select = |line, col, clicks| {
+            term.selection = Some(click_selection(
+                &term,
+                GridPoint::new(Line(line), Column(col)),
+                Side::Left,
+                clicks,
+                false,
+            ));
+            term.selection_to_string().unwrap()
+        };
+        assert_eq!(select(0, 1, 2), "状态");
+        assert_eq!(select(0, 4, 2), "：");
+        assert_eq!(select(0, 5, 2), "：");
+        assert_eq!(select(1, 1, 2), "db-01.local");
+        assert_eq!(select(1, 1, 3), "状态：db-01.local\n");
+    }
     #[::core::prelude::v1::test]
     fn unicode_offsets_preserve_surrogates() {
         let s = "中😃A";

@@ -50,12 +50,14 @@ pub struct Terminal {
     focus_subscriptions: Vec<Subscription>,
     family: SharedString,
     font_size: f32,
+    viewport: Bounds<Pixels>,
     surface: Bounds<Pixels>,
     cell_w: f32,
     cell_h: f32,
     marked: String,
     ime_selection: std::ops::Range<usize>,
-    selecting: bool,
+    selection_drag: Option<Task<()>>,
+    corner_radius: f32,
     mouse_button: Option<u8>,
     last_motion: Option<(usize, usize)>,
     scroll_fraction: f32,
@@ -98,11 +100,7 @@ impl Terminal {
         let theme = Rc::new(Cell::new(paint::theme(&prefs.theme)));
         let bell_pending = Rc::new(Cell::new(false));
         let term = Term::new(
-            Config {
-                scrolling_history: prefs.scrollback,
-                osc52: Osc52::Disabled,
-                ..Default::default()
-            },
+            terminal_config(prefs.scrollback),
             &TermSize::new(80, 24),
             Responses {
                 tx: connection.input.clone(),
@@ -181,12 +179,14 @@ impl Terminal {
             focus_subscriptions: Vec::new(),
             family: prefs.font.into(),
             font_size: f32::from(prefs.font_size),
+            viewport: Bounds::default(),
             surface: Bounds::default(),
             cell_w: 8.,
             cell_h: 20.,
             marked: String::new(),
             ime_selection: 0..0,
-            selecting: false,
+            selection_drag: None,
+            corner_radius: 0.,
             mouse_button: None,
             last_motion: None,
             scroll_fraction: 0.,
@@ -207,11 +207,7 @@ impl Terminal {
     }
 
     pub fn apply_preferences(&mut self, p: &termferry_model::Preferences, cx: &mut Context<Self>) {
-        self.term.set_options(Config {
-            scrolling_history: p.scrollback.min(1_000_000),
-            osc52: Osc52::Disabled,
-            ..Default::default()
-        });
+        self.term.set_options(terminal_config(p.scrollback));
         self.zh = p.zh;
         self.copy_on_select = p.copy_on_select;
         self.option_as_meta = p.option_as_meta;
@@ -234,9 +230,19 @@ impl Terminal {
     /// Local display operation only. Never send shell commands or keyboard input.
     pub fn clear_buffer(&mut self, cx: &mut Context<Self>) {
         clear_grid(&mut self.term);
-        self.selecting = false;
+        self.selection_drag = None;
         self.scroll_fraction = 0.;
         cx.notify();
+    }
+
+    /// GPUI content masks are rectangular. Match the enclosing panel's radius
+    /// on the terminal background and the two optional bottom bars as well.
+    pub fn set_corner_radius(&mut self, radius: f32, cx: &mut Context<Self>) {
+        let radius = radius.max(0.);
+        if self.corner_radius != radius {
+            self.corner_radius = radius;
+            cx.notify();
+        }
     }
 
     pub fn set_theme(&mut self, name: &str, cx: &mut Context<Self>) {
@@ -357,10 +363,20 @@ impl Terminal {
             return;
         }
         self.focus_subscriptions
+            .push(cx.observe_window_activation(window, |this, w, cx| {
+                if this.focus.is_focused(w) {
+                    if !w.is_window_active() {
+                        this.selection_drag = None;
+                        this.mouse_button = None;
+                    }
+                    cx.notify();
+                }
+            }));
+        self.focus_subscriptions
             .push(cx.on_blur(&self.focus, window, |this, _, cx| {
                 this.marked.clear();
                 this.ime_selection = 0..0;
-                this.selecting = false;
+                this.selection_drag = None;
                 this.mouse_button = None;
                 if this.term.mode().contains(TermMode::FOCUS_IN_OUT) {
                     this.send(b"\x1b[O".to_vec())
@@ -387,6 +403,19 @@ impl Terminal {
             _ => None,
         }
     }
+}
+
+fn terminal_config(scrollback: usize) -> Config {
+    // Keep dots, slashes, underscores and hyphens inside hostnames and paths.
+    let mut config = Config {
+        scrolling_history: scrollback.min(1_000_000),
+        osc52: Osc52::Disabled,
+        ..Default::default()
+    };
+    config
+        .semantic_escape_chars
+        .push_str("=;，。；：！？、（）【】《》“”‘’");
+    config
 }
 
 fn clear_grid(t: &mut Term<Responses>) {
@@ -430,6 +459,7 @@ impl Render for Terminal {
             .overflow_hidden()
             .key_context("Terminal")
             .track_focus(&self.focus)
+            .rounded(px(self.corner_radius))
             .bg(rgb(self.theme.get().background))
             .on_key_down(cx.listener(Self::on_key))
             .child(
@@ -446,6 +476,8 @@ impl Render for Terminal {
                     .on_mouse_up(MouseButton::Right, cx.listener(Self::release))
                     .on_mouse_up(MouseButton::Middle, cx.listener(Self::release))
                     .on_mouse_up_out(MouseButton::Left, cx.listener(Self::release))
+                    .on_mouse_up_out(MouseButton::Middle, cx.listener(Self::release))
+                    .on_mouse_up_out(MouseButton::Right, cx.listener(Self::release))
                     .on_mouse_move(cx.listener(Self::motion))
                     .on_scroll(cx.listener(Self::wheel))
                     .child(
@@ -482,6 +514,7 @@ impl Render for Terminal {
                     .items_center()
                     .gap_3()
                     .p_2()
+                    .rounded_b(px(self.corner_radius))
                     .bg(rgb(0x2e3246))
                     .text_color(rgb(0xf6d195))
                     .text_sm()
@@ -521,6 +554,7 @@ impl Render for Terminal {
                 div()
                     .p_2()
                     .text_sm()
+                    .rounded_b(px(self.corner_radius))
                     .bg(rgb(0x252a3a))
                     .text_color(rgb(0xd2d8e8))
                     .child(status),
@@ -542,10 +576,7 @@ mod grid_tests {
     pub(super) fn replay(bytes: &[u8], cols: usize) -> (Term<Responses>, Receiver<Command>) {
         let (tx, rx) = async_channel::bounded(8);
         let mut t = Term::new(
-            Config {
-                osc52: Osc52::Disabled,
-                ..Default::default()
-            },
+            terminal_config(40_000),
             &TermSize::new(cols, 4),
             Responses {
                 tx,

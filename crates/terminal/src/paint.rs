@@ -188,7 +188,10 @@ struct Span {
 
 impl Terminal {
     pub(super) fn measure(&mut self, bounds: Bounds<Pixels>, window: &mut Window) {
-        if bounds.size.width <= px(18.) || bounds.size.height <= px(24.) {
+        const INSET_X: f32 = 12.;
+        const INSET_Y: f32 = 6.;
+        self.viewport = bounds;
+        if bounds.size.width <= px(2. * INSET_X) || bounds.size.height <= px(2. * INSET_Y) {
             return;
         }
         let font = font(self.family.clone());
@@ -198,22 +201,24 @@ impl Terminal {
             .map(f32::from)
             .unwrap_or(self.font_size * 0.62)
             .max(4.);
-        self.cell_h = (self.font_size * 1.4).round();
-        let cols = ((f32::from(bounds.size.width) - 16.) / self.cell_w)
+        // Preserve fractional line height in the grid, pointer and IME geometry.
+        // Only the PTY's window-size response needs whole physical dimensions.
+        self.cell_h = self.font_size * 1.26;
+        let cols = ((f32::from(bounds.size.width) - 2. * INSET_X) / self.cell_w)
             .floor()
             .clamp(2., 1000.) as usize;
-        let rows = ((f32::from(bounds.size.height) - 12.) / self.cell_h)
+        let rows = ((f32::from(bounds.size.height) - 2. * INSET_Y) / self.cell_h)
             .floor()
             .clamp(1., 800.) as usize;
         self.surface = Bounds::new(
-            point(bounds.left() + px(8.), bounds.top() + px(6.)),
+            point(bounds.left() + px(INSET_X), bounds.top() + px(INSET_Y)),
             size(px(cols as f32 * self.cell_w), px(rows as f32 * self.cell_h)),
         );
         self.area.set(WindowSize {
             num_lines: rows as u16,
             num_cols: cols as u16,
             cell_width: self.cell_w.round() as u16,
-            cell_height: self.cell_h as u16,
+            cell_height: self.cell_h.round() as u16,
         });
         if cols != self.term.columns() || rows != self.term.screen_lines() {
             self.term.resize(TermSize::new(cols, rows));
@@ -275,8 +280,8 @@ impl Terminal {
         let mut spans: Vec<Span> = Vec::new();
         let mut backgrounds: Vec<(usize, usize, usize, u32)> = Vec::new();
         let mut lines = Vec::new();
-        let focus = self.focus.is_focused(window);
-        let mut cursor_rect = None;
+        let focus = self.focus.is_focused(window) && window.is_window_active();
+        let mut cursor_quad = None;
         for item in content.display_iter {
             let f = item.cell.flags;
             if f.intersects(Flags::WIDE_CHAR_SPACER | Flags::LEADING_WIDE_CHAR_SPACER) {
@@ -316,19 +321,27 @@ impl Terminal {
             if item.point == content.cursor.point && !self.exited && self.marked.is_empty() {
                 match content.cursor.shape {
                     CursorShape::Hidden => {}
-                    CursorShape::Block if focus => {
+                    _ if !focus => {
+                        cursor_quad = Some(outline(bounds, rgb(theme.cursor), Default::default()));
+                    }
+                    CursorShape::Block => {
                         fg = theme.background;
                         bg = theme.cursor;
                     }
                     CursorShape::Beam => {
-                        cursor_rect =
-                            Some(Bounds::new(bounds.origin, size(px(2.), bounds.size.height)))
+                        cursor_quad = Some(fill(
+                            Bounds::new(bounds.origin, size(px(2.), bounds.size.height)),
+                            rgb(theme.cursor),
+                        ));
                     }
                     _ => {
-                        cursor_rect = Some(Bounds::new(
-                            point(bounds.left(), bounds.bottom() - px(2.)),
-                            size(bounds.size.width, px(2.)),
-                        ))
+                        cursor_quad = Some(fill(
+                            Bounds::new(
+                                point(bounds.left(), bounds.bottom() - px(2.)),
+                                size(bounds.size.width, px(2.)),
+                            ),
+                            rgb(theme.cursor),
+                        ));
                     }
                 }
             }
@@ -412,8 +425,8 @@ impl Terminal {
         for (bounds, color) in lines {
             window.paint_quad(fill(bounds, rgb(color)))
         }
-        if let Some(rect) = cursor_rect {
-            window.paint_quad(fill(rect, rgb(theme.cursor)))
+        if let Some(quad) = cursor_quad {
+            window.paint_quad(quad);
         }
         if !self.marked.is_empty() && focus {
             let p = self.cursor_position();
@@ -446,16 +459,19 @@ impl Terminal {
             let h = f32::from(self.surface.size.height);
             let thumb = (ratio * h).max(14.).min(h);
             let t = 1. - grid.display_offset() as f32 / self.term.history_size().max(1) as f32;
-            window.paint_quad(fill(
-                Bounds::new(
-                    point(
-                        self.surface.right() + px(2.),
-                        self.surface.top() + px(t * (h - thumb)),
+            window.paint_quad(
+                fill(
+                    Bounds::new(
+                        point(
+                            self.viewport.right() - px(7.),
+                            self.surface.top() + px(t * (h - thumb)),
+                        ),
+                        size(px(3.), px(thumb)),
                     ),
-                    size(px(3.), px(thumb)),
-                ),
-                rgb(0x65748d),
-            ));
+                    rgba((theme.foreground << 8) | if focus { 0x8c } else { 0x59 }),
+                )
+                .corner_radii(px(1.5)),
+            );
         }
     }
 }
