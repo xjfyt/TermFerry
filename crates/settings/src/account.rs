@@ -5,7 +5,7 @@ fn code_box(value: &str) -> Div {
     div()
         .rounded_md()
         .p_3()
-        .bg(rgb(0x181c2a))
+        .bg(rgb(0x151821))
         .text_color(rgb(SUCCESS))
         .font_family(default_font())
         .text_size(px(13.))
@@ -77,7 +77,7 @@ impl Settings {
     pub(super) fn account(&self, status: &Status, cx: &Context<Self>) -> Div {
         if self.store.is_ephemeral() {
             return card()
-                .child(title(self.t("临时保险库", "Temporary vault")))
+                .child(title(self.t("临时模式", "Temporary mode")))
                 .child(caption(self.t(
                     "请允许 TermFerry 访问系统密钥库并重新启动，再登录使用云同步。",
                     "Enable system keychain access and restart TermFerry before signing in.",
@@ -223,7 +223,7 @@ impl Settings {
         }
         detail.child(card().child(title(self.t("恢复码","Recovery code")))
             .child(caption(self.t("请离线保管。若所有可信设备和恢复码都丢失，重新登录也无法解密数据。",
-                "Keep an offline copy. Sign-in alone cannot decrypt a vault if all trusted devices and the recovery code are lost.")))
+                "Keep an offline copy. Sign-in alone cannot decrypt your data if all trusted devices and the recovery code are lost.")))
             .child(row().child(button(cx,"show-code",self.t("查看恢复码","Show recovery code"),RAISED,
                 |s,_,_|s.to_confirm=Some(Action::Reveal)))))
     }
@@ -355,16 +355,16 @@ impl Settings {
         let warning=match action {
             Action::Approve(d)=>{
                 view=view.child(title(d.name.clone())).child(code_box(&d.pairing_code));
-                self.t("请与新设备上的配对码核对。一致才可继续。这会授予保险库访问权。",
-                    "Verify this exact pairing code on the new device. Approval grants vault access.")
+                self.t("请与新设备上的配对码核对。一致才可继续。批准后，新设备将能解密同步数据。",
+                    "Verify this exact pairing code on the new device. Approval allows the device to decrypt synced data.")
             }
             Action::Revoke(d)=>{
                 view=view.child(title(d.name.clone())).child(code_box(&d.pairing_code));
                 self.t("停止此设备后续同步。已下载的凭据仍可使用，如有需要请在服务器轮换密钥。",
                     "Stop further sync. Downloaded credentials remain usable. Rotate keys on affected servers if needed.")
             }
-            Action::Reveal=>self.t("恢复码可以解锁保险库。请停止共享屏幕，并在私密环境下查看。",
-                "The recovery code can unlock the vault. Stop screen sharing before revealing it."),
+            Action::Reveal=>self.t("恢复码可以解锁加密数据。请停止共享屏幕，并在私密环境下查看。",
+                "The recovery code can unlock encrypted data. Stop screen sharing before revealing it."),
             Action::ToggleSecrets(true)=>self.t("允许本机加密上传身份、密码和可导出的密钥。其它受信设备可以解密这些信息。",
                 "Upload encrypted credentials, passwords and exportable keys. Other trusted devices can decrypt them."),
             Action::ToggleSecrets(false)=>self.t("关闭后不再上传本机凭据。已上传的副本仍会保留，本机仍可接收其它设备同步的凭据。",
@@ -374,8 +374,8 @@ impl Settings {
             } else {
                 self.t("以服务器版本替换本机修改，包括删除操作。","Replace local edits with the remote version, including deletions.")
             },
-            Action::Logout=>self.t("停止同步并退出登录，本机的保险库记录将保留。",
-                "Stop sync and sign out. Local vault records will remain."),
+            Action::Logout=>self.t("停止同步并退出登录，本地数据将保留。",
+                "Stop sync and sign out. Local data will remain."),
             Action::Publish(t)|Action::Withdraw(t)=>{
                 view=view.child(title(t.label.clone())).child(t.address()).child(caption(t.group.clone()))
                     .child(code_box(&t.fingerprint))

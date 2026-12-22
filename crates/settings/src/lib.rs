@@ -5,11 +5,12 @@ mod web;
 
 use anyhow::Result;
 use gpui_kit::{
-    Context, Div, Entity, EventEmitter, FontWeight, Stateful, Window,
+    Animation, AnimationExt, Context, Div, Entity, EventEmitter, FontWeight, Stateful, Window,
+    assets::IconName as Icon,
     component::input::{Input, InputContentType, InputState},
     div,
     prelude::*,
-    px, rgb,
+    px, rgb, svg,
 };
 use std::time::Duration;
 use termferry_model::{Preferences as LocalPrefs, Record, RecordData};
@@ -129,12 +130,16 @@ impl Drop for Settings {
     }
 }
 
-const TEXT: u32 = 0xeff1fb;
-const MUTED: u32 = 0xa4acc5;
+const BG: u32 = 0x151821;
+const SIDE: u32 = 0x1c202c;
+const CARD: u32 = 0x242a39;
+const EDGE: u32 = 0x303747;
+const TEXT: u32 = 0xe8edf7;
+const MUTED: u32 = 0x99a6bf;
 const SUCCESS: u32 = 0x80e1c6;
 const DANGER: u32 = 0xff9ca6;
-const RAISED: u32 = 0x3c4256;
-const PRIMARY: u32 = 0x176ec6;
+const RAISED: u32 = 0x343d50;
+const PRIMARY: u32 = 0x307cf3;
 const ALERT: u32 = 0x873747;
 
 fn row() -> Div {
@@ -149,9 +154,12 @@ fn card() -> Div {
     column()
         .w_full()
         .flex_shrink_0()
-        .bg(rgb(0x282c3e))
-        .p_4()
-        .rounded_lg()
+        .bg(rgb(CARD))
+        .border_1()
+        .border_color(rgb(EDGE))
+        .p(px(20.))
+        .gap(px(14.))
+        .rounded(px(13.))
 }
 
 fn caption(text: impl Into<String>) -> Div {
@@ -182,21 +190,21 @@ fn button(
     action: impl Fn(&mut Settings, &mut Window, &mut Context<Settings>) + 'static,
 ) -> Stateful<Div> {
     let hovered = match color {
-        PRIMARY => 0x2683df,
+        PRIMARY => 0x468bfa,
         ALERT => 0xa44352,
-        _ => 0x4a5168,
+        _ => 0x414c65,
     };
     let id: String = id.into();
     div()
         .id(id)
         .bg(rgb(color))
-        .text_color(rgb(TEXT))
+        .text_color(rgb(if color == PRIMARY { 0xffffff } else { TEXT }))
         .text_size(px(13.))
         .font_weight(FontWeight::MEDIUM)
         .cursor_pointer()
         .px_3()
-        .py_2()
-        .rounded_md()
+        .py(px(7.))
+        .rounded(px(8.))
         .flex_shrink_0()
         .hover(move |s| s.bg(rgb(hovered)))
         .child(label)
@@ -283,8 +291,8 @@ impl Settings {
         } else {
             self.show(
                 self.t(
-                    "保存失败，请检查本地保险库。",
-                    "Could not save. Check your local vault.",
+                    "保存失败，请检查本地数据。",
+                    "Could not save. Check local storage.",
                 ),
                 true,
             );
@@ -391,36 +399,99 @@ impl Settings {
     fn general(&self, cx: &Context<Self>) -> Div {
         let zh = self.zh;
         let r = self.reconnect;
-        let language = card().child(title(self.t("界面语言", "Language"))).child(
+        let language = card().child(
             row()
-                .child(button(
-                    cx,
-                    "lang-zh",
-                    "简体中文",
-                    if zh { PRIMARY } else { RAISED },
-                    |s, _, cx| s.save(true, cx),
-                ))
-                .child(button(
-                    cx,
-                    "lang-en",
-                    "English",
-                    if zh { RAISED } else { PRIMARY },
-                    |s, _, cx| s.save(false, cx),
-                )),
+                .justify_between()
+                .child(title(self.t("界面语言", "Language")))
+                .child(
+                    row()
+                        .bg(rgb(SIDE))
+                        .p(px(3.))
+                        .rounded(px(10.))
+                        .gap(px(2.))
+                        .child(button(
+                            cx,
+                            "lang-zh",
+                            "简体中文",
+                            if zh { RAISED } else { SIDE },
+                            |s, _, cx| s.save(true, cx),
+                        ))
+                        .child(button(
+                            cx,
+                            "lang-en",
+                            "English",
+                            if zh { SIDE } else { RAISED },
+                            |s, _, cx| s.save(false, cx),
+                        )),
+                ),
         );
-        let mut choices = row().child(caption(self.t("配色", "Colors")));
-        for (name, label) in [
-            ("dark", self.t("深夜", "Midnight")),
-            ("forest", self.t("森林", "Forest")),
-            ("paper", self.t("纸张", "Paper")),
+        let mut choices = row().gap_3();
+        for (name, label, paper, ink, accent) in [
+            (
+                "dark",
+                self.t("深夜", "Midnight"),
+                0x161a29,
+                0xdfe6f5,
+                0x94dba5,
+            ),
+            (
+                "forest",
+                self.t("森林", "Forest"),
+                0x101f20,
+                0xd4eee1,
+                0x7dd595,
+            ),
+            (
+                "paper",
+                self.t("纸张", "Paper"),
+                0xfaf7ef,
+                0x292e3b,
+                0x286a48,
+            ),
         ] {
-            choices = choices.child(button(
-                cx,
-                name,
-                label,
-                if self.theme == name { PRIMARY } else { RAISED },
-                move |s, _, _| s.theme = name.to_owned(),
-            ));
+            let selected = self.theme == name;
+            choices = choices.child(
+                column()
+                    .id(name)
+                    .flex_1()
+                    .cursor_pointer()
+                    .rounded(px(10.))
+                    .p_2()
+                    .gap_2()
+                    .bg(rgb(SIDE))
+                    .border_1()
+                    .border_color(rgb(if selected { PRIMARY } else { EDGE }))
+                    .hover(|el| el.border_color(rgb(0x629cfc)))
+                    .child(
+                        column()
+                            .p_2()
+                            .gap_1()
+                            .bg(rgb(paper))
+                            .rounded(px(6.))
+                            .font_family(default_font())
+                            .text_size(px(12.))
+                            .child(div().text_color(rgb(accent)).child("$ pwd"))
+                            .child(div().text_color(rgb(ink)).truncate().child("/home/dev")),
+                    )
+                    .child(
+                        row()
+                            .px_1()
+                            .justify_between()
+                            .child(div().text_size(px(13.)).child(label))
+                            .when(selected, |el| {
+                                el.child(
+                                    svg()
+                                        .path(Icon::CircleCheck.path())
+                                        .size(px(15.))
+                                        .text_color(rgb(0x73adff)),
+                                )
+                            }),
+                    )
+                    .on_click(cx.listener(move |s, _, _, cx| {
+                        s.theme = name.to_owned();
+                        cx.notify();
+                    })),
+            );
         }
         let (bg, fg) = match self.theme.as_str() {
             "forest" => (0x101f20, 0x7dd595),
@@ -430,17 +501,31 @@ impl Settings {
         let terminal = card()
             .child(title(self.t("终端", "Terminal")))
             .child(choices)
-            .child(field(self.t("等宽字体", "Monospace font"), &self.font))
             .child(
                 row()
-                    .child(caption(self.t("字号", "Font size")))
-                    .child(button(cx, "smaller", "−", RAISED, |s, _, _| {
-                        s.size = (s.size - 1).max(9)
-                    }))
-                    .child(self.size.to_string())
-                    .child(button(cx, "larger", "＋", RAISED, |s, _, _| {
-                        s.size = (s.size + 1).min(36)
-                    })),
+                    .items_end()
+                    .gap_4()
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .child(field(self.t("等宽字体", "Monospace font"), &self.font)),
+                    )
+                    .child(
+                        column()
+                            .gap_1()
+                            .child(caption(self.t("字号", "Font size")))
+                            .child(
+                                row()
+                                    .child(button(cx, "smaller", "−", RAISED, |s, _, _| {
+                                        s.size = (s.size - 1).max(9)
+                                    }))
+                                    .child(self.size.to_string())
+                                    .child(button(cx, "larger", "＋", RAISED, |s, _, _| {
+                                        s.size = (s.size + 1).min(36)
+                                    })),
+                            ),
+                    ),
             )
             .child(
                 div()
@@ -451,10 +536,21 @@ impl Settings {
                     .font_family(self.font.read(cx).value())
                     .text_size(px(f32::from(self.size)))
                     .truncate()
-                    .child("dev@TermFerry ~ $ pwd"),
+                    .child("dev@TermFerry ~ $ pwd")
+                    .with_animation(
+                        (
+                            "palette",
+                            self.theme.bytes().next().unwrap_or_default() as usize,
+                        ),
+                        Animation::new(Duration::from_millis(140)),
+                        |el, t| el.opacity(0.6 + 0.4 * t),
+                    ),
             )
             .child(
                 row()
+                    .pt_3()
+                    .border_t_1()
+                    .border_color(rgb(RAISED))
                     .justify_between()
                     .child(self.t("网络中断后自动重连", "Reconnect after network loss"))
                     .child(button(
@@ -475,6 +571,7 @@ impl Settings {
             )))
             .child(
                 row()
+                    .justify_end()
                     .child(button(
                         cx,
                         "save-pref",
@@ -503,65 +600,144 @@ impl Settings {
 impl Render for Settings {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let status = self.store.status();
-        let mut bar = row().flex_wrap().flex_shrink_0();
-        for (id, tab, label) in [
-            ("general", Tab::General, self.t("常规", "General")),
-            ("account", Tab::Sync, self.t("账户与同步", "Account & sync")),
-            ("devices", Tab::Devices, self.t("设备", "Devices")),
-            ("web", Tab::Web, "Web SSH"),
+        let mut bar = row().flex_wrap().gap_2().flex_shrink_0();
+        for (id, tab, icon, label) in [
+            (
+                "general",
+                Tab::General,
+                Icon::SlidersHorizontal,
+                self.t("常规", "General"),
+            ),
+            (
+                "account",
+                Tab::Sync,
+                Icon::Cloud,
+                self.t("账户与同步", "Account & sync"),
+            ),
+            (
+                "devices",
+                Tab::Devices,
+                Icon::Monitor,
+                self.t("设备", "Devices"),
+            ),
+            ("web", Tab::Web, Icon::Globe, "Web SSH"),
         ] {
-            bar = bar.child(button(
-                cx,
-                id,
-                label,
-                if self.tab == tab { PRIMARY } else { RAISED },
-                move |s, w, cx| s.switch(tab, w, cx),
-            ));
+            let selected = self.tab == tab;
+            let ink = if selected { 0x8abdff } else { MUTED };
+            bar = bar.child(
+                row()
+                    .id(id)
+                    .px_3()
+                    .py_2()
+                    .cursor_pointer()
+                    .rounded(px(8.))
+                    .text_color(rgb(ink))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_size(px(13.))
+                    .bg(rgb(if selected { 0x233958 } else { SIDE }))
+                    .hover(|el| el.bg(rgb(0x2b3c54)).text_color(rgb(TEXT)))
+                    .child(svg().path(icon.path()).size(px(16.)).text_color(rgb(ink)))
+                    .child(label)
+                    .on_click(cx.listener(move |s, _, w, cx| {
+                        s.switch(tab, w, cx);
+                        cx.notify();
+                    })),
+            );
         }
-        let mut page = column()
-            .size_full()
-            .p_4()
-            .bg(rgb(0x1c2031))
-            .text_color(rgb(TEXT))
-            .text_size(px(14.))
+        let header = column()
+            .w_full()
+            .bg(rgb(SIDE))
+            .flex_shrink_0()
+            .px_4()
+            .py_3()
+            .border_b_1()
+            .border_color(rgb(EDGE))
             .child(
                 row()
+                    .w_full()
+                    .mx_auto()
+                    .max_w(px(760.))
                     .justify_between()
-                    .flex_shrink_0()
+                    .child(bar)
                     .child(
-                        div()
-                            .text_size(px(21.))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child(self.t("设置", "Settings")),
-                    )
-                    .child(button(
-                        cx,
-                        "settings-close",
-                        self.t("关闭", "Close"),
-                        RAISED,
-                        |_, _, cx| cx.emit(Event::Close),
-                    )),
-            )
-            .child(bar);
+                        row()
+                            .id("settings-close")
+                            .p_2()
+                            .rounded_md()
+                            .cursor_pointer()
+                            .hover(|el| el.bg(rgb(RAISED)))
+                            .child(
+                                svg()
+                                    .path(Icon::X.path())
+                                    .size(px(17.))
+                                    .text_color(rgb(TEXT)),
+                            )
+                            .on_click(cx.listener(|_, _, _, cx| cx.emit(Event::Close))),
+                    ),
+            );
+        let page = column()
+            .size_full()
+            .gap_0()
+            .bg(rgb(BG))
+            .text_color(rgb(TEXT))
+            .text_size(px(14.))
+            .child(header);
+        let mut content = column()
+            .w_full()
+            .mx_auto()
+            .max_w(px(760.))
+            .py_5()
+            .gap_4()
+            .child(
+                div()
+                    .text_size(px(21.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(match self.tab {
+                        Tab::General => self.t("常规设置", "General settings"),
+                        Tab::Sync => self.t("账户与同步", "Account & sync"),
+                        Tab::Devices => self.t("设备管理", "Device management"),
+                        Tab::Web => self.t("网页连接", "Web SSH access"),
+                    }),
+            );
         if let Some((text, err)) = &self.message {
-            page = page.child(caption(text.clone()).text_color(rgb(if *err {
-                DANGER
-            } else {
-                SUCCESS
-            })));
+            content = content.child(
+                caption(text.clone())
+                    .p_3()
+                    .rounded_md()
+                    .bg(rgb(if *err { 0x392831 } else { 0x1c3537 }))
+                    .text_color(rgb(if *err { DANGER } else { SUCCESS })),
+            );
         }
         let body = if let Some(label) = self.busy {
-            card().child(label).child(row().child(button(
-                cx,
-                "abort",
-                self.t("取消等待", "Stop waiting"),
-                RAISED,
-                |s, _, _| {
-                    if let Some(handle) = &s.abort {
-                        handle.abort();
-                    }
-                },
-            )))
+            card()
+                .child(
+                    row()
+                        .child(
+                            div()
+                                .size(px(9.))
+                                .rounded_full()
+                                .bg(rgb(PRIMARY))
+                                .with_animation(
+                                    "waiting",
+                                    Animation::new(Duration::from_millis(1100)).repeat(),
+                                    |el, t| {
+                                        el.opacity(0.45 + 0.55 * (t * std::f32::consts::PI).sin())
+                                    },
+                                ),
+                        )
+                        .child(label),
+                )
+                .child(row().child(button(
+                    cx,
+                    "abort",
+                    self.t("取消等待", "Stop waiting"),
+                    RAISED,
+                    |s, _, _| {
+                        if let Some(handle) = &s.abort {
+                            handle.abort();
+                        }
+                    },
+                )))
         } else if let Some(next) = &self.to_confirm {
             self.confirmation(next, cx)
         } else if let Some(code) = &self.revealed {
@@ -594,7 +770,12 @@ impl Render for Settings {
                 .flex_1()
                 .min_h_0()
                 .overflow_y_scroll()
-                .child(div().mx_auto().max_w(px(760.)).child(body)),
+                .px_4()
+                .child(content.child(body).with_animation(
+                    ("settings-tab", self.tab as usize),
+                    Animation::new(Duration::from_millis(160)),
+                    |el, t| el.opacity(0.5 + 0.5 * t).top(px(5. * (1. - t) * (1. - t))),
+                )),
         )
     }
 }

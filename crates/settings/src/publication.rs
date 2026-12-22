@@ -68,8 +68,8 @@ impl Settings {
         page = page.child(title(self.t("本机主机", "Local hosts")));
         if local.is_empty() {
             return page.child(caption(self.t(
-                "先在保险库中添加主机，并完成 SSH 指纹确认。",
-                "Add a host to your vault and verify its SSH fingerprint first.",
+                "请先在连接管理中添加主机并确认 SSH 指纹。",
+                "Add a host in Connections and verify its SSH fingerprint first.",
             )));
         }
         for target in local {
