@@ -1,0 +1,64 @@
+name: termferry
+
+x-process: &process
+  restart: unless-stopped
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  tmpfs: ["/tmp:rw,nosuid,nodev,noexec,size=32m"]
+  stop_grace_period: 15s
+
+services:
+  server:
+    <<: *process
+    image: termferry-server:${TF_TAG:-local}
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile
+      target: server
+    environment:
+      DATABASE_URL: ${DATABASE_URL:?Set DATABASE_URL}
+      TF_PUBLIC_URL: ${TF_PUBLIC_URL:?Set TF_PUBLIC_URL}
+      TF_OIDC_ISSUER: ${TF_OIDC_ISSUER:?Set TF_OIDC_ISSUER}
+      TF_OIDC_SUBJECT: ${TF_OIDC_SUBJECT:?Set TF_OIDC_SUBJECT}
+      TF_WEB_CLIENT_ID: ${TF_WEB_CLIENT_ID:?Set TF_WEB_CLIENT_ID}
+      TF_WEB_CLIENT_SECRET: ${TF_WEB_CLIENT_SECRET:?Set TF_WEB_CLIENT_SECRET}
+      TF_DESKTOP_CLIENT_ID: ${TF_DESKTOP_CLIENT_ID:?Set TF_DESKTOP_CLIENT_ID}
+      TF_ALLOW_BOOTSTRAP: ${TF_ALLOW_BOOTSTRAP:-false}
+      TF_GATEWAY_SECRET: ${TF_GATEWAY_SECRET:?Set TF_GATEWAY_SECRET}
+      TF_MIGRATION_DATABASE_URL:
+      TF_OIDC_DISCOVERY_URL:
+      TF_OIDC_DESKTOP_SUBJECT:
+  gateway:
+    <<: *process
+    image: termferry-gateway:${TF_TAG:-local}
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile
+      target: gateway
+    depends_on:
+      server:
+        condition: service_healthy
+    environment:
+      TF_GATEWAY_ORIGIN: ${TF_PUBLIC_URL}
+      TF_GATEWAY_API: http://server:8080
+      TF_GATEWAY_SECRET: ${TF_GATEWAY_SECRET}
+      TF_GATEWAY_IDLE_SECS: ${TF_GATEWAY_IDLE_SECS:-900}
+      TF_GATEWAY_MAX_SESSIONS: ${TF_GATEWAY_MAX_SESSIONS:-16}
+    volumes:
+      - type: bind
+        source: ./secrets/gateway
+        target: /run/secrets
+        read_only: true
+        bind:
+          create_host_path: false
+  proxy:
+    image: nginx:stable-alpine
+    restart: unless-stopped
+    depends_on:
+      server:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:${TF_HTTP_PORT:-9080}:8080"
+    volumes:
+      - ./nginx.conf:/etc/nginx/nginx.conf:ro
