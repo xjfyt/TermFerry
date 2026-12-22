@@ -11,11 +11,10 @@
 从仓库根运行。使用 rustup 提供的 Rust 1.100.1 和原生工具链。macOS 需要完整 Xcode 与 Metal 编译工具，Windows 需要对应架构的 MSVC、Windows SDK 与 fxc，Ubuntu 依赖见 [Linux 准备脚本](../../packaging/ubuntu.sh)。Web 控制台使用 Node 24 和 npm。桌面不需要 Node。
 
 ```sh
-cargo run --locked -p termferry-desktop -- --temporary
 cargo run --locked -p termferry-desktop
 ```
 
-第一条只在内存中保存资料，第二条使用本地持久存储。请按需选择一条。首次连接测试服务器时，先通过受信渠道核对指纹。用完后断开会话、停止转发，关闭窗口。默认本地数据和凭据清理边界见[同步说明](../04-modules/03-sync.md)。
+桌面端使用本地持久存储。需要隔离联调时，请将 `TERMFERRY_HOME` 指向专用目录。此目录和对应的系统密钥库条目会保留。首次连接测试服务器时，先通过受信渠道核对指纹。用完后断开会话、停止转发，关闭窗口。默认本地数据和凭据清理边界见[同步说明](../04-modules/03-sync.md)。
 
 ## 二、服务端与控制台
 
