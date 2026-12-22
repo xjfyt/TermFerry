@@ -161,12 +161,6 @@ impl Monitor {
     }
 
     fn rates(&self, title: &'static str, first: Series, second: Series, labels: [&str; 2]) -> Div {
-        let peak = self
-            .history
-            .iter()
-            .flat_map(|m| [first(m), second(m)])
-            .flatten()
-            .fold(1., f64::max);
         let latest = self.latest().unwrap_or_default();
         let rate = |label: &str, value: Option<f64>, color: u32| {
             let text = value.map_or_else(|| "—".to_owned(), |v| format!("{}/s", capacity(v)));
@@ -182,17 +176,25 @@ impl Monitor {
                     .child(rate(labels[0], first(&latest), ACCENT))
                     .child(rate(labels[1], second(&latest), MINT)),
             )
+            .child(self.rate_plot(first, second))
+    }
+
+    pub(super) fn rate_plot(&self, first: Series, second: Series) -> Div {
+        let peak = self
+            .history
+            .iter()
+            .flat_map(|m| [first(m), second(m)])
+            .flatten()
+            .fold(1., f64::max);
+        div()
+            .relative()
+            .h(px(32.))
+            .child(self.plot(first, peak, ACCENT))
             .child(
                 div()
-                    .relative()
-                    .h(px(32.))
-                    .child(self.plot(first, peak, ACCENT))
-                    .child(
-                        div()
-                            .absolute()
-                            .inset_0()
-                            .child(self.plot(second, peak, MINT)),
-                    ),
+                    .absolute()
+                    .inset_0()
+                    .child(self.plot(second, peak, MINT)),
             )
     }
 
