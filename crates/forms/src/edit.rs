@@ -152,6 +152,7 @@ impl Draft {
                     _ => return Err(mismatch),
                 };
                 d.auth = i.kind;
+                d.initial_auth = i.kind;
                 values.extend([
                     ("label", label),
                     ("username", i.username),
@@ -218,14 +219,10 @@ impl Draft {
             if field == focus {
                 input.update(cx, |input, cx| input.focus(window, cx));
             }
+            d.initial.insert(field, input.read(cx).value());
             cx.subscribe(&input, |panel, _, event: &InputEvent, cx| {
-                if matches!(event, InputEvent::Change)
-                    && let Some(d) = &mut panel.draft
-                {
-                    d.dirty = true;
-                    panel.discard = false;
-                    panel.confirm = None;
-                    cx.notify();
+                if matches!(event, InputEvent::Change) {
+                    panel.changed(cx);
                 }
             })
             .detach();
@@ -242,24 +239,61 @@ impl Draft {
                     .rows(rows)
                     .default_value(value)
             });
-            {
-                cx.subscribe(&body, |panel, _, evt: &InputEvent, cx| {
-                    if matches!(evt, InputEvent::Change) {
-                        if let Some(d) = &mut panel.draft {
-                            d.preview = None;
-                            d.dirty = true;
-                        }
-                        panel.discard = false;
-                        panel.confirm = None;
-                        cx.notify();
+            d.initial.insert("body", body.read(cx).value());
+            cx.subscribe(&body, |panel, _, evt: &InputEvent, cx| {
+                if matches!(evt, InputEvent::Change) {
+                    if let Some(d) = &mut panel.draft {
+                        d.preview = None;
                     }
-                })
-                .detach();
-            }
+                    panel.changed(cx);
+                }
+            })
+            .detach();
             body
         });
         d.original = original;
         Ok(d)
+    }
+
+    // Compare with the initial controls so undo, reselecting the same item and
+    // closing the inline editor do not leave a spurious discard prompt.
+    pub(super) fn refresh_dirty(&mut self, cx: &App) {
+        let old = self.original.as_ref().map(|r| &r.data);
+        let defaults = Host::default();
+        let host = match old {
+            Some(Data::Host(h)) => h,
+            _ => &defaults,
+        };
+        let (kind, target) = match old {
+            Some(Data::Forward(f)) => (f.kind, f.host_id.as_str()),
+            _ => (ForwardKind::default(), ""),
+        };
+        self.dirty = self.inline
+            || !self.key.is_empty()
+            || (self.auth != self.initial_auth && !self.fields.contains_key("address"))
+            || self.kind != kind
+            || self.host.as_deref().unwrap_or_default() != target
+            || self.group != self.base.group_id
+            || self.identity != self.base.identity_id
+            || self.base.os_icon != host.os_icon
+            || self.base.backspace != host.backspace
+            || self.base.theme != host.theme
+            || self.base.jump_id != host.jump_id
+            || self.base.startup_snippet_id != host.startup_snippet_id
+            || self.fields.iter().any(|(id, input)| {
+                // Masked inputs start empty. Check lengths before allocating
+                // text so dirty tracking never copies a typed secret.
+                let initial = &self.initial[id];
+                let field = input.read(cx);
+                field.text().len() != initial.len()
+                    || (!initial.is_empty() && field.value() != *initial)
+            })
+            || self.body.as_ref().is_some_and(|body| {
+                let initial = &self.initial["body"];
+                let field = body.read(cx);
+                field.text().len() != initial.len()
+                    || (!initial.is_empty() && field.value() != *initial)
+            });
     }
 
     pub fn body_text(&self, cx: &App) -> String {
@@ -636,7 +670,6 @@ impl Panel {
                     return;
                 }
                 if let Some(text) = value {
-                    d.dirty = true;
                     match use_for {
                         FileUse::Identity => d.key = text,
                         FileUse::KeyPath => {
@@ -651,6 +684,7 @@ impl Panel {
                             }
                         }
                     }
+                    panel.changed(cx);
                 } else {
                     panel.feedback = Some((
                         panel
@@ -661,8 +695,8 @@ impl Panel {
                             .to_owned(),
                         true,
                     ));
+                    cx.notify();
                 }
-                cx.notify();
             });
         })
         .detach();

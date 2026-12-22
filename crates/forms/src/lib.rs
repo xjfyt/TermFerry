@@ -82,9 +82,11 @@ struct Draft {
     original: Option<Record>,
     base: Host,
     dirty: bool,
+    initial: HashMap<&'static str, SharedString>,
     fields: HashMap<&'static str, Entity<InputState>>,
     body: Option<Entity<TextareaState>>,
     auth: AuthKind,
+    initial_auth: AuthKind,
     kind: ForwardKind,
     group: Option<String>,
     identity: Option<String>,
@@ -103,6 +105,9 @@ pub struct Panel {
     active: Vec<String>,
     logs: Vec<(String, String)>,
     search: Entity<InputState>,
+    list: bool,
+    reverse: bool,
+    searching: bool,
     confirm: Option<Record>,
     discard: bool,
     feedback: Option<(String, bool)>,
@@ -126,6 +131,9 @@ impl Panel {
             store,
             zh,
             search,
+            list: false,
+            reverse: false,
+            searching: false,
             active: vec![],
             logs: vec![],
             draft: None,
@@ -148,6 +156,7 @@ impl Panel {
         if matches!(self.page, Page::Host(None))
             && let Some(draft) = &mut self.draft
         {
+            draft.base.group_id = group_id.clone();
             draft.group = group_id;
             cx.notify();
         }
@@ -188,6 +197,73 @@ impl Panel {
         self.draft.as_ref().is_some_and(|d| d.dirty)
     }
 
+    pub fn focus_search(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if matches!(self.page, Page::Host(_) | Page::Group(_) | Page::Import)
+            || self.confirm.is_some()
+            || self.discard
+        {
+            return;
+        }
+        self.searching = true;
+        self.search.update(cx, |s, cx| {
+            s.focus(w, cx);
+            s.select_all(w, cx)
+        });
+        cx.notify()
+    }
+
+    pub fn is_composing(&self, cx: &App) -> bool {
+        self.search.read(cx).is_composing()
+            || self.draft.as_ref().is_some_and(|d| {
+                d.fields.values().any(|field| field.read(cx).is_composing())
+                    || d.body
+                        .as_ref()
+                        .is_some_and(|body| body.read(cx).is_composing())
+            })
+    }
+
+    /// Give the input method first refusal, then dismiss one layer.
+    pub fn escape(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if self.is_composing(cx) {
+            return;
+        }
+        if self.searching && self.search.focus_handle(cx).is_focused(w) {
+            self.searching = false;
+            self.search.update(cx, |s, cx| s.set_value("", w, cx));
+            cx.notify();
+            return;
+        }
+        if self.discard || self.confirm.is_some() {
+            self.discard = false;
+            self.confirm = None;
+            cx.notify();
+        } else if let Some(d) = &mut self.draft {
+            if d.picker.take().is_some() {
+                cx.notify();
+            } else {
+                self.run(Action::Back, w, cx);
+            }
+        } else if self.searching {
+            self.searching = false;
+            self.search
+                .update(cx, |input, cx| input.set_value("", w, cx));
+            cx.notify();
+        } else {
+            cx.emit(Event::Close);
+        }
+    }
+
+    fn changed(&mut self, cx: &mut Context<Self>) {
+        self.confirm = None;
+        self.discard = false;
+        self.feedback = None;
+        if let Some(draft) = &mut self.draft {
+            draft.picker = None;
+            draft.refresh_dirty(cx);
+        }
+        cx.notify();
+    }
+
     fn close_editor(&mut self, cx: &mut Context<Self>) {
         self.draft = None;
         if matches!(self.page, Page::Host(_) | Page::Group(_) | Page::Import) {
@@ -196,6 +272,11 @@ impl Panel {
     }
 
     fn run(&mut self, action: Action, window: &mut Window, cx: &mut Context<Self>) {
+        if !matches!(action, Action::Pick(_))
+            && let Some(d) = &mut self.draft
+        {
+            d.picker = None;
+        }
         self.feedback = None;
         self.discard = false;
         if !matches!(&action, Action::ConfirmRemove(_)) {
@@ -214,6 +295,12 @@ impl Panel {
         cx: &mut Context<Self>,
     ) -> Result<(), &'static str> {
         match action {
+            Action::Edit(_) | Action::Emit(Event::Paste(_)) if self.has_pending_edits() => {
+                return Err(self.t(
+                    "请先保存或取消当前编辑",
+                    "Save or cancel the current edit first",
+                ));
+            }
             Action::Emit(ev) => cx.emit(ev),
             Action::Back if self.has_pending_edits() => self.discard = true,
             Action::Back | Action::Discard => self.close_editor(cx),
@@ -295,7 +382,7 @@ impl Panel {
                 }
                 if let Some(d) = &mut self.draft {
                     d.key = key;
-                    d.dirty = true;
+                    d.refresh_dirty(cx);
                 }
             }
             Action::Commit => {
@@ -310,31 +397,28 @@ impl Panel {
                 let Some(d) = &mut self.draft else {
                     return Ok(());
                 };
-                if !matches!(&action, Action::Pick(_) | Action::Preview) {
-                    d.dirty = true;
-                }
+
                 match action {
-                    Action::Pick(p) => d.picker = (d.picker != Some(p)).then_some(p),
-                    Action::Choose(p, id) => {
-                        match p {
-                            Pick::Group => d.group = id,
-                            Pick::Identity => {
-                                d.identity = id;
-                                d.inline = false;
-                            }
-                            Pick::Host => d.host = id,
-                            Pick::Jump => d.base.jump_id = id,
-                            Pick::Startup => d.base.startup_snippet_id = id,
-                            Pick::Os => d.base.os_icon = id.unwrap_or_default(),
-                            Pick::Backspace => d.base.backspace = id.unwrap_or_default(),
-                            Pick::Theme => d.base.theme = id.unwrap_or_default(),
-                            Pick::Menu => (),
-                        }
-                        d.picker = None;
+                    Action::Pick(p) => {
+                        d.picker = (d.picker != Some(p)).then_some(p);
+                        return Ok(());
                     }
+                    Action::Choose(p, id) => match p {
+                        Pick::Group => d.group = id,
+                        Pick::Identity => {
+                            d.identity = id;
+                            d.inline = false;
+                        }
+                        Pick::Host => d.host = id,
+                        Pick::Jump => d.base.jump_id = id,
+                        Pick::Startup => d.base.startup_snippet_id = id,
+                        Pick::Os => d.base.os_icon = id.unwrap_or_default(),
+                        Pick::Backspace => d.base.backspace = id.unwrap_or_default(),
+                        Pick::Theme => d.base.theme = id.unwrap_or_default(),
+                        Pick::Menu => (),
+                    },
                     Action::ToggleInline => {
                         d.inline = !d.inline;
-                        d.picker = None;
                     }
                     Action::Auth(kind) => d.auth = kind,
                     Action::Kind(kind) => d.kind = kind,
@@ -347,9 +431,11 @@ impl Panel {
                             return Err(self.t("请勿粘贴私钥", "Do not paste a private key here"));
                         }
                         d.preview = Some(edit::Preview::parse(text));
+                        return Ok(());
                     }
                     _ => unreachable!(),
                 }
+                d.refresh_dirty(cx);
             }
         }
         Ok(())
