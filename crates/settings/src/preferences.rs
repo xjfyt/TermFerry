@@ -1,0 +1,709 @@
+use super::*;
+use termferry_model::{TERMINAL_THEMES, terminal_palette};
+
+fn line(label: &'static str, control: impl IntoElement) -> Div {
+    row()
+        .w_full()
+        .justify_between()
+        .min_h(px(28.))
+        .child(label)
+        .child(control)
+}
+
+pub(super) fn switch(
+    cx: &Context<Settings>,
+    id: &'static str,
+    label: &'static str,
+    value: bool,
+    change: impl Fn(&mut Settings, &mut Context<Settings>) + 'static,
+) -> Stateful<Div> {
+    let track = row()
+        .w(px(36.))
+        .h(px(21.))
+        .p(px(2.))
+        .rounded_full()
+        .flex_shrink_0()
+        .bg(rgb(if value { PRIMARY } else { 0x555b70 }))
+        .when(value, |el| el.justify_end())
+        .child(
+            div()
+                .rounded_full()
+                .size(px(17.))
+                .bg(gpui_kit::rgb(0xffffff)),
+        );
+    line(label, track)
+        .id(id)
+        .cursor_pointer()
+        .on_click(cx.listener(move |s, _, _, cx| {
+            change(s, cx);
+            cx.notify()
+        }))
+}
+
+fn toggle(
+    cx: &Context<Settings>,
+    id: &'static str,
+    label: &'static str,
+    value: bool,
+    field: fn(&mut Preferences) -> &mut bool,
+) -> Stateful<Div> {
+    switch(cx, id, label, value, move |s, cx| {
+        s.change(cx, |p| *field(p) = !value);
+    })
+}
+
+#[derive(Clone, Copy)]
+enum Edit {
+    Font,
+    Term,
+    Shell,
+    Keepalive,
+    Scrollback,
+}
+
+impl Edit {
+    fn value(self, p: &Preferences) -> String {
+        match self {
+            Self::Font => p.font.clone(),
+            Self::Shell => p.shell.clone(),
+            Self::Term => p.term.clone(),
+            Self::Keepalive => p.keepalive.to_string(),
+            Self::Scrollback => p.scrollback.to_string(),
+        }
+    }
+
+    fn apply(self, p: &mut Preferences, text: &str) -> Option<()> {
+        match self {
+            Self::Font => {
+                p.font = if text.is_empty() {
+                    default_font().to_owned()
+                } else {
+                    text.to_owned()
+                }
+            }
+            Self::Shell => p.shell = text.to_owned(),
+            Self::Term
+                if !text.is_empty()
+                    && text.len() <= 64
+                    && text
+                        .bytes()
+                        .all(|c| c.is_ascii_alphanumeric() || b"_+-.".contains(&c)) =>
+            {
+                p.term = text.to_owned()
+            }
+            Self::Term => return None,
+            Self::Keepalive => p.keepalive = text.parse::<u64>().ok().filter(|n| *n <= 86400)?,
+            Self::Scrollback => {
+                p.scrollback = text.parse::<usize>().ok().filter(|n| *n <= 1_000_000)?
+            }
+        }
+        Some(())
+    }
+}
+
+impl Settings {
+    fn change(&mut self, cx: &mut Context<Self>, edit: impl FnOnce(&mut Preferences)) -> bool {
+        let mut p = self.pref.clone();
+        edit(&mut p);
+        if p == self.pref {
+            return true;
+        }
+        let result = self
+            .store
+            .put(&Record::new(RecordData::Preferences(p.clone())));
+        if result.is_err() {
+            self.update_local(result, cx);
+            cx.notify();
+            return false;
+        }
+        self.pref = p;
+        self.zh = self.pref.zh;
+        self.message = None;
+        cx.emit(Event::Changed);
+        cx.notify();
+        true
+    }
+
+    pub(super) fn watch_inputs(&self, w: &mut Window, cx: &mut Context<Self>) {
+        for (input, kind) in [
+            (&self.font, Edit::Font),
+            (&self.shell, Edit::Shell),
+            (&self.term, Edit::Term),
+            (&self.keepalive, Edit::Keepalive),
+            (&self.scrollback, Edit::Scrollback),
+        ] {
+            cx.subscribe_in(input, w, move |s, field, ev: &InputEvent, w, cx| {
+                if !matches!(ev, InputEvent::Blur | InputEvent::PressEnter { .. })
+                    || field.read(cx).is_composing()
+                {
+                    return;
+                }
+                let text = field.read(cx).value();
+                let mut next = s.pref.clone();
+                if kind.apply(&mut next, text.trim()).is_some() {
+                    s.change(cx, |p| *p = next);
+                } else {
+                    s.show(
+                        s.t(
+                            "格式或范围不正确，已保留原值。",
+                            "Invalid value. The previous setting was kept.",
+                        ),
+                        true,
+                    );
+                    cx.notify();
+                }
+                let normalized = kind.value(&s.pref);
+                if normalized.as_str() != &*text {
+                    field.update(cx, |state, cx| state.set_value(normalized, w, cx));
+                }
+            })
+            .detach();
+        }
+        cx.subscribe(&self.search, |_, _, ev: &InputEvent, cx| {
+            if matches!(ev, InputEvent::Change) {
+                cx.notify();
+            }
+        })
+        .detach();
+    }
+
+    pub(super) fn terminal(&self, cx: &Context<Self>) -> Div {
+        let p = &self.pref;
+        let behavior = card()
+            .child(title(self.t("终端", "Terminal")))
+            .child(toggle(
+                cx,
+                "reconnect",
+                self.t("自动重连", "Automatically reconnect"),
+                p.reconnect,
+                |p| &mut p.reconnect,
+            ))
+            .child(toggle(
+                cx,
+                "copy-select",
+                self.t(
+                    "选中复制和右键粘贴",
+                    "Copy on select and right-click to paste",
+                ),
+                p.copy_on_select,
+                |p| &mut p.copy_on_select,
+            ))
+            .child(toggle(
+                cx,
+                "bell",
+                self.t("铃声", "Terminal bell"),
+                p.bell,
+                |p| &mut p.bell,
+            ))
+            .when(cfg!(target_os = "macos"), |el| {
+                el.child(toggle(
+                    cx,
+                    "meta",
+                    self.t("将 Option 用作 Meta 键", "Use Option as Meta"),
+                    p.option_as_meta,
+                    |p| &mut p.option_as_meta,
+                ))
+            })
+            .child(toggle(
+                cx,
+                "bright",
+                self.t("粗体文字使用亮色", "Use bright colors for bold text"),
+                p.bright_bold,
+                |p| &mut p.bright_bold,
+            ))
+            .child(line(
+                self.t("终端类型", "Terminal type"),
+                div().w(px(194.)).child(Input::new(&self.term)),
+            ));
+        let typeface = card()
+            .child(title(self.t("字体", "Font")))
+            .child(line(
+                self.t("字体系列", "Font family"),
+                div().w(px(255.)).child(Input::new(&self.font)),
+            ))
+            .child(line(
+                self.t("字号", "Font size"),
+                row()
+                    .child(button(cx, "decrease", "−", RAISED, |s, _, cx| {
+                        s.change(cx, |p| p.font_size = (p.font_size - 1).max(9));
+                    }))
+                    .child(
+                        div()
+                            .w(px(36.))
+                            .text_center()
+                            .child(p.font_size.to_string()),
+                    )
+                    .child(button(cx, "increase", "+", RAISED, |s, _, cx| {
+                        s.change(cx, |p| p.font_size = (p.font_size + 1).min(36));
+                    })),
+            ));
+        let mut themes = card().child(title(self.t("终端主题", "Terminal theme")));
+        for pair in TERMINAL_THEMES.chunks(2) {
+            let mut grid = row().gap(px(14.));
+            for &(name, label) in pair {
+                let (bg, fg, cursor) = terminal_palette(name);
+                let selected = p.theme == name;
+                let preview = column()
+                    .gap_0()
+                    .p(px(10.))
+                    .rounded(px(6.))
+                    .bg(gpui_kit::rgb(bg))
+                    .font_family(p.font.clone())
+                    .text_size(px(f32::from(p.font_size).min(18.)))
+                    .text_color(gpui_kit::rgb(fg))
+                    .child(div().truncate().child("$ echo $SHELL"))
+                    .child(div().truncate().child("/bin/zsh"))
+                    .child(
+                        row()
+                            .gap_1()
+                            .child("$")
+                            .child(div().w(px(9.)).h(px(16.)).bg(gpui_kit::rgb(cursor))),
+                    );
+                grid = grid.child(
+                    column()
+                        .id(format!("theme-{name}"))
+                        .flex_1()
+                        .gap_2()
+                        .rounded(px(10.))
+                        .p(px(10.))
+                        .cursor_pointer()
+                        .bg(rgb(if selected { BG } else { CARD }))
+                        .hover(move |el| el.bg(rgb(if selected { BG } else { RAISED })))
+                        .child(preview)
+                        .child(
+                            div()
+                                .text_center()
+                                .text_color(rgb(if selected { PRIMARY } else { TEXT }))
+                                .child(label),
+                        )
+                        .on_click(cx.listener(move |s, _, _, cx| {
+                            s.change(cx, |p| p.theme = name.to_owned());
+                        })),
+                );
+            }
+            if pair.len() == 1 {
+                grid = grid.child(div().flex_1().px(px(10.)));
+            }
+            themes = themes.child(grid);
+        }
+        let advanced = card()
+            .child(title(self.t("连接", "Connection")))
+            .child(toggle(
+                cx,
+                "detect",
+                self.t("检测操作系统", "Detect operating system"),
+                p.detect_os,
+                |p| &mut p.detect_os,
+            ))
+            .child(field(
+                self.t(
+                    "本地终端路径（留空使用系统默认值）",
+                    "Local shell path (blank for system default)",
+                ),
+                &self.shell,
+            ))
+            .child(line(
+                self.t(
+                    "保活间隔（秒，0 表示关闭）",
+                    "Keepalive interval in seconds (0 disables)",
+                ),
+                div().w(px(112.)).child(Input::new(&self.keepalive)),
+            ))
+            .child(line(
+                self.t(
+                    "滚动缓冲区行数（0–1000000）",
+                    "Scrollback lines (0–1000000)",
+                ),
+                div().w(px(112.)).child(Input::new(&self.scrollback)),
+            ));
+        section()
+            .child(behavior)
+            .child(typeface)
+            .child(themes)
+            .child(self.highlight_options(cx))
+            .child(advanced)
+    }
+
+    fn highlight_options(&self, cx: &Context<Self>) -> Div {
+        let p = &self.pref;
+        let mut panel = card().child(toggle(
+            cx,
+            "keywords",
+            self.t("关键词高亮", "Keyword highlighting"),
+            p.keyword_highlight,
+            |p| &mut p.keyword_highlight,
+        ));
+        if !p.keyword_highlight {
+            return panel;
+        }
+        let mut colors = row().justify_between();
+        for (i, &color) in p.highlight_colors.iter().enumerate() {
+            colors = colors.child(
+                column()
+                    .gap_1()
+                    .id(("highlight", i))
+                    .cursor_pointer()
+                    .flex_1()
+                    .p(px(4.))
+                    .rounded(px(7.))
+                    .bg(rgb(if self.highlight == Some(i) { BG } else { CARD }))
+                    .hover(|el| el.bg(rgb(RAISED)))
+                    .child(
+                        div()
+                            .w_full()
+                            .h(px(24.))
+                            .rounded(px(5.))
+                            .bg(gpui_kit::rgb(color)),
+                    )
+                    .child(
+                        caption(["ERROR", "WARN", "OK", "INFO", "DEBUG", "IP / MAC"][i])
+                            .text_center()
+                            .text_size(px(11.)),
+                    )
+                    .on_click(cx.listener(move |s, _, _, cx| {
+                        s.highlight = if s.highlight == Some(i) {
+                            None
+                        } else {
+                            Some(i)
+                        };
+                        cx.notify();
+                    })),
+            );
+        }
+        panel = panel.child(colors);
+        if let Some(i) = self.highlight {
+            let mut choices = row().flex_wrap();
+            for color in [
+                0xff6262, 0xff9373, 0xffc65c, 0xf9ed88, 0x88ea91, 0x49d796, 0x50dedf, 0x70c3ff,
+                0x939cff, 0xd39cff, 0xff8fc1, 0xedf2ff,
+            ] {
+                choices = choices.child(
+                    div()
+                        .id(("color", color as usize))
+                        .size(px(26.))
+                        .bg(gpui_kit::rgb(color))
+                        .rounded_full()
+                        .cursor_pointer()
+                        .hover(|el| el.border_2().border_color(rgb(TEXT)))
+                        .on_click(cx.listener(move |s, _, _, cx| {
+                            s.change(cx, |p| p.highlight_colors[i] = color);
+                            s.highlight = None;
+                            cx.notify();
+                        })),
+                );
+            }
+            panel = panel.child(choices.child(button(
+                cx,
+                "color-default",
+                self.t("恢复默认", "Reset"),
+                RAISED,
+                |s, _, cx| {
+                    s.change(cx, |p| {
+                        p.highlight_colors = Preferences::default().highlight_colors
+                    });
+                    s.highlight = None;
+                },
+            )));
+        }
+        panel
+    }
+}
+
+fn choice(
+    cx: &Context<Settings>,
+    id: &'static str,
+    label: &'static str,
+    active: bool,
+    action: impl Fn(&mut Settings, &mut Context<Settings>) + 'static,
+) -> Stateful<Div> {
+    button(
+        cx,
+        id,
+        label,
+        if active { RAISED } else { BG },
+        move |s, _, cx| action(s, cx),
+    )
+}
+fn segmented() -> Div {
+    row().gap(px(2.)).p(px(3.)).bg(rgb(BG)).rounded(px(10.))
+}
+
+impl Settings {
+    pub(super) fn appearance(&self, cx: &Context<Self>) -> Div {
+        let mut themes = segmented();
+        for (mode, label) in [
+            ("dark", self.t("深色", "Dark")),
+            ("light", self.t("浅色", "Light")),
+            ("system", self.t("跟随系统", "System")),
+        ] {
+            themes = themes.child(choice(
+                cx,
+                mode,
+                label,
+                self.pref.app_theme == mode,
+                move |s, cx| {
+                    s.change(cx, |p| p.app_theme = mode.into());
+                },
+            ));
+        }
+        let language = segmented()
+            .child(choice(cx, "zh", "简体中文", self.zh, |s, cx| {
+                s.change(cx, |p| p.zh = true);
+            }))
+            .child(choice(cx, "en", "English", !self.zh, |s, cx| {
+                s.change(cx, |p| p.zh = false);
+            }));
+        card()
+            .child(title(self.t("外观与语言", "Appearance & language")))
+            .child(line(self.t("应用主题", "Application theme"), themes))
+            .child(line(self.t("语言", "Language"), language))
+            .child(line(
+                self.t(
+                    "深色 · Homebrew · Source Code Pro 20",
+                    "Dark · Homebrew · Source Code Pro 20",
+                ),
+                button(
+                    cx,
+                    "reset-colors",
+                    self.t("恢复默认外观", "Restore appearance"),
+                    RAISED,
+                    |s, w, cx| {
+                        let default = Preferences::default();
+                        if s.change(cx, |p| {
+                            p.app_theme = default.app_theme;
+                            p.theme = default.theme;
+                            p.font = default.font;
+                            p.font_size = default.font_size;
+                            p.highlight_colors = default.highlight_colors;
+                        }) {
+                            s.font
+                                .update(cx, |f, cx| f.set_value(s.pref.font.clone(), w, cx));
+                        }
+                    },
+                ),
+            ))
+            .child(caption(self.t(
+                "偏好设置只保存在当前设备。",
+                "Preferences are saved on this device only.",
+            )))
+    }
+
+    pub(super) fn sftp(&self, cx: &Context<Self>) -> Div {
+        let options = card()
+            .child(title("SFTP"))
+            .child(toggle(
+                cx,
+                "hidden",
+                self.t("默认显示隐藏文件", "Show hidden files by default"),
+                self.pref.show_hidden,
+                |p| &mut p.show_hidden,
+            ))
+            .child(toggle(
+                cx,
+                "delete",
+                self.t("删除前确认", "Confirm before deleting"),
+                self.pref.confirm_delete,
+                |p| &mut p.confirm_delete,
+            ));
+        let mut links = card()
+            .child(title(self.t("文件关联", "File associations")))
+            .child(caption(self.t(
+                "打开本地文件时，根据扩展名预填应用路径。",
+                "Prefill the application path when opening local files by extension.",
+            )));
+        for (key, path) in &self.pref.associations {
+            let key = key.clone();
+            let app = path.clone();
+            let suffix = key.clone();
+            links = links.child(
+                row()
+                    .child(div().w(px(78.)).truncate().child(format!(".{key}")))
+                    .child(div().flex_1().truncate().child(path.clone()))
+                    .child(button(
+                        cx,
+                        format!("edit-{key}"),
+                        self.t("编辑", "Edit"),
+                        RAISED,
+                        move |s, w, cx| {
+                            s.suffix
+                                .update(cx, |e, cx| e.set_value(suffix.clone(), w, cx));
+                            s.app.update(cx, |e, cx| {
+                                e.set_value(app.clone(), w, cx);
+                                e.focus(w, cx);
+                            });
+                        },
+                    ))
+                    .child(button(
+                        cx,
+                        format!("unlink-{key}"),
+                        self.t("移除", "Remove"),
+                        RAISED,
+                        move |s, _, cx| {
+                            s.change(cx, |p| {
+                                p.associations.remove(&key);
+                            });
+                        },
+                    )),
+            );
+        }
+        links = links.child(
+            row()
+                .items_end()
+                .child(
+                    div()
+                        .w(px(112.))
+                        .child(field(self.t("扩展名", "Extension"), &self.suffix)),
+                )
+                .child(div().flex_1().min_w_0().child(field(
+                    self.t("应用绝对路径", "Absolute app path"),
+                    &self.app,
+                )))
+                .child(button(
+                    cx,
+                    "associate",
+                    self.t("保存", "Save"),
+                    PRIMARY,
+                    Self::associate,
+                )),
+        );
+        section().child(options).child(links)
+    }
+
+    fn associate(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        let ext = self
+            .suffix
+            .read(cx)
+            .value()
+            .trim()
+            .trim_start_matches('.')
+            .to_lowercase();
+        let app = self.app.read(cx).value().trim().to_owned();
+        let path = std::path::Path::new(&app);
+        let valid = path.is_absolute()
+            && (path.is_file()
+                || (cfg!(target_os = "macos") && app.ends_with(".app") && path.is_dir()));
+        if ext.is_empty()
+            || !ext
+                .chars()
+                .all(|c| c.is_alphanumeric() || "-_+".contains(c))
+            || !valid
+        {
+            self.show(
+                self.t(
+                    "请输入单个扩展名和本机应用的绝对路径。",
+                    "Enter a single extension and an absolute path to an installed application.",
+                ),
+                true,
+            );
+            return;
+        }
+        if self.change(cx, |p| {
+            p.associations.insert(ext, app);
+        }) {
+            self.suffix.update(cx, |e, cx| e.set_value("", w, cx));
+            self.app.update(cx, |e, cx| e.set_value("", w, cx));
+            self.message = None;
+        }
+    }
+
+    pub(super) fn logs(&self, cx: &Context<Self>) -> Div {
+        let mut panel = card()
+            .child(title(self.t("日志", "Logs")))
+            .child(toggle(
+                cx,
+                "log",
+                self.t("记录连接事件", "Log connection events"),
+                self.pref.logs,
+                |p| &mut p.logs,
+            ))
+            .child(caption(self.t(
+                "日志只保存在本机。关闭记录会保留已有日志。",
+                "Events stay on this device. Turning logging off keeps existing entries.",
+            )));
+        if let Ok(records) = self.store.list() {
+            let count = records
+                .iter()
+                .filter(|r| matches!(&r.data, RecordData::Log(_)))
+                .count();
+            panel = panel.child(line(
+                self.t("本机日志条数", "Local entries"),
+                caption(count.to_string()),
+            ));
+        }
+        panel
+    }
+
+    pub(super) fn shortcuts(&self, cx: &Context<Self>) -> Div {
+        let mac = self.shortcut_mac;
+        let prefix = if mac { "Cmd" } else { "Ctrl + Shift" };
+        let alt = if mac { "Option" } else { "Alt" };
+        let mut panel = card()
+            .child(line(
+                self.t("快捷键", "Shortcuts"),
+                segmented()
+                    .child(choice(cx, "mac", "macOS", mac, |s, _| {
+                        s.shortcut_mac = true
+                    }))
+                    .child(choice(cx, "pc", "Windows / Linux", !mac, |s, _| {
+                        s.shortcut_mac = false
+                    })),
+            ))
+            .child(field(
+                self.t("搜索操作或按键", "Search actions or keys"),
+                &self.search,
+            ));
+        let query = self.search.read(cx).value().trim().to_lowercase();
+        let mut found = false;
+        for (zh, en, key) in [
+            ("操作面板", "Command palette", "K"),
+            ("连接管理", "Connections", "T"),
+            ("本地终端", "Local terminal", "L"),
+            ("端口转发", "Port forwarding", "P"),
+            ("设置", "Settings", ","),
+            ("命令片段", "Snippets", "Shift + S"),
+            ("切换标签页", "Switch tab", "1–9"),
+            ("上一标签页", "Previous tab", "Shift + ["),
+            ("下一标签页", "Next tab", "Shift + ]"),
+            ("左右分屏", "Split left and right", "D"),
+            ("上下分屏", "Split up and down", "Alt + D"),
+            ("上一窗格", "Previous pane", "Alt + ←"),
+            ("下一窗格", "Next pane", "Alt + →"),
+            ("终端查找", "Find in terminal", "F"),
+            ("复制", "Copy", "C"),
+            ("粘贴", "Paste", "V"),
+            ("全选", "Select all", "A"),
+            ("清屏", "Clear terminal", "Shift + K"),
+            ("关闭标签页", "Close tab", "W"),
+            ("退出", "Quit", "Q"),
+        ] {
+            if !mac && key == "Shift + K" {
+                continue;
+            }
+            let key = if mac {
+                key
+            } else {
+                key.trim_start_matches("Shift + ")
+            }
+            .replace("Alt", alt);
+            let chord = format!("{prefix} + {key}");
+            if !format!("{zh} {en} {chord}").to_lowercase().contains(&query) {
+                continue;
+            }
+            found = true;
+            panel = panel.child(line(
+                self.t(zh, en),
+                div()
+                    .bg(rgb(BG))
+                    .rounded(px(6.))
+                    .px_2()
+                    .py_1()
+                    .text_size(px(13.))
+                    .child(chord),
+            ));
+        }
+        if !found {
+            panel = panel.child(caption(self.t("没有匹配的快捷键", "No matching shortcuts")));
+        }
+        panel
+    }
+}
