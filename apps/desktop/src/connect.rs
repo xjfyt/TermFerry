@@ -17,6 +17,7 @@ type Sender = mpsc::UnboundedSender<Update>;
 enum Connected {
     Terminal(ssh::Pty, ssh::Session),
     Files(ssh::Session),
+    Monitor(ssh::Session),
     Tunnel(String, ssh::Tunnel, ssh::Session),
 }
 enum Challenge {
@@ -341,6 +342,7 @@ impl Request {
         };
         let session = self.login(destination, via.as_ref(), false, tx).await?;
         match self.target {
+            Placement::Monitor => Ok(Connected::Monitor(session)),
             Placement::Files => Ok(Connected::Files(session)),
             Placement::Forward(id, rule) => {
                 let _ = tx.send(Update::Stage(Stage {
@@ -624,6 +626,11 @@ impl Desktop {
                             w,
                             cx,
                         );
+                    }
+                    Ok(Connected::Monitor(session)) => {
+                        self.detect_remote_os(&p.host, &session);
+                        self.start_watch(p.id.clone(), p.host.clone(), p.jump.clone(), session, cx);
+                        self.restore_focus(w, cx);
                     }
                     Ok(Connected::Files(session)) => {
                         self.select(View::Files, w, cx);

@@ -261,6 +261,7 @@ impl Desktop {
                 &self.rename,
                 &self.find,
                 &self.snippet_filter,
+                &self.dashboard.search,
             ]
             .into_iter()
             .any(|field| field.focus_handle(cx).is_focused(w) && field.read(cx).is_composing())
@@ -361,6 +362,12 @@ impl Desktop {
                         s.select_all(w, cx)
                     })
                 }
+                "f" if self.view == View::Vault && self.side == Side::Dashboard => {
+                    self.dashboard.search.update(cx, |f, cx| {
+                        f.focus(w, cx);
+                        f.select_all(w, cx)
+                    });
+                }
                 "f" if self.view == View::Vault && self.side != Side::Hosts => {
                     if let Some(panel) = &self.panel {
                         panel.update(cx, |p, cx| p.focus_search(w, cx));
@@ -394,6 +401,9 @@ impl Desktop {
             match k.key.as_str() {
                 "up" | "down" if search => self.step_selection(k.key == "up", cx),
                 "f2" if search && self.panel.is_none() => self.edit_selected(w, cx),
+                "escape" if self.view == View::Vault && self.side == Side::Dashboard => {
+                    self.dashboard.escape(w, cx)
+                }
                 "escape" if search && self.panel.is_none() => self.escape_search(w, cx),
                 "escape" if self.view == View::Launcher => self.leave_launcher(w, cx),
                 "escape" if self.pane_preview.is_some() => {
@@ -421,6 +431,12 @@ impl Desktop {
     fn side_bar(&self, cx: &Cx) -> Div {
         let items = [
             (None, Side::Hosts, I::Server, self.t("主机", "Hosts")),
+            (
+                None,
+                Side::Dashboard,
+                I::LayoutDashboard,
+                self.t("仪表盘", "Dashboard"),
+            ),
             (
                 Some(Page::Keys),
                 Side::Keys,
@@ -478,6 +494,8 @@ impl Desktop {
             nav = nav.child(
                 row()
                     .id(("nav", idx))
+                    .role(Role::Button)
+                    .aria_label(label)
                     .flex_shrink_0()
                     .cursor_pointer()
                     .text_color(rgb(if self.side == side { TEXT } else { MUTED }))
@@ -487,6 +505,16 @@ impl Desktop {
                         if self.side == side { TEXT } else { MUTED },
                     ))
                     .child(label)
+                    .when(side == Side::Dashboard && self.dashboard.count() > 0, |e| {
+                        e.child(div().flex_1()).child(
+                            row()
+                                .gap_1()
+                                .text_size(px(12.))
+                                .text_color(rgb(MINT))
+                                .child(div().size(px(6.)).rounded_full().bg(rgb(MINT)))
+                                .child(self.dashboard.count().to_string()),
+                        )
+                    })
                     .px(px(12.))
                     .gap_3()
                     .h(px(36.))
@@ -494,7 +522,9 @@ impl Desktop {
                     .hover(|s| s.bg(rgba(0xffffff0b)))
                     .active(|s| s.bg(rgba(0xffffff16)).relative().top(px(1.)).opacity(0.85))
                     .on_click(cx.listener(move |this, _, w, cx| {
-                        if let Some(p) = page.as_ref() {
+                        if side == Side::Dashboard {
+                            this.show_dashboard(w, cx)
+                        } else if let Some(p) = page.as_ref() {
                             this.open(p.clone(), w, cx)
                         } else {
                             this.go_group(None, w, cx)
@@ -620,6 +650,12 @@ impl Render for Desktop {
                 let mut body = div().flex().size_full().child(self.side_bar(cx));
                 if self.side == Side::Hosts {
                     body = body.child(self.hosts(w, cx))
+                } else if self.side == Side::Dashboard {
+                    body = body.child(self.dashboard_view(w, cx).with_animation(
+                        "dashboard-enter",
+                        enter(180),
+                        |el, p| el.relative().top(px(7. * (1. - p))).opacity(p),
+                    ))
                 }
                 if let Some(panel) = self.panel.clone() {
                     body = body.child(

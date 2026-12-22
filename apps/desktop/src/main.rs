@@ -22,6 +22,7 @@ use tokio::task::JoinHandle;
 mod chrome;
 mod closing;
 mod connect;
+mod dashboard;
 mod hosts;
 mod launcher;
 mod tools;
@@ -85,6 +86,7 @@ enum View {
 #[derive(Clone, Copy, PartialEq)]
 enum Side {
     Hosts,
+    Dashboard,
     Keys,
     Forwards,
     Snippets,
@@ -109,6 +111,7 @@ struct Desktop {
     prefs: termferry_settings::Preferences,
     view: View,
     side: Side,
+    dashboard: dashboard::Dashboard,
     files: Entity<Files>,
     settings: Option<(AnyWindowHandle, WeakEntity<Settings>)>,
     opening_settings: bool,
@@ -333,6 +336,7 @@ impl Desktop {
             Vec::new()
         };
         let mut this = Self {
+            dashboard: dashboard::Dashboard::new(prefs.zh, window, cx),
             store,
             sync,
             prefs,
@@ -447,6 +451,7 @@ impl Desktop {
                     original.is_some_and(|r| records.contains(r))
                 });
                 self.update_forwards(cx);
+                self.dashboard.reconcile(&records);
                 self.records = records;
                 self.selected = None;
                 if self
@@ -485,6 +490,12 @@ impl Desktop {
             apply_appearance(&self.prefs.app_theme, w.appearance(), cx);
         }
         let zh = self.prefs.zh;
+        if previous.zh != zh {
+            self.dashboard.set_language(zh, w, cx);
+            if matches!(self.tool, Some(Tool::Directory | Tool::Monitor)) {
+                self.hide_tool(w, cx);
+            }
+        }
         component::set_locale(if zh { "zh-CN" } else { "en" });
         self.search.update(cx, |field, cx| {
             field.set_placeholder(

@@ -66,6 +66,7 @@ impl Pending {
         let host = &self.host;
         let protocol = match &self.target {
             Placement::Files => "SFTP",
+            Placement::Monitor => tr(zh, "资源监控", "Monitoring"),
             Placement::Forward(..) => tr(zh, "端口转发", "Port forwarding"),
             _ => "SSH",
         };

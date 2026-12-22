@@ -36,7 +36,9 @@ impl Desktop {
         };
         let owner = pane.term.entity_id();
         let term = pane.term.clone();
-        let session = pane.remote.as_ref().unwrap().2.clone();
+        let (id, _, session) = pane.remote.as_ref().unwrap();
+        let id = id.clone();
+        let session = session.clone();
         let zh = self.prefs.zh;
         if let Some(panel) = &mut self.session_panel {
             if panel.owner != owner {
@@ -97,7 +99,13 @@ impl Desktop {
             .detach();
             Body::Files(view, term.read(cx).cwd_revision())
         } else {
-            Body::Resources(cx.new(|cx| Monitor::new(session, zh, cx)))
+            // When the dashboard already owns a probe on this exact SSH
+            // transport, display its history instead of doubling the traffic.
+            Body::Resources(
+                self.dashboard
+                    .shared(&id, &session, cx)
+                    .unwrap_or_else(|| cx.new(|cx| Monitor::new(session, zh, cx))),
+            )
         };
         self.session_panel = Some(SessionPanel { owner, body });
         cx.notify();

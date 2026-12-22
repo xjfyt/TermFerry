@@ -13,6 +13,7 @@ struct Impact {
     ssh: usize,
     local: usize,
     tunnels: usize,
+    monitors: usize,
     transfers: usize,
     operation: bool,
     pending: bool,
@@ -45,6 +46,14 @@ impl Impact {
                 "Close",
                 "local terminal",
                 "local terminals",
+            ),
+            (
+                self.monitors,
+                "停止",
+                "项主机监控",
+                "Stop",
+                "host monitor",
+                "host monitors",
             ),
             (
                 self.tunnels,
@@ -153,6 +162,7 @@ impl Desktop {
             state.transfers = files.transfer_count();
             state.operation = files.has_file_operation();
             state.tunnels = self.tunnels.values().filter(|t| !t.is_finished()).count();
+            state.monitors = self.dashboard.count();
             state.pending = self.pending.is_some();
             state.dirty = self
                 .panel
@@ -527,6 +537,12 @@ mod tests {
         };
         assert_eq!(live.details(true), ["将断开 1 个 SSH 会话。"]);
         assert_eq!(live.details(false), ["Disconnect 1 SSH session."]);
+        let monitors = Impact {
+            monitors: 2,
+            ..Default::default()
+        };
+        assert!(!monitors.idle());
+        assert_eq!(monitors.details(true), ["将停止 2 项主机监控。"]);
         let mixed = Impact {
             local: 1,
             tunnels: 2,

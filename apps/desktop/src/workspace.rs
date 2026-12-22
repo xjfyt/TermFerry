@@ -5,6 +5,7 @@ use termferry_model::Forward;
 pub(super) enum Placement {
     New,
     Files,
+    Monitor,
     Forward(String, Forward),
     Split(usize, bool),
     Replace(usize, usize),
@@ -726,7 +727,12 @@ impl Render for Resize {
     }
 }
 
-fn unchanged(records: &[Record], id: &str, original: &Host, jump: Option<&Host>) -> bool {
+pub(super) fn unchanged(
+    records: &[Record],
+    id: &str,
+    original: &Host,
+    jump: Option<&Host>,
+) -> bool {
     let matches_host = |key: &str, h: &Host| {
         records
             .iter()

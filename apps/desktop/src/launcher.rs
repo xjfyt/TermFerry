@@ -8,6 +8,7 @@ enum Launch {
     Direct(String),
     Focus(EntityId),
     Local,
+    Dashboard,
     Page(Page),
     View(View),
 }
@@ -82,6 +83,7 @@ impl Desktop {
                 let aliases = match &action {
                     Launch::View(View::Settings) => "settings account synchronization 账户 同步",
                     Launch::Page(Page::KnownHosts) => "known hosts 已知主机 指纹",
+                    Launch::Dashboard => "monitor monitoring 服务器 监控",
                     Launch::Page(Page::Keys) => "identity identities key 密钥",
                     Launch::Page(Page::Host(None)) => "add server 添加 服务器",
                     Launch::Page(Page::Import) => "config ssh_config",
@@ -104,6 +106,13 @@ impl Desktop {
                 I::Plus,
                 "",
                 Launch::Page(Page::Host(None)),
+            );
+            command(
+                "仪表盘",
+                "Dashboard",
+                I::LayoutDashboard,
+                "",
+                Launch::Dashboard,
             );
             command(
                 "新建分组",
@@ -343,6 +352,7 @@ impl Desktop {
                     self.select(View::Terminal(index), w, cx);
                 }
             }
+            Launch::Dashboard => self.show_dashboard(w, cx),
             Launch::Local => self.spawn_local(Placement::New, w, cx),
             Launch::Page(page) => self.open(page.clone(), w, cx),
             Launch::View(view) => self.select(*view, w, cx),
