@@ -15,12 +15,12 @@
 |---|---|---|
 | `apps/desktop` | GPUI 窗口、主题、语言、操作分发、后台任务入口 | 直接查询云数据库 |
 | `apps/server` | Axum、设备、同步事务、Web 路由、授权决策 | GPUI、桌面密钥 |
-| `apps/gateway` | 受控 SSH 出口、WebSocket、会话回收 | 直接遍历保险库 |
+| `apps/gateway` | 受控 SSH 出口、WebSocket、会话回收 | 直接遍历加密数据 |
 | `apps/console` | 本地打包的 TypeScript、xterm.js | 桌面运行时、远端第三方脚本 |
 | [共享实体](../../crates/model/src/lib.rs)、[同步事务](../../apps/server/src/sync.rs) | 版本化数据与变更协议 | 宿主句柄、UI 依赖 |
 | `crates/ssh` | 认证、指纹、通道、传输和转发 | 默认信任策略、具体存储 |
 | [终端](../../crates/terminal/src/lib.rs) | 终端网格、PTY、剪贴板 | 服务端连接池 |
-| [保险库](../../crates/vault/src/lib.rs)、[认证](../../apps/server/src/auth.rs) | 密文封装、设备授权、OIDC 校验 | 任何将解密密钥传给同步服务的接口 |
+| [加密数据](../../crates/vault/src/lib.rs)、[认证](../../apps/server/src/auth.rs) | 密文封装、设备授权、OIDC 校验 | 任何将解密密钥传给同步服务的接口 |
 
 ## 二、按数据路径验收
 

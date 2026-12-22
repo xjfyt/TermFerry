@@ -8,7 +8,7 @@
 
 ## 一、准备运行环境
 
-使用 Linux Docker Engine、Compose v2、可由容器访问的专用 PostgreSQL 数据库和两个 Casdoor 应用。控制台和 API 共用服务镜像。网关与 API 共享一条内部鉴权密钥，网关不读取数据库连接串或桌面保险库密钥。
+使用 Linux Docker Engine、Compose v2、可由容器访问的专用 PostgreSQL 数据库和两个 Casdoor 应用。控制台和 API 共用服务镜像。网关与 API 共享一条内部鉴权密钥，网关不读取数据库连接串或桌面加密数据密钥。
 
 从仓库根进入 `deploy`。以下文件只初始化一次，已有配置不要覆盖。线下配置放在 `.env` 与 `secrets/`，禁止上传或把展开后的 Compose 配置贴到日志。
 
@@ -66,7 +66,7 @@ bash deploy/backup.sh /secure/backups
 
 恢复仅在隔离实例执行。先切换 `PGHOST`、`PGUSER` 等变量指向无生产流量的验证环境，再从仓库根调用 `bash deploy/restore.sh /secure/backups/<文件名>.dump termferry_restore_drill`。脚本要求新库名有 `termferry_restore_` 前缀，已存在时停止。还原不保留原 ACL 或所有权，需重新核对授权。失败时可能留有新建空库，按实际情况处理。
 
-恢复旧快照前核对设备撤销、Web 目标、会话、保险库世代和离线队列。不能确认撤销或历史变更时禁止开放访问，避免恢复旧授权。先验证应用兼容性和完整性，再按维护窗口调整数据库连接。若新模式不兼容旧二进制，不得直接切回旧镜像。`docker compose down` 只停止该部署并移除其容器及默认网络，外部数据库、密钥与配置另行维护。
+恢复旧快照前核对设备撤销、Web 目标、会话、同步库世代和离线队列。不能确认撤销或历史变更时禁止开放访问，避免恢复旧授权。先验证应用兼容性和完整性，再按维护窗口调整数据库连接。若新模式不兼容旧二进制，不得直接切回旧镜像。`docker compose down` 只停止该部署并移除其容器及默认网络，外部数据库、密钥与配置另行维护。
 
 ---
 

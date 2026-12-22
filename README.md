@@ -13,7 +13,7 @@ Native SSH and SFTP with self-hosted sync, device approval and browser SSH. Buil
 
 ## 一、先在本机试用
 
-完成 [Rust 与平台工具准备](docs/02-getting-started/02-run.md)后，在仓库根目录启动。临时模式不写入个人保险库，关闭后丢弃主机和设置。
+完成 [Rust 与平台工具准备](docs/02-getting-started/02-run.md)后，在仓库根目录启动。临时模式不写入个人加密数据，关闭后丢弃主机和设置。
 
 ```sh
 cargo run --locked -p termferry-desktop -- --temporary
