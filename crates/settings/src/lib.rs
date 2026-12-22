@@ -1,4 +1,4 @@
-//! Local preferences, device trust, vault recovery and opt-in Web SSH.
+//! Local preferences, device trust, vault recovery and Web SSH access.
 mod account;
 mod preferences;
 mod publication;
@@ -74,7 +74,7 @@ enum Tab {
 enum Output {
     Updated,
     Devices(Vec<Device>),
-    Targets(Vec<Target>),
+    Targets(web::Listing),
 }
 
 enum Action {
@@ -86,6 +86,7 @@ enum Action {
     Logout,
     Publish(Target),
     Withdraw(Target),
+    ManagedAccess { target: Target, enable: bool },
 }
 
 pub struct Settings {
@@ -105,12 +106,14 @@ pub struct Settings {
     keepalive: Entity<InputState>,
     scrollback: Entity<InputState>,
     search: Entity<InputState>,
+    theme_filter: Entity<InputState>,
+    web_filter: Entity<InputState>,
     suffix: Entity<InputState>,
     app: Entity<InputState>,
     shortcut_mac: bool,
     highlight: Option<usize>,
     devices: Vec<Device>,
-    targets: Option<Vec<Target>>,
+    targets: Option<web::Listing>,
     to_confirm: Option<Action>,
     revealed: Option<Zeroizing<String>>,
     reveal_generation: u64,
@@ -190,7 +193,7 @@ fn title(text: impl Into<String>) -> Div {
     let text: String = text.into();
     div()
         .font_weight(FontWeight::SEMIBOLD)
-        .text_size(px(16.))
+        .text_size(px(14.))
         .child(text)
 }
 
@@ -277,6 +280,8 @@ impl Settings {
             keepalive: input(p.keepalive.to_string(), false),
             scrollback: input(p.scrollback.to_string(), false),
             search: input(String::new(), false),
+            theme_filter: input(String::new(), false),
+            web_filter: input(String::new(), false),
             suffix: input(String::new(), false),
             app: input(String::new(), false),
             shortcut_mac: cfg!(target_os = "macos"),
@@ -300,6 +305,19 @@ impl Settings {
                     .update(cx, |s, cx| {
                         if matches!(s.tab, Tab::Sync | Tab::Devices | Tab::Web) {
                             let status = s.store.status();
+                            if status.delegated {
+                                s.revealed = None;
+                            }
+                            let stale = match &s.to_confirm {
+                                Some(Action::Approve(_)) => status.managed || status.delegated,
+                                Some(Action::Reveal) => status.delegated,
+                                Some(Action::Publish(_) | Action::Withdraw(_)) => status.managed,
+                                Some(Action::ManagedAccess { .. }) => !status.managed,
+                                _ => false,
+                            };
+                            if stale {
+                                s.to_confirm = None;
+                            }
                             if !(status.approved && status.logged_in) {
                                 s.revealed = None;
                                 s.devices.clear();
@@ -383,6 +401,10 @@ impl Settings {
                                 "请检查服务器地址、登录授权或设备状态。",
                                 "Check the server address, sign-in and device approval.",
                             ),
+                            Tab::Web if s.store.status().managed => s.t(
+                                "请检查同步状态和服务连接，刷新后核对主机访问状态。",
+                                "Check sync and server connectivity, then refresh to verify access.",
+                            ),
                             Tab::Web => s.t(
                                 "请刷新授权列表，并检查网关配置及身份名称。",
                                 "Refresh the list and check gateway and identity settings.",
@@ -440,10 +462,12 @@ fn section() -> Div {
 fn nav_link(id: &'static str, label: &'static str, selected: bool) -> Stateful<Div> {
     row()
         .id(id)
+        .role(gpui_kit::Role::Button)
+        .aria_label(label)
         .w_full()
         .flex_shrink_0()
         .h(px(36.))
-        .px(px(10.))
+        .px(px(15.))
         .rounded(px(10.))
         .cursor_pointer()
         .when(!selected, |el| el.hover(|style| style.bg(rgb(HOVER))))
@@ -462,6 +486,7 @@ impl Render for Settings {
             .flex_shrink_0()
             .overflow_y_scroll()
             .p(px(10.))
+            .pr(px(18.))
             .gap(px(gap))
             .relative()
             .bg(rgb(SIDE));
@@ -475,7 +500,7 @@ impl Render for Settings {
             (
                 "appearance",
                 Tab::Appearance,
-                self.t("外观与语言", "Appearance & language"),
+                self.t("外观与语言", "Appearance"),
             ),
             ("web", Tab::Web, "Web SSH"),
         ];
@@ -485,7 +510,7 @@ impl Render for Settings {
                 div()
                     .absolute()
                     .left(px(10.))
-                    .right(px(10.))
+                    .right(px(18.))
                     .h(px(36.))
                     .bg(rgb(RAISED))
                     .rounded(px(10.))
@@ -497,25 +522,69 @@ impl Render for Settings {
             );
         }
         for (id, tab, label) in links {
-            bar = bar.child(nav_link(id, label, self.tab == tab).on_click(cx.listener(
-                move |s, _, w, cx| {
-                    s.switch(tab, w, cx);
-                    cx.notify();
-                },
-            )));
-        }
-        bar = bar
-            .child(div().my(px(6.)).h(px(1.)).bg(rgb(RAISED)))
-            .child(
-                nav_link("docs", self.t("文档", "Documentation"), false).on_click(|_, _, cx| {
-                    cx.open_url("https://github.com/xjfyt/TermFerry/tree/main/docs")
-                }),
-            )
-            .child(
-                nav_link("feedback", self.t("反馈问题", "Report an issue"), false).on_click(
-                    |_, _, cx| cx.open_url("https://github.com/xjfyt/TermFerry/issues/new"),
-                ),
+            bar = bar.child(
+                nav_link(id, label, self.tab == tab)
+                    .when(tab == Tab::Appearance, |el| {
+                        el.child(div().flex_1()).child(caption(
+                            match self.pref.app_theme.as_str() {
+                                "light" => self.t("浅色", "Light"),
+                                "system" => self.t("系统", "System"),
+                                _ => self.t("深色", "Dark"),
+                            },
+                        ))
+                    })
+                    .on_click(cx.listener(move |s, _, w, cx| {
+                        s.switch(tab, w, cx);
+                        cx.notify();
+                    })),
             );
+        }
+        bar = bar.child(
+            div()
+                .my(px(5.))
+                .mx_2()
+                .h(px(1.))
+                .flex_shrink_0()
+                .bg(rgb(RAISED)),
+        );
+        for (id, label, url) in [
+            (
+                "docs",
+                self.t("文档", "Documentation"),
+                "https://github.com/xjfyt/TermFerry/tree/main/docs",
+            ),
+            (
+                "feature",
+                self.t("建议新功能", "Request a feature"),
+                "https://github.com/xjfyt/TermFerry/issues/new?title=Feature%3A%20",
+            ),
+            (
+                "feedback",
+                self.t("反馈问题", "Report a bug"),
+                "https://github.com/xjfyt/TermFerry/issues/new",
+            ),
+            (
+                "releases",
+                self.t("更新记录", "Changelog"),
+                "https://github.com/xjfyt/TermFerry/releases",
+            ),
+        ] {
+            bar = bar.child(
+                nav_link(id, label, false)
+                    .child(div().flex_1())
+                    .child(caption("↗").text_size(px(16.)))
+                    .on_click(move |_, _, cx| cx.open_url(url)),
+            );
+        }
+        bar = bar.child(
+            row()
+                .px(px(15.))
+                .h(px(36.))
+                .flex_shrink_0()
+                .justify_between()
+                .child(caption(self.t("版本", "Version")))
+                .child(caption(env!("CARGO_PKG_VERSION"))),
+        );
         let header = div()
             .w_full()
             .h(px(80.))
@@ -523,7 +592,7 @@ impl Render for Settings {
             .pl(px(20.))
             .pt(px(42.))
             .font_weight(FontWeight::SEMIBOLD)
-            .text_size(px(20.))
+            .text_size(px(15.))
             .window_control_area(gpui_kit::WindowControlArea::Drag)
             .child(self.t("设置", "Settings"));
         let page = column()
@@ -550,6 +619,8 @@ impl Render for Settings {
                         &s.app,
                         &s.suffix,
                         &s.search,
+                        &s.theme_filter,
+                        &s.web_filter,
                         &s.server,
                         &s.name,
                         &s.recovery,
@@ -638,11 +709,14 @@ impl Render for Settings {
             if self.tab == Tab::Sync {
                 self.account(&status, cx)
             } else if !status.logged_in || !status.approved {
+                let web = self.tab == Tab::Web;
                 card()
-                    .child(self.t(
-                        "请先完成登录和设备授权。",
-                        "Sign in and approve this device first.",
-                    ))
+                    .child(title(if web {"Web SSH"}else{self.t("登录设备","Devices")}))
+                    .child(caption(if web {
+                        self.t("登录后管理主机的网页连接。托管模式下，已同步的主机默认可从网页连接。", "Sign in to manage browser access. Managed servers enable Web SSH for synced hosts by default.")
+                    } else {
+                        self.t("登录后查看和撤销设备。托管模式下，其他设备登录同一账户后会自动同步。", "Sign in to review and revoke devices. In managed mode, other devices sync automatically when you sign in with the same account.")
+                    }))
                     .child(row().child(button(
                         cx,
                         "go-login",
@@ -653,7 +727,7 @@ impl Render for Settings {
             } else if self.tab == Tab::Devices {
                 self.devices(&status, cx)
             } else {
-                self.publication(cx)
+                self.publication(status.managed, cx)
             }
         };
         // Transient pages must not clamp the offset of the underlying, longer page.
@@ -678,6 +752,7 @@ impl Render for Settings {
                             self.tab as usize,
                         ))
                         .when(!transient, |el| el.track_scroll(scroll))
+                        .rounded_tl(px(16.))
                         .bg(rgb(BG))
                         .min_w_0()
                         .h_full()
