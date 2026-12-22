@@ -1,11 +1,13 @@
 //! Native SFTP panel. The desktop owns authentication and the shared SSH transport.
-//! Each listing and transfer opens its own channel; dropping this pane never
-//! disconnects a terminal on the same transport.
+//! The dual-pane browser isolates transfers and listings on their own channels.
+//! Each terminal sidebar reuses one read-only SFTP channel for navigation.
 mod actions;
 mod drag;
 mod fs;
 mod transfer;
 mod view;
+
+pub use view::directory::{Directory, OpenInSftp};
 
 use fs::{Kind, Listing, Side};
 use gpui_kit::{
@@ -301,13 +303,60 @@ impl Files {
             cx.notify();
             return;
         }
+        self.attach_at(id, session, ".".into(), window, cx);
+    }
+
+    /// An explicit jump from the terminal sidebar must not replace a live
+    /// transfer, paused retry, or pending host selection.
+    pub fn open_directory(
+        &mut self,
+        id: String,
+        session: Session,
+        path: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.retry.is_some() {
+            // Keep the original failure details beside the Retry button.
+            return;
+        }
+        if self.busy() || self.connecting {
+            self.status = self
+                .tr(
+                    "请先完成当前 SFTP 操作",
+                    "Finish the current SFTP operation first",
+                )
+                .into();
+            cx.notify();
+            return;
+        }
+        if session.is_closed() || !view::directory::valid_path(&path) {
+            self.status = self
+                .tr("无法打开远端目录", "Cannot open remote folder")
+                .into();
+            cx.notify();
+            return;
+        }
+        self.attach_at(id, session, path, window, cx);
+    }
+
+    fn attach_at(
+        &mut self,
+        id: String,
+        session: Session,
+        path: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.prompt = None;
+        self.mkdir = None;
+        self.prepare_remote_view(&session);
         self.remote.reset(window, cx);
         self.host_id = Some(id);
         self.session = Some(session);
         self.retry = None;
         self.status.clear();
-        self.load(Side::Remote, ".".into(), false, window, cx);
+        self.load(Side::Remote, path, false, window, cx);
     }
 
     pub fn failed(&mut self, message: String, cx: &mut Context<Self>) {

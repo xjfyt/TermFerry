@@ -1,5 +1,6 @@
 use super::*;
 
+pub(crate) mod directory;
 mod menu;
 mod navigation;
 
@@ -189,6 +190,21 @@ impl Render for DragFile {
 }
 
 impl Files {
+    pub(super) fn prepare_remote_view(&mut self, session: &Session) {
+        self.view.menu = None;
+        self.view.search[Side::Remote as usize] = false;
+        self.view.active = Some(Side::Remote);
+        // A saved host may have been edited and reconnected under the same ID.
+        // Let observe_paths discard history from a different transport.
+        if !self
+            .session
+            .as_ref()
+            .is_some_and(|old| old.same_transport(session))
+        {
+            self.view.host = None;
+        }
+    }
+
     fn render_picker(&self, cx: &mut Context<Self>) -> AnyElement {
         let query = self.remote.filter.read(cx).value().to_lowercase();
         if !self.connecting

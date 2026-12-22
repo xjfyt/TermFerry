@@ -16,7 +16,7 @@ tempfile = "3"
 termferry-model = { path = "../model" }
 termferry-ssh = { path = "../ssh" }
 termferry-vault = { path = "../vault" }
-tokio = { version = "1", features = ["fs", "io-util", "macros", "rt", "sync"] }
+tokio = { version = "1", features = ["fs", "io-util", "macros", "rt", "sync", "time"] }
 tokio-util = { version = "0.7", features = ["rt"] }
 uuid = { version = "1", features = ["v4"] }
 
