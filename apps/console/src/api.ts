@@ -10,6 +10,7 @@ export type Target = {
 }
 export type Device = {
   id: string, name: string, platform: string, arch: string, version: string,
+  auto_enroll?: boolean, request_active?: boolean, authorized?: boolean,
   managed_ready?: boolean, delegated?: boolean, last_active: number, last_sync: number | null, status: 'pending' | 'trusted' | 'revoked'
 }
 export type Audit = { at: number, event: string, target_id: string, session_id: string }

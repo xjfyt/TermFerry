@@ -715,7 +715,7 @@ impl Render for Settings {
                     .child(caption(if web {
                         self.t("登录后管理主机的网页连接。托管模式下，已同步的主机默认可从网页连接。", "Sign in to manage browser access. Managed servers enable Web SSH for synced hosts by default.")
                     } else {
-                        self.t("登录后查看和撤销设备。托管模式下，其他设备登录同一账户后会自动同步。", "Sign in to review and revoke devices. In managed mode, other devices sync automatically when you sign in with the same account.")
+                        self.t("登录后查看和撤销设备。托管账户可在网页端管理新设备自动授权。", "Sign in to review and revoke devices. Managed accounts can control automatic approval on the web.")
                     }))
                     .child(row().child(button(
                         cx,

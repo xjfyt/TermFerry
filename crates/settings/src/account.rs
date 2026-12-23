@@ -97,8 +97,8 @@ impl Settings {
             let sign_in = card()
                 .child(title(self.t("登录 TermFerry", "Sign in to TermFerry")))
                 .child(caption(self.t(
-                    "请仅登录可信服务。系统浏览器将打开登录页。若服务已启用托管，登录后会自动同步，账户和自建服务可使用已同步的记录及凭据。",
-                    "Only sign in to a trusted server. Sign-in opens in your browser. Managed servers sync automatically and let your account and server use synced records and credentials.",
+                    "请仅登录可信服务。系统浏览器将打开登录页。托管账户默认在登录后同步，账户和自建服务可使用已同步的记录及凭据。",
+                    "Only sign in to a trusted server. Sign-in opens in your browser. Managed accounts sync by default and let your account and server use synced records and credentials.",
                 )))
                 .child(field(self.t("服务器地址", "Server URL"), &self.server))
                 .child(field(self.t("设备名称", "Device name"), &self.name))
@@ -176,37 +176,78 @@ impl Settings {
                 )
                 .child(caption(status.server.clone()).truncate()),
         );
-        if status.managed {
+        if status.managed && status.approved {
             detail = detail.child(card()
                 .child(title(self.t("托管同步", "Managed sync")))
                 .child(caption(self.t(
-                    "在其他设备登录同一账户即可自动同步。账户和自建服务可以使用所有已上传的记录和身份凭据。",
-                    "Sign in with this account on another device to sync automatically. Your account and server can use all uploaded records and credentials."
+                    "请在网页版「登录设备」管理新设备自动授权。账户和自建服务可以使用所有已上传的记录和身份凭据。",
+                    "Manage automatic approval in Devices on the web. Your account and server can use all uploaded records and credentials."
                 ))));
         }
-        if !status.approved && (status.managed || status.delegated) {
+        if !status.approved && status.delegated {
             return detail.child(card().child(title(self.t("正在准备同步","Preparing sync")))
                 .child(caption(self.t("暂时无法读取同步记录，请检查服务连接后重试。","Synced records are not available yet. Check your server connection and retry.")))
                 .child(row().child(button(cx,"retry-sync",self.t("重试","Retry"),PRIMARY,|s,_,cx|s.sync(cx)))));
         }
         if !status.approved {
+            let (hint, label) = if status.managed {
+                (self.t(
+                    "请在网页版「登录设备」查看授权方式。如果已开启自动授权，请直接重新登录。否则请用下方配对码批准这台设备，再在 15 分钟内重新登录。",
+                    "Check Devices in the web console. If automatic approval is on, sign in again. Otherwise approve this device with the code below and sign in again within 15 minutes.",
+                ), self.t("重新登录", "Sign in again"))
+            } else {
+                (self.t("在可信设备的「设备」页核对以下配对码并批准，然后点刷新。",
+                    "In Devices on a trusted computer, verify this code and approve. Then refresh."), self.t("刷新", "Refresh"))
+            };
             return detail
-                .child(card()
-                    .child(title(self.t("等待设备授权","Waiting for approval")))
-                    .child(caption(self.t("在可信设备的「设备」页核对以下配对码并批准，然后点刷新。",
-                        "In Devices on a trusted computer, verify this code and approve. Then refresh.")))
-                    .child(code_box(&status.pairing_code))
-                    .child(row().child(button(cx,"check-trust",self.t("刷新","Refresh"),PRIMARY,|s,_,cx|s.sync(cx)))))
-                .child(card()
-                    .child(title(self.t("使用恢复码","Use recovery code")))
-                    .child(Input::new(&self.recovery).content_type(InputContentType::Password))
-                    .child(row().child(button(cx,"recover",self.t("恢复访问","Restore access"),RAISED,|s,w,cx|{
-                        let code=Zeroizing::new(s.recovery.read(cx).value().trim().to_owned());
-                        s.recovery.update(cx,|r,cx|r.set_value("",w,cx));
-                        let store=s.store.clone();
-                        s.run(cx,s.t("正在恢复…","Recovering…"),
-                            async move {store.recover(&code).await?; Ok(Output::Updated)});
-                    }))));
+                .child(
+                    card()
+                        .child(title(self.t("等待设备授权", "Waiting for approval")))
+                        .child(caption(hint))
+                        .child(code_box(&status.pairing_code))
+                        .child(row().child(button(
+                            cx,
+                            "check-trust",
+                            label,
+                            PRIMARY,
+                            |s, _, cx| {
+                                let store = s.store.clone();
+                                let device = store.status();
+                                if !device.managed {
+                                    return s.sync(cx);
+                                }
+                                s.run(
+                                    cx,
+                                    s.t("正在等待浏览器授权…", "Waiting for browser sign-in…"),
+                                    async move {
+                                        store.login(&device.server, &device.name).await?;
+                                        Ok(Output::Updated)
+                                    },
+                                );
+                            },
+                        ))),
+                )
+                .child(
+                    card()
+                        .child(title(self.t("使用恢复码", "Use recovery code")))
+                        .child(Input::new(&self.recovery).content_type(InputContentType::Password))
+                        .child(row().child(button(
+                            cx,
+                            "recover",
+                            self.t("恢复访问", "Restore access"),
+                            RAISED,
+                            |s, w, cx| {
+                                let code =
+                                    Zeroizing::new(s.recovery.read(cx).value().trim().to_owned());
+                                s.recovery.update(cx, |r, cx| r.set_value("", w, cx));
+                                let store = s.store.clone();
+                                s.run(cx, s.t("正在恢复…", "Recovering…"), async move {
+                                    store.recover(&code).await?;
+                                    Ok(Output::Updated)
+                                });
+                            },
+                        ))),
+                );
         }
         let now = SystemTime::now()
             .duration_since(UNIX_EPOCH)
@@ -403,8 +444,8 @@ impl Settings {
                 self.t("批准新设备前，请在两台设备上逐字核对配对码。",
                 "Compare the pairing codes on both devices before approving.")
             } else {
-                self.t("设备登录同一账户后自动同步。请撤销不再使用或无法识别的设备。",
-                "Devices sync automatically after sign-in. Revoke access for unused or unfamiliar devices.")
+                self.t("请在网页版「登录设备」管理托管同步授权。请撤销不再使用或无法识别的设备。",
+                "Manage sync approvals in Devices on the web. Revoke access for unused or unfamiliar devices.")
             }));
         for d in &self.devices {
             let is_self = d.id == status.device_id;

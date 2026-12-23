@@ -90,6 +90,18 @@ fn registration(index: u8) -> Value {
     })
 }
 
+async fn web_post(router: &Router, token: &str, url: &str, body: Value, expected: u16) {
+    let req = HttpRequest::post(url)
+        .header(header::COOKIE, format!("tf_session={token}"))
+        .header(header::ORIGIN, "https://console.example.org")
+        .header("x-csrf-token", "csrf-fixture")
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(body.to_string()))
+        .unwrap();
+    let response = router.clone().oneshot(req).await.unwrap();
+    assert_eq!(response.status().as_u16(), expected, "{url}");
+}
+
 #[sqlx::test]
 #[ignore = "requires isolated PostgreSQL with CREATEDB"]
 async fn paired_devices_share_an_ordered_log_and_revoke_immediately(pool: PgPool) {
@@ -404,4 +416,82 @@ async fn managed_enrollment_is_opt_in_and_never_reuses_a_pending_session(pool: P
     let enrolled = request(&r, &fresh, "/v1/devices", Some(d), 200).await;
     assert_eq!(enrolled["delegated"], true);
     assert_eq!(enrolled["status"], "trusted");
+}
+
+#[sqlx::test]
+#[ignore = "requires isolated PostgreSQL with CREATEDB"]
+async fn web_enrollment_grants_require_pairing_and_fresh_desktop_sign_in(pool: PgPool) {
+    use termferry_record_crypto::{pairing, public, random, seal, unseal};
+    termferry_web::migrate(&pool).await.unwrap();
+    let app = App::new(pool.clone(), config()).unwrap();
+    let r = router(app.clone(), "unused");
+    let owner = session(&app, "desktop").await;
+    let web = session(&app, "web").await;
+    let a = request(&r, &owner, "/v1/devices", Some(registration(1)), 200).await;
+    let policy = "/v1/devices/enrollment";
+    let manual = json!({"auto_enroll":false});
+    web_post(&r, &web, policy, manual.clone(), 403).await;
+    if !termferry_web::managed_enabled() {
+        return;
+    }
+    let key = random();
+    let envelope = seal(a["managed_public"].as_str().unwrap(), &key).unwrap();
+    request(
+        &r,
+        &owner,
+        "/v1/devices/managed",
+        Some(json!({"envelope":envelope})),
+        204,
+    )
+    .await;
+    request(&r, &owner, policy, Some(manual.clone()), 403).await;
+    web_post(&r, &web, policy, manual, 204).await;
+    let old = session(&app, "desktop").await;
+    let secret = random();
+    let mut b = registration(2);
+    b["public_key"] = json!(public(&secret));
+    b["managed_v1"] = json!(true);
+    let pending = request(&r, &old, "/v1/devices", Some(b.clone()), 200).await;
+    assert_eq!(pending["status"], "pending");
+    assert_eq!(pending["auto_enroll"], false);
+    assert_eq!(pending["request_active"], true);
+    let id = b["id"].as_str().unwrap();
+    let grant = format!("/v1/devices/{id}/authorize");
+    let proof = json!({"pairing_code": pairing(&public(&secret))});
+    web_post(&r, &web, &grant, json!({"pairing_code":"wrong"}), 400).await;
+    web_post(&r, &web, &grant, proof.clone(), 204).await;
+    web_post(&r, &web, &grant, proof.clone(), 409).await;
+    let current = request(&r, &old, "/v1/devices", Some(b.clone()), 200).await;
+    assert_eq!(current["status"], "pending");
+    assert_eq!(current["authorized"], true);
+    assert!(current["delegated_envelope"].is_null());
+    let new = session(&app, "desktop").await;
+    let d = request(&r, &new, "/v1/devices", Some(b.clone()), 200).await;
+    assert_eq!(d["authorized"], false);
+    assert_eq!(d["delegated"], true);
+    assert_eq!(
+        unseal(&secret, d["delegated_envelope"].as_str().unwrap()).unwrap(),
+        key
+    );
+    request(&r, &old, "/v1/devices/me", None, 401).await;
+    web_post(
+        &r,
+        &web,
+        &format!("/v1/devices/{id}/revoke"),
+        json!({}),
+        204,
+    )
+    .await;
+    web_post(&r, &web, &grant, proof, 409).await;
+    request(&r, &new, "/v1/devices/me", None, 401).await;
+    web_post(&r, &web, policy, json!({"auto_enroll":true}), 204).await;
+    let fresh = session(&app, "desktop").await;
+    request(&r, &fresh, "/v1/devices", Some(b), 403).await;
+    let mut c = registration(3);
+    c["managed_v1"] = json!(true);
+    c["public_key"] = json!(public(&random()));
+    assert_eq!(
+        request(&r, &fresh, "/v1/devices", Some(c), 200).await["delegated"],
+        true
+    );
 }

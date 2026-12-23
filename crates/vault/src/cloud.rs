@@ -316,6 +316,15 @@ impl Store {
             );
             if d.status == "pending" {
                 ensure!(!p.unlocked(), "Device is no longer trusted");
+                let changed = p.managed != d.managed_ready;
+                drop(db);
+                if changed {
+                    self.update(|p| {
+                        auth.check(p)?;
+                        p.managed = d.managed_ready;
+                        Ok(())
+                    })?;
+                }
                 return Ok(d);
             }
             ensure!(d.status == "trusted", "Device unavailable");

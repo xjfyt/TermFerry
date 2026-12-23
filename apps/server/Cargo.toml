@@ -19,6 +19,7 @@ serde_json = "1"
 sha2 = "0.10"
 sqlx = { version = "0.8.6", default-features = false, features = ["postgres", "runtime-tokio", "tls-rustls", "uuid","macros","migrate"] }
 subtle = "2"
+termferry-record-crypto = { path = "../../crates/record-crypto" }
 termferry-web = { path = "../../crates/web", features = ["api"] }
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "signal", "net", "time"] }
 tower-http = { version = "0.6", features = ["fs"] }
@@ -26,5 +27,4 @@ url = "2"
 uuid = { version = "1", features = ["v4","serde"] }
 
 [dev-dependencies]
-termferry-record-crypto = { path = "../../crates/record-crypto" }
 tower = { version = "0.5", features = ["util"] }

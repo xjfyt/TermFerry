@@ -1,4 +1,5 @@
 import { badge } from './artwork'
+import { enrollment, nextStep } from './enrollment'
 import { directory, groupKey, detail, type Availability } from './directory'
 import { ArrowDownAZ, ArrowUpAZ, ChevronRight, Tags, Ellipsis, Info, LayoutGrid, Link2Off, List, Monitor, Pencil, RefreshCw, Search, Server, ShieldCheck, ShieldOff, X } from 'lucide'
 import { remote, request, targetPath, type Account, type Audit, type Device, type Target } from './api'
@@ -222,15 +223,69 @@ export class HostsView {
   }
 }
 
+function enrollmentControls(device: Device, refresh: () => void) {
+  const mode = enrollment(device)
+  if (mode === 'desktop') return el('p', 'intro', t(
+    '请在持有恢复码的可信桌面端核对配对码并批准新设备。网页无法代为发放主密钥。',
+    'Compare pairing codes and approve on a trusted desktop with the recovery key. The web console cannot issue a master key.'))
+  if (mode === 'legacy') return el('p', 'intro', t(
+    '新设备登录后自动同步。升级服务端以管理自动授权。', 'New devices sync on sign-in. Upgrade the server to manage automatic approval.'))
+  const automatic = mode === 'automatic'
+  const enable = t('开启自动授权', 'Enable automatic approval')
+  const disable = t('关闭自动授权', 'Disable automatic approval')
+  const control = button(automatic ? disable : enable, null, () => {
+    showDialog(automatic ? disable : enable, el('p', '', automatic
+      ? t('新设备需在此页逐台批准。已信任的设备继续同步。', 'New devices will need approval here. Trusted devices will continue to sync.')
+      : t('登录本账户的新设备将能同步主机和凭据。已撤销的设备仍被阻止。', 'New devices signing into your account can sync hosts and credentials. Revoked devices stay blocked.')),
+    t('确认', 'Confirm'), async () => {
+      await request('devices/enrollment', 'POST', { auto_enroll: !automatic })
+      refresh()
+    })
+  }, 'muted-btn')
+  return el('div', 'enrollment', el('div', '',
+    el('h2', '', automatic ? t('登录后自动授权', 'Automatic approval') : t('逐台批准新设备', 'Manual approval')),
+    el('p', 'intro', automatic
+      ? t('新设备登录后自动同步主机和凭据。请撤销不再使用的设备。', 'New devices sync hosts and credentials on sign-in. Revoke devices you no longer use.')
+      : t('登录后 15 分钟内核对配对码并批准。已信任的设备继续同步。', 'Check the pairing code and approve within 15 minutes of sign-in. Trusted devices continue to sync.'))), control)
+}
+
+function approval(item: Device, path: string, refresh: () => void) {
+  const action = nextStep(item)
+  if (!action || action === 'desktop') return
+  const signIn = t('请使用 0.3.2 或更高版本的桌面端重新登录。', 'Sign in again with desktop version 0.3.2 or later.')
+  if (action === 'sign-in') return el('p', 'hint', signIn)
+  if (action === 'expired') return el('p', 'hint', t('申请已过期。', 'Request expired. ') + signIn)
+  if (action === 'approved') return el('p', 'hint', t('已批准。请在批准后 15 分钟内用新版桌面端重新登录。', 'Approved. Sign in again on the updated desktop app within 15 minutes of approval.'))
+  return button(t('批准同步', 'Approve sync'), ShieldCheck, () => {
+    const code = el('input')
+    code.required = code.autofocus = true
+    code.autocomplete = 'off'
+    code.placeholder = t('16 位配对码', '16-digit pairing code')
+    code.setAttribute('aria-label', code.placeholder)
+    code.pattern = '[0-9a-fA-F]{16}'
+    code.maxLength = 16
+    showDialog(t('批准设备同步', 'Approve device sync'), el('div', '',
+      el('bdi', '', item.name), el('p', 'intro', t(
+        '输入该设备「账户与同步」页显示的配对码。批准后 15 分钟内用 0.3.2 或更高版本重新登录，即可同步主机和凭据。',
+        'Enter the code shown under Account & sync on this device. To sync hosts and credentials, sign in again with version 0.3.2 or later within 15 minutes of approval.')), code),
+    t('批准', 'Approve'), async () => {
+      await request(path + '/authorize', 'POST', { pairing_code: code.value })
+      refresh()
+    })
+  }, 'muted-btn')
+}
+
 export function devices(container: HTMLElement, items: Device[], refresh: () => void) {
   const labels = { trusted: t('已信任', 'Trusted'), pending: t('待批准', 'Pending'), revoked: t('已撤销', 'Revoked') }
   const list = el('div', 'items')
-  container.replaceChildren(heading('devices', refresh),
-    el('p', 'intro', items.some(d => d.managed_ready)
-      ? t('新设备登录后会自动同步主机和凭据。请撤销不再使用的设备。', 'New devices sync hosts and credentials on sign-in. Revoke devices you no longer use.')
-      : t('请在已信任的桌面设备上批准新设备。', 'Approve new devices from a trusted desktop before they can sync.')), list)
+  container.replaceChildren(heading('devices', refresh))
+  if (items.length) container.append(enrollmentControls(items[0], refresh))
+  container.append(list)
   for (const item of items) {
     const path = 'devices/' + encodeURIComponent(item.id)
+    const action = nextStep(item)
+    const state = action === 'approved' || action === 'sign-in' ? t('待重登', 'Sign in again')
+      : action === 'expired' ? t('已过期', 'Expired') : labels[item.status]
     const row = el('article', 'device item',
       el('span', 'server', icon(Monitor, 21)),
       el('div', 'name', el('bdi', 'truncate', item.name),
@@ -238,7 +293,7 @@ export function devices(container: HTMLElement, items: Device[], refresh: () => 
       el('div', 'stamps',
         el('span', '', t('最近活跃 ', 'Last seen ') + date(item.last_active)),
         el('span', '', t('上次同步 ', 'Last sync ') + date(item.last_sync))),
-      el('span', 'state ' + item.status, labels[item.status]))
+      el('span', 'state ' + item.status, state))
     const actions = el('div', 'row-actions')
     if (item.status !== 'revoked') {
       actions.append(button(t('重命名', 'Rename'), Pencil, () => {
@@ -264,6 +319,8 @@ export function devices(container: HTMLElement, items: Device[], refresh: () => 
       }, 'solo subtle-danger'))
     }
     row.append(actions)
+    const step = approval(item, path, refresh)
+    if (step) row.append(el('div', 'device-step', step))
     list.append(row)
   }
   if (!items.length) list.append(empty(Monitor, t('还没有登录设备', 'No devices yet'), t('在桌面端登录后，设备将显示在这里。', 'Sign in from the desktop app to see your devices.')))
@@ -310,6 +367,6 @@ export function accountView(container: HTMLElement, user: Account, logout: () =>
       button(t('退出登录', 'Sign out'), X, logout, 'subtle-danger')),
     el('div', 'account-block',
       el('h2', '', t('设备恢复', 'Device recovery')),
-      el('p', 'intro', t('启用托管后，登录即可同步。若新设备显示待批准，请在受信设备上批准，或在桌面端使用离线恢复码。网页不会索取恢复码。', 'Managed devices sync on sign-in. For pending devices, use a trusted desktop or an offline recovery code. This site will never ask for your recovery code.')),
+      el('p', 'intro', t('托管账户在「登录设备」管理自动授权和逐台批准。其他账户请在可信桌面端批准。离线恢复码仅在桌面端使用。', 'Manage automatic or manual approval under Devices for managed accounts. Other accounts require a trusted desktop. Only use recovery codes in the desktop app.')),
       notices))
 }

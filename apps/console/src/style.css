@@ -78,6 +78,11 @@ nav button.chosen, nav button.chosen:hover:not(:disabled) { background: var(--se
 
 /* Devices, account and audit data */
 .items { margin-top: 12px; }
+.enrollment { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; padding: 16px; background: var(--card); border-radius: 12px; }
+.enrollment > div { flex: 1 1 300px; }
+.device-step { grid-column: 2 / -1; }
+.device-step button { color: var(--blue); }
+.device-step p { color: #c4cce0; }
 .item { align-items: center; padding: 19px 6px; }
 .device { display: grid; grid-template-columns: auto minmax(0,1fr) minmax(0,1.4fr) 90px 80px; gap: 14px; }
 .device .server { background: #88baff18; color: var(--blue); }

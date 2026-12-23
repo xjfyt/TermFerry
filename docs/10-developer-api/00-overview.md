@@ -3,7 +3,7 @@
 > **对应代码** — [API 路由](../../apps/server/src/main.rs)、[设备](../../apps/server/src/devices.rs)、[同步](../../apps/server/src/sync.rs)、[网关授权](../../crates/web/src/api.rs)
 >
 > **维护提示** — 路由、字段、权限、错误和兼容规则变化时更新
-> **最后验证** — 2026-12-22（依据实现核对，跨版本兼容性待验证）
+> **最后验证** — 2026-12-23（依据实现核对，跨版本兼容性待验证）
 
 **CURRENT**。下表使用绝对路由。身份来自服务端验证的会话。所有设备、库与操作 ID 使用 UUID，记录 ID 使用不透明字符串。请求的 JSON 体上限为 1 MiB。
 
@@ -20,13 +20,16 @@ Web 使用 HttpOnly、SameSite=Lax 的 `tf_session` Cookie，HTTPS 时设置 Sec
 | `GET /v1/me`、`POST /v1/logout` | 已登录 | 查询 subject、kind、csrf、device_id，或销毁本次会话 |
 | `POST /v1/devices` | 桌面 SSO | 绑定本会话。首台仅可在空库显式初始化。重登检查原设备公钥及设备秘密 |
 | `GET /v1/devices/me` | 已绑定桌面 | 查询本人设备状态及专属密钥信封 |
-| `GET /v1/devices` | 本人 Web 或可信桌面 | 设备 ID、名称、平台、架构、版本、状态、活跃与同步时间（Unix 秒） |
+| `GET /v1/devices` | 本人 Web 或可信桌面 | 设备 ID、名称、平台、架构、版本、状态、活跃与同步时间（Unix 秒）。`managed_ready` 为真时 `auto_enroll` 表示自动授权设置。`request_active` 表示待批申请有效，`authorized` 表示已获限时重新登录许可。列表不含密钥信封 |
 | `PATCH /v1/devices/{id}` | 同上 | name 为非空无控制字符文本，最长 192 字节 |
+| `POST /v1/devices/managed` | 持有主密钥的可信桌面 | 输入 `envelope`，首次委托记录子密钥。重复提交返回 409 |
+| `POST /v1/devices/enrollment` | 已完成委托的本人 Web | 输入布尔值 `auto_enroll`，修改新设备自动授权，成功返回 204 |
+| `POST /v1/devices/{id}/authorize` | 已关闭自动授权的托管账户 Web | 输入 `pairing_code` 核对 15 分钟内的待批申请。成功返回 204，允许该设备在随后 15 分钟内重新登录。配对码错误返回 400，状态不符返回 409 |
 | `POST /v1/devices/{id}/approve` | 可信桌面 | 输入 public_key、envelope，检查未过期的待批申请与已登记公钥 |
 | `POST /v1/devices/{id}/recover` | 当前待批桌面 | 输入 proof、envelope。proof 为恢复材料派生的独立证明，禁止提交明文主密钥 |
 | `POST /v1/devices/{id}/revoke` | 本人 Web 或可信桌面 | 立即撤销该设备的桌面会话并移除设备密钥信封 |
 
-设备注册提交 id、name、platform、arch、version、public_key 和 device_secret。公钥和独立设备秘密均为 32 字节，使用 URL 安全 Base64 无填充编码。初始化另需 recovery_hash 和 envelope。成功后返回 vault_id、epoch 和设备状态 pending、trusted 或 revoked。新设备只有完成审批或恢复才能访问库。
+设备注册提交 id、name、platform、arch、version、public_key 和 device_secret。公钥和独立设备秘密均为 32 字节，使用 URL 安全 Base64 无填充编码。初始化另需 recovery_hash 和 envelope。成功后返回 vault_id、epoch 和设备状态 pending 或 trusted。已撤销设备不能重新注册。托管授权需要 `managed_v1=true` 和 5 分钟内完成登录的未绑定桌面会话，成功后发放 `delegated_envelope` 并撤销旧待批会话。非托管账户保留可信桌面审批或恢复流程。
 
 ## 二、变更协议
 

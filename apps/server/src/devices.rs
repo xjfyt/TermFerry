@@ -28,6 +28,9 @@ pub struct Device {
     vault_id: Uuid,
     epoch: Uuid,
     delegated: bool,
+    auto_enroll: bool,
+    request_active: bool,
+    authorized: bool,
     #[sqlx(skip)]
     managed_public: Option<String>,
     #[sqlx(skip)]
@@ -69,7 +72,9 @@ const SELECT: &str = "SELECT d.id,d.name,d.platform,d.arch,d.version,d.public_ke
     floor(extract(epoch FROM d.last_sync))::bigint AS last_sync,
     CASE WHEN d.id=$2 AND NOT d.delegated THEN d.envelope ELSE NULL END AS envelope,
     CASE WHEN d.id=$2 AND d.delegated THEN d.envelope ELSE NULL END AS delegated_envelope,
-    d.delegated,v.id AS vault_id,v.epoch
+    d.delegated,v.id AS vault_id,v.epoch,v.auto_enroll,
+    d.status='pending' AND d.requested_at>now()-interval '15 minutes' AS request_active,
+    d.status='pending' AND COALESCE(d.authorized_until>now(),false) AS authorized
     FROM tf_devices d JOIN tf_vaults v ON d.subject=v.subject WHERE d.subject=$1";
 
 #[derive(Deserialize)]
@@ -205,14 +210,15 @@ pub async fn register(
     } else {
         false
     };
-    sqlx::query("SELECT id FROM tf_vaults WHERE subject=$1 FOR UPDATE")
-        .bind(&s.subject)
-        .fetch_one(&mut *tx)
-        .await
-        .map_err(|e| match e {
-            sqlx::Error::RowNotFound => Error(StatusCode::FORBIDDEN, "bootstrap_disabled"),
-            e => e.into(),
-        })?;
+    let automatic: bool =
+        sqlx::query_scalar("SELECT auto_enroll FROM tf_vaults WHERE subject=$1 FOR UPDATE")
+            .bind(&s.subject)
+            .fetch_one(&mut *tx)
+            .await
+            .map_err(|e| match e {
+                sqlx::Error::RowNotFound => Error(StatusCode::FORBIDDEN, "bootstrap_disabled"),
+                e => e.into(),
+            })?;
     // Only a new login can turn a pending registration into a trusted one.
     // Never assume freshness from a request flag or the client clock.
     let fresh: bool = sqlx::query_scalar(
@@ -226,15 +232,15 @@ pub async fn register(
     .fetch_one(&mut *tx)
     .await?;
     let hash = digest(&q.device_secret);
-    let existing: Option<(String, String, String, bool)> = sqlx::query_as(
-        "SELECT status,public_key,secret_hash,delegated FROM tf_devices
+    let existing: Option<(String, String, String, bool, bool)> = sqlx::query_as(
+        "SELECT status,public_key,secret_hash,delegated,COALESCE(authorized_until>now(),false) FROM tf_devices
          WHERE id=$1 AND subject=$2 FOR UPDATE",
     )
     .bind(q.id)
     .bind(&s.subject)
     .fetch_optional(&mut *tx)
     .await?;
-    if let Some((status, public, secret, delegated)) = &existing
+    if let Some((status, public, secret, delegated, _)) = &existing
         && (status == "revoked"
             || public != &q.public_key
             || !equal(secret, &hash)
@@ -245,6 +251,7 @@ pub async fn register(
     let eligible = fresh
         && q.managed_v1
         && !created
+        && (automatic || matches!(&existing, Some((_, _, _, _, true))))
         && existing
             .as_ref()
             .is_none_or(|(status, ..)| status == "pending");
@@ -278,6 +285,7 @@ pub async fn register(
         ON CONFLICT(id) DO UPDATE SET last_active=now(),platform=EXCLUDED.platform,
         arch=EXCLUDED.arch,version=EXCLUDED.version,requested_at=now(),
         status=CASE WHEN EXCLUDED.delegated THEN 'trusted' ELSE tf_devices.status END,
+        authorized_until=CASE WHEN EXCLUDED.delegated THEN NULL ELSE tf_devices.authorized_until END,
         envelope=COALESCE(EXCLUDED.envelope, tf_devices.envelope),
         delegated=(tf_devices.delegated OR EXCLUDED.delegated)
         WHERE tf_devices.subject=EXCLUDED.subject AND tf_devices.secret_hash=EXCLUDED.secret_hash
@@ -317,6 +325,71 @@ pub struct Rename {
 #[derive(Deserialize)]
 pub struct Provision {
     envelope: String,
+}
+
+#[derive(Deserialize)]
+pub struct Enrollment {
+    auto_enroll: bool,
+}
+
+#[derive(Deserialize)]
+pub struct Authorization {
+    pairing_code: String,
+}
+
+async fn managed_web(app: &App, s: &Session) -> Result<Transaction<'static, Postgres>> {
+    if s.kind != "web" {
+        return Err(FORBIDDEN);
+    }
+    let (mut tx, _) = locked(app, s).await?;
+    if !termferry_web::managed_ready(&mut tx, &s.subject).await? {
+        return Err(FORBIDDEN);
+    }
+    Ok(tx)
+}
+
+pub async fn enrollment(
+    State(app): State<App>,
+    Extension(s): Extension<Session>,
+    Json(q): Json<Enrollment>,
+) -> Result<StatusCode> {
+    let mut tx = managed_web(&app, &s).await?;
+    sqlx::query("UPDATE tf_vaults SET auto_enroll=$2 WHERE subject=$1")
+        .bind(&s.subject)
+        .bind(q.auto_enroll)
+        .execute(&mut *tx)
+        .await?;
+    tx.commit().await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+// A web grant only permits the next fresh, capable sign-in. Never promote a
+// pending session or send an envelope to the browser.
+pub async fn authorize(
+    State(app): State<App>,
+    Extension(s): Extension<Session>,
+    Path(id): Path<Uuid>,
+    Json(q): Json<Authorization>,
+) -> Result<StatusCode> {
+    let mut tx = managed_web(&app, &s).await?;
+    let public: String = sqlx::query_scalar(
+        "UPDATE tf_devices SET authorized_until=now()+interval '15 minutes'
+         WHERE subject=$1 AND id=$2 AND status='pending'
+         AND requested_at>now()-interval '15 minutes'
+         AND (authorized_until IS NULL OR authorized_until<=now())
+         AND EXISTS(SELECT FROM tf_vaults WHERE subject=$1 AND NOT auto_enroll)
+         RETURNING public_key",
+    )
+    .bind(&s.subject)
+    .bind(id)
+    .fetch_optional(&mut *tx)
+    .await?
+    .ok_or(crate::CONFLICT)?;
+    if !termferry_record_crypto::pairing(&public).eq_ignore_ascii_case(q.pairing_code.trim()) {
+        return Err(INVALID);
+    }
+    tx.commit().await?;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 // Delegated desktops may read/write records but never distribute their records
