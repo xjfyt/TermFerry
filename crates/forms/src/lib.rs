@@ -39,6 +39,7 @@ impl EventEmitter<Event> for Panel {}
 enum Pick {
     Group,
     Identity,
+    Key,
     Host,
     Jump,
     Startup,
@@ -98,6 +99,8 @@ struct Draft {
     file_task: Option<Task<()>>,
     preview: Option<edit::Preview>,
     picker: Option<Pick>,
+    editor_scroll: ScrollHandle,
+    credential_scroll: ScrollHandle,
 }
 
 pub struct Panel {
@@ -125,10 +128,24 @@ impl Panel {
         cx: &mut Context<Self>,
     ) -> Self {
         let search = cx.new(|cx| {
-            InputState::new(window, cx).placeholder(if zh { "搜索…" } else { "Search…" })
+            let prompt = match (&page, zh) {
+                (Page::Host(_), true) => "搜索名称或用户名",
+                (Page::Host(_), false) => "Search name or username",
+                (_, true) => "搜索…",
+                (_, false) => "Search…",
+            };
+            InputState::new(window, cx).placeholder(prompt)
         });
-        cx.subscribe(&search, |_, _, _: &InputEvent, cx| cx.notify())
-            .detach();
+        cx.subscribe(&search, |panel, _, event: &InputEvent, cx| {
+            if matches!(event, InputEvent::Change)
+                && let Some(d) = &panel.draft
+                && matches!(d.picker, Some(Pick::Identity | Pick::Key))
+            {
+                d.credential_scroll.scroll_to_top_of_item(0);
+            }
+            cx.notify();
+        })
+        .detach();
         let mut this = Self {
             page,
             store,
@@ -241,7 +258,9 @@ impl Panel {
             self.confirm = None;
             cx.notify();
         } else if let Some(d) = &mut self.draft {
-            if d.picker.take().is_some() {
+            if let Some(pick @ (Pick::Identity | Pick::Key)) = d.picker {
+                self.run(Action::Pick(pick), w, cx);
+            } else if d.picker.take().is_some() {
                 cx.notify();
             } else {
                 self.run(Action::Back, w, cx);
@@ -278,6 +297,11 @@ impl Panel {
     fn run(&mut self, action: Action, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(d) = self.draft.as_mut() {
             d.keys.save_after = None;
+            if matches!(d.picker, Some(Pick::Identity | Pick::Key)) {
+                // The picker search disappears. Keep keyboard shortcuts and IME
+                // input attached to a field that survives the credential change.
+                window.focus(&d.fields["username"].focus_handle(cx), cx);
+            }
         }
         if !matches!(action, Action::Pick(_))
             && let Some(d) = &mut self.draft
@@ -416,11 +440,19 @@ impl Panel {
                 match action {
                     Action::Pick(p) => {
                         d.picker = (d.picker != Some(p)).then_some(p);
+                        if matches!(d.picker, Some(Pick::Identity | Pick::Key)) {
+                            d.credential_scroll = ScrollHandle::new();
+                            self.search.update(cx, |s, cx| {
+                                s.set_value("", window, cx);
+                                s.focus(window, cx);
+                            });
+                        }
                         return Ok(());
                     }
                     Action::Choose(p, id) => match p {
                         Pick::Group => d.group = id,
-                        Pick::Identity => {
+                        Pick::Identity | Pick::Key => {
+                            d.file_task = None;
                             d.identity = id;
                             d.inline = false;
                         }
@@ -433,6 +465,7 @@ impl Panel {
                         Pick::Menu => (),
                     },
                     Action::ToggleInline => {
+                        d.file_task = None;
                         d.inline = !d.inline;
                     }
                     Action::Auth(kind) => {

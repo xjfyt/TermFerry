@@ -1,3 +1,4 @@
+mod credentials;
 mod host;
 mod keys;
 mod library;
@@ -8,6 +9,7 @@ use gpui_kit::component::{
     IconName,
     button::{Button, ButtonCustomVariant, ButtonVariants},
     input::{Input, InputContentType, Textarea},
+    scroll::ScrollableElement,
 };
 use std::time::Duration;
 
@@ -158,12 +160,6 @@ impl Panel {
                 &d.group,
                 "group",
             ),
-            Pick::Identity => (
-                self.t("身份", "Identity"),
-                self.t("选择已有身份", "Select an identity"),
-                &d.identity,
-                "identity",
-            ),
             Pick::Jump => (
                 self.t("跳板机", "Jump host"),
                 self.t("直接连接", "Direct connection"),
@@ -176,7 +172,9 @@ impl Panel {
                 &d.base.startup_snippet_id,
                 "startup",
             ),
-            Pick::Os | Pick::Backspace | Pick::Theme | Pick::Menu => unreachable!(),
+            Pick::Os | Pick::Backspace | Pick::Theme | Pick::Menu | Pick::Identity | Pick::Key => {
+                unreachable!()
+            }
             Pick::Host => (
                 self.t("SSH 主机", "SSH host"),
                 self.t("请选择主机", "Select a host"),
@@ -189,7 +187,6 @@ impl Panel {
             matches!(
                 (which, &r.data),
                 (Pick::Group, Data::Group(_))
-                    | (Pick::Identity, Data::Identity(_))
                     | (Pick::Startup, Data::Snippet(_))
                     | (Pick::Host, Data::Host(_))
             ) || (allow_jump && d.valid_jump(r))
@@ -207,7 +204,6 @@ impl Panel {
         let open = d.picker == Some(which);
         let symbol = match which {
             Pick::Group => I::FolderOpen,
-            Pick::Identity => I::KeyRound,
             Pick::Host | Pick::Jump => I::Server,
             Pick::Startup => I::Terminal,
             _ => unreachable!(),
@@ -257,11 +253,7 @@ impl Panel {
             choices = choices.child(
                 self.button(
                     format!("none-{key}"),
-                    if which == Pick::Identity {
-                        self.t("使用密码或连接时询问", "Password or prompt")
-                    } else {
-                        placeholder
-                    },
+                    placeholder,
                     Action::Choose(which, None),
                     cx,
                 )
@@ -270,12 +262,8 @@ impl Panel {
             for opt in options {
                 let option_id = opt.id.clone();
                 let mut label = opt.label().to_owned();
-                match &opt.data {
-                    Data::Identity(i) => {
-                        label.push_str(&format!("  ·  {}  {}", i.username, self.auth_name(i.kind)))
-                    }
-                    Data::Host(h) => label.push_str(&format!("  ·  {}:{}", h.host, h.port)),
-                    _ => {}
+                if let Data::Host(h) = &opt.data {
+                    label.push_str(&format!("  ·  {}:{}", h.host, h.port));
                 }
                 choices = choices.child(
                     row()
@@ -304,7 +292,14 @@ impl Panel {
                         })),
                 );
             }
-            result = result.child(reveal(format!("menu-{key}"), div().child(choices)));
+            result = result.child(reveal(
+                format!("menu-{key}"),
+                div().child(
+                    choices
+                        .overflow_y_scrollbar()
+                        .id(format!("choose-scroll-{key}")),
+                ),
+            ));
         }
         result
     }
@@ -582,6 +577,11 @@ impl Render for Panel {
         if drawer {
             root = root.bg(rgb(BASE)).border_l_1().border_color(rgb(RAISED));
         }
+        if let Some(d) = &self.draft
+            && let Some(which @ (Pick::Identity | Pick::Key)) = d.picker
+        {
+            return root.child(self.credential_picker(d, which, cx));
+        }
         let header = row()
             .h(px(57.))
             .bg(rgb(SIDE))
@@ -665,8 +665,10 @@ impl Render for Panel {
                     .id("edit-scroll")
                     .flex_1()
                     .min_h_0()
+                    .track_scroll(&d.editor_scroll)
                     .overflow_y_scroll()
-                    .child(self.editor(d, &all, cx)),
+                    .child(self.editor(d, &all, cx))
+                    .vertical_scrollbar(&d.editor_scroll),
             );
         } else if library {
             root = root.child(self.library(&all, area, cx));

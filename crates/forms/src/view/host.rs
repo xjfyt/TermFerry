@@ -187,7 +187,11 @@ impl Panel {
                     })),
             );
         }
-        div().child(choices)
+        div().child(
+            choices
+                .overflow_y_scrollbar()
+                .id(format!("options-scroll-{id}")),
+        )
     }
 
     fn setting(&self, d: &Draft, which: Pick, cx: &Context<Self>) -> Div {
@@ -341,7 +345,7 @@ impl Panel {
                         credentials.child(hint(self.credential_status(AuthKind::Password)));
                 }
             }
-            credentials = credentials.child(self.picker(d, Pick::Identity, all, cx));
+            credentials = credentials.child(self.credential_controls(d, all, cx));
         }
         let toggle = if d.inline {
             self.t("返回", "Back")

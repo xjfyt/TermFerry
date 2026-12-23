@@ -254,6 +254,13 @@ impl Panel {
                 match value {
                     Some(Import::Keys(keys)) => panel.import_keys(keys, cx),
                     Some(Import::Path(path)) => {
+                        // Only switch away from the linked identity after a successful
+                        // selection. Cancelling the file dialog leaves the draft intact.
+                        if matches!(panel.page, Page::Host(_)) && !d.inline {
+                            d.inline = true;
+                            d.auth = AuthKind::KeyFile;
+                            d.fields["passphrase"].update(cx, |f, cx| f.set_value("", w, cx));
+                        }
                         d.fields["key-path"].update(cx, |f, cx| f.set_value(path, w, cx));
                         panel.changed(cx);
                     }
