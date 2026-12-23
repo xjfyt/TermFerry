@@ -54,9 +54,9 @@ python3 packaging/desktop.py
 python packaging/desktop.py --arch x64 --fetch-inno
 ```
 
-安装程序和 ZIP 包含同一份主程序、图标、许可文件及 VC 运行库。脚本通过 `vswhere` 查找目标架构的 `VC\Redist\MSVC\14.*`，逐一核对主程序与 DLL 的 PE 架构。缺少运行库时在 Visual Studio 安装器中补齐对应架构的 MSVC 组件。运行库只部署到应用目录，发布者须随构建工具升级重新打包。发布前按[微软分发说明](https://learn.microsoft.com/en-us/cpp/windows/redistributing-visual-cpp-files/)核对相应版本的许可和文件范围（部署方式于 2026-12-23 复核）。
+安装程序和 ZIP 包含同一份主程序、图标、许可文件及 VC 运行库。脚本通过 `vswhere` 查找目标架构的 `VC\Redist\MSVC\14.*`，逐一核对主程序与 DLL 的 PE 架构。两种架构均包含 `msvcp140.dll` 和 `vcruntime140.dll`，只有 x64 包包含 `vcruntime140_1.dll`。ARM64 运行库目录可能包含供 x64 使用的同名文件。缺少运行库时在 Visual Studio 安装器中补齐对应架构的 MSVC 组件。运行库只部署到应用目录，发布者须随构建工具升级重新打包。发布前按[微软分发说明](https://learn.microsoft.com/en-us/cpp/windows/redistributing-visual-cpp-files/)核对相应版本的许可和文件范围（部署方式于 2026-12-23 复核）。
 
-Windows 作业在临时运行器上依次静默安装、重装和卸载，核对主程序摘要、运行库、开始菜单快捷方式和无关文件保留情况。正式升级仍需在隔离资料上从上一版本复测，确认原有主机、分组与身份可读。
+Windows 作业在临时运行器上依次静默安装、重装和卸载，用 `dumpbin /dependents` 核对安装目录是否包含主程序直接依赖的 VC 运行库，并检查架构对应的文件集合、主程序摘要、开始菜单快捷方式和无关文件保留情况。正式升级仍需在隔离资料上从上一版本复测，确认原有主机、分组与身份可读。
 
 ## 三、打包与发布边界
 

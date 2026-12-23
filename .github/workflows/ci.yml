@@ -141,6 +141,12 @@ jobs:
           $shortcut = Join-Path ([Environment]::GetFolderPath('Programs')) 'TermFerry.lnk'
           $setup = (Get-Item dist/desktop/*.setup.exe).FullName
           $expected = (Get-FileHash target/release/termferry-desktop.exe).Hash
+          $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
+          $dumpbin = & $vswhere -latest -products '*' -find 'VC\Tools\MSVC\*\bin\Host*\*\dumpbin.exe' |
+            Select-Object -First 1
+          $imports = & $dumpbin /dependents target/release/termferry-desktop.exe
+          if ($LASTEXITCODE -ne 0) { throw 'Could not inspect desktop imports' }
+          $runtime = @('msvcp140.dll', 'vcruntime140.dll') + ($imports.Trim() -match '^(msvcp|vcruntime)140\w*\.dll$')
           $silent = '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART'
           foreach ($lang in 'zh', 'en') {
             $process = Start-Process -FilePath $setup -Wait -PassThru -WindowStyle Hidden `
@@ -148,9 +154,11 @@ jobs:
             if ($process.ExitCode -ne 0 -or (Get-FileHash $app).Hash -ne $expected -or !(Test-Path $shortcut)) {
               throw "TermFerry $lang installation failed"
             }
-            foreach ($dll in 'msvcp140.dll', 'vcruntime140.dll') {
+            foreach ($dll in ($runtime | Sort-Object -Unique)) {
               if (!(Test-Path (Join-Path $installDir $dll))) { throw "Missing $dll" }
             }
+            $hasX64Runtime = Test-Path (Join-Path $installDir 'vcruntime140_1.dll')
+            if ($hasX64Runtime -ne ('${{ matrix.arch }}' -eq 'x64')) { throw 'Wrong VC runtime set' }
           }
           $keep = New-Item -ItemType File -Path (Join-Path $installDir 'keep.txt')
           $uninstaller = (Get-Item "$installDir/unins*.exe").FullName

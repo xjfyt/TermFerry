@@ -105,7 +105,8 @@ def windows_runtime(arch):
     expect(candidates, f"Missing Visual Studio {arch} VC Redist CRT")
     crt = max(candidates, key=lambda p: tuple(map(int, p.parent.parent.name.split("."))))
     files = [crt / "msvcp140.dll", crt / "vcruntime140.dll"]
-    if arch == "x64" or (crt / "vcruntime140_1.dll").is_file():
+    # The ARM64 redist directory can also contain the x64 compatibility DLL.
+    if arch == "x64":
         files.append(crt / "vcruntime140_1.dll")
     return files
 

@@ -1,7 +1,7 @@
 # 迭代条目台账
 
 > **维护提示** — 事项开始、验证、阻塞、完成或发布时更新
-> **最后验证** — 2026-12-23（Windows x64 开发构建与隔离回归）
+> **最后验证** — 2026-12-23（Windows x64 回归与全平台构建复核）
 
 **CURRENT · 0.3.3 客户端构建**。编号保持稳定，计划中出现的版本是范围标签，不代表已有版本或安装包。
 
@@ -158,6 +158,10 @@ TF-10、TF-50 保留 Orbit 图形，改为深蓝底和银白线条。Windows 的
 ### 10、0.3.3 全平台构建与发布
 
 TF-50 统一 Rust 工作区与网页控制台版本为 0.3.3。沿用 Windows 双架构、macOS arm64、Linux x64 和服务端 linux/amd64 构建矩阵。提交时尚未发布，构建结果见 [GitHub Actions](https://github.com/xjfyt/TermFerry/actions/workflows/ci.yml)，安装包、校验值和签名状态以 [GitHub Releases](https://github.com/xjfyt/TermFerry/releases) 为准。
+
+### 11、0.3.3 Windows 运行库架构复核
+
+TF-50 [首轮构建](https://github.com/xjfyt/TermFerry/actions/runs/51293482856)通过集成检查、服务镜像、macOS、Linux 和 Windows x64 作业。Windows ARM64 主程序编译成功，打包时 PE 检查拦截了运行库目录中的 x64 兼容文件。改为仅在 x64 打包该文件，安装和覆盖测试同时检查主程序直接导入的 VC 运行库。Windows x64 本地复核导入列表和两种架构的选取逻辑，原生 ARM64 安装验证待下一轮构建。
 
 ---
 
