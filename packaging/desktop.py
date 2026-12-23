@@ -2,6 +2,7 @@
 """Package a native release. Run at the repository root after cargo build --release."""
 
 import argparse
+from contextlib import contextmanager
 import hashlib
 import json
 import os
@@ -13,11 +14,31 @@ import struct
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
+import time
 from urllib.request import urlopen
 import zipfile
 
 
 ROOT = Path(__file__).resolve().parents[1]
+
+
+@contextmanager
+def build_directory():
+    directory = TemporaryDirectory(prefix="termferry-")
+    try:
+        yield Path(directory.name)
+    finally:
+        # Windows on ARM can keep the emulated Inno compiler DLL mapped briefly.
+        for delay in (0.1, 0.2, 0.5, 1, 2, 4):
+            try:
+                directory.cleanup()
+                break
+            except PermissionError:
+                if sys.platform != "win32":
+                    raise
+                time.sleep(delay)
+        else:
+            directory.cleanup()
 
 
 def run(*cmd):
@@ -219,8 +240,7 @@ def main():
     destination = Path(args.out).resolve()
     destination.mkdir(exist_ok=True, parents=True)
     expect(not list(destination.glob(name + ".*")), "Output files already exist. Choose --out for a new build.")
-    with TemporaryDirectory(prefix="termferry-") as tmp:
-        work = Path(tmp)
+    with build_directory() as work:
         if target_os == "windows":
             iscc = portable_inno(work) if args.fetch_inno else args.iscc or shutil.which("ISCC.exe")
             expect(iscc and Path(iscc).is_file(), "Inno Setup not found. Use --iscc PATH or --fetch-inno.")

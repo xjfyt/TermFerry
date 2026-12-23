@@ -163,6 +163,10 @@ TF-50 统一 Rust 工作区与网页控制台版本为 0.3.3。沿用 Windows �
 
 TF-50 [首轮构建](https://github.com/xjfyt/TermFerry/actions/runs/51293482856)通过集成检查、服务镜像、macOS、Linux 和 Windows x64 作业。Windows ARM64 主程序编译成功，打包时 PE 检查拦截了运行库目录中的 x64 兼容文件。改为仅在 x64 打包该文件，安装和覆盖测试同时检查主程序直接导入的 VC 运行库。Windows x64 本地复核导入列表和两种架构的选取逻辑，原生 ARM64 安装验证待下一轮构建。
 
+### 12、0.3.3 打包临时目录清理
+
+TF-50 [第二轮构建](https://github.com/xjfyt/TermFerry/actions/runs/51296465431)确认 ARM64 主程序和两个 VC 运行库架构正确，但退出打包时编译器 DLL 仍被占用，安装测试未启动。增加仅限 Windows 清理权限错误的有限重试。三项回归测试通过，另在 Windows x64 临时目录持有文件句柄 450 毫秒后释放，确认目录清理成功。原生安装测试仍由全平台构建执行。
+
 ---
 
 [文档中心](../README.md)

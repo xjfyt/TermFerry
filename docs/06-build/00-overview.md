@@ -48,7 +48,7 @@ python3 packaging/desktop.py
 
 使用与系统匹配的 `.setup.exe`，先退出正在运行的 TermFerry。安装向导支持简体中文和英文，默认装在当前用户的 `%LOCALAPPDATA%\Programs\TermFerry`，创建开始菜单快捷方式，可勾选桌面快捷方式。后续版本直接运行安装程序覆盖升级。在 Windows「已安装的应用」中卸载时保留本地资料。也可选择 ZIP，解压后直接运行 `TermFerry.exe`。两种方式共用当前账户的资料，请勿同时启动。
 
-本地与 CI 使用以下命令。ARM64 将 `x64` 换为 `arm64`。`--fetch-inno` 会下载并校验 [Inno Setup 7.1.1](https://github.com/jrsoftware/issrc/releases/tag/is-7_1_1) 的 x86 编译器，在临时目录按[便携模式](https://jrsoftware.org/inno-setup/documentation/topic_technotes.htm)运行（编译工具与参数于 2026-12-23 复核）。离线可将该选项替换为 `--iscc <ISCC.exe 路径>`。若该工具已在 `PATH`，可省略这两个选项。
+本地与 CI 使用以下命令。ARM64 将 `x64` 换为 `arm64`。`--fetch-inno` 会下载并校验 [Inno Setup 7.1.1](https://github.com/jrsoftware/issrc/releases/tag/is-7_1_1) 的 x86 编译器，在临时目录按[便携模式](https://jrsoftware.org/inno-setup/documentation/topic_technotes.htm)运行（编译工具与参数于 2026-12-23 复核）。离线可将该选项替换为 `--iscc <ISCC.exe 路径>`。若该工具已在 `PATH`，可省略这两个选项。Windows 清理打包临时目录时若文件仍被占用，最多重试 6 次，累计等待 7.8 秒。持续占用仍会导致打包失败。可用 `python packaging/test_desktop.py` 复核重试和异常处理。
 
 ```powershell
 python packaging/desktop.py --arch x64 --fetch-inno
