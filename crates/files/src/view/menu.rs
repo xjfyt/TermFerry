@@ -75,7 +75,7 @@ impl Files {
             } else if local {
                 items.push(
                     option(I::ExternalLink, self.tr("打开方式…", "Open with…"), Open)
-                        .disabled(self.busy() || self.retry.is_some()),
+                        .disabled(!self.can_switch_host()),
                 );
             }
             let dest = self.pane(side.other());
@@ -86,7 +86,7 @@ impl Files {
                     option(I::ArrowLeft, self.tr("下载", "Download"), Send)
                 }
                 .disabled(
-                    self.session.is_none()
+                    self.picker.stage != Stage::Files
                         || dest.listing.path.is_empty()
                         || dest.loading
                         || self.working,
@@ -97,7 +97,7 @@ impl Files {
             items.push(
                 option(I::Trash, self.tr("删除…", "Delete…"), Delete)
                     .danger()
-                    .disabled(self.busy() || self.retry.is_some()),
+                    .disabled(!self.can_switch_host()),
             );
             items
         } else {
@@ -107,7 +107,8 @@ impl Files {
                 option(I::Pencil, self.tr("编辑路径", "Edit path"), Edit),
                 option(I::Copy, self.tr("复制目录路径", "Copy folder path"), Copy).disabled(empty),
                 PopupMenuItem::separator(),
-                option(I::FolderPlus, self.tr("新建文件夹", "New folder"), Folder).disabled(empty),
+                option(I::FolderPlus, self.tr("新建文件夹", "New folder"), Folder)
+                    .disabled(empty || self.picker.stage == Stage::Connecting),
                 option(I::Eye, self.tr("显示隐藏项", "Show hidden files"), Hidden)
                     .checked(self.show_hidden),
             ];
@@ -119,7 +120,7 @@ impl Files {
                         self.tr("切换主机", "Switch host"),
                         Switch,
                     )
-                    .disabled(self.busy()),
+                    .disabled(!self.can_switch_host()),
                 );
             }
             items
@@ -193,10 +194,7 @@ impl Files {
                     field.focus(w, cx)
                 });
             }
-            Switch => {
-                self.view.search[side as usize] = false;
-                self.disconnect(w, cx);
-            }
+            Switch => self.select_host(w, cx),
             Browse => {
                 if let Some(i) = index {
                     self.activate(side, i, w, cx)

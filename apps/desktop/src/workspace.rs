@@ -393,7 +393,7 @@ impl Desktop {
         let Some((id, host, session)) = pane
             .remote
             .clone()
-            .filter(|(id, _, _)| !id.is_empty() && !self.files.read(cx).busy())
+            .filter(|(id, _, _)| !id.is_empty() && self.files.read(cx).can_switch_host())
         else {
             return self.select(View::Files, w, cx);
         };

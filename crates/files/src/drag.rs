@@ -114,7 +114,7 @@ impl Files {
         stamp: Stamp,
         cx: &mut Context<Self>,
     ) -> Option<Export> {
-        if self.busy() || self.retry.is_some() {
+        if self.picker.stage != Stage::Files || !self.can_switch_host() {
             return None;
         }
         let session = self.session.clone()?;

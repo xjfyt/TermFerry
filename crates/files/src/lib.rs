@@ -4,6 +4,7 @@
 mod actions;
 mod drag;
 mod fs;
+mod picker;
 mod transfer;
 mod view;
 
@@ -14,8 +15,8 @@ use gpui_kit::{
     component::input::{InputEvent, InputState},
     *,
 };
+use picker::{HostPicker, Stage};
 use std::{collections::VecDeque, path::Path};
-use termferry_model::RecordData;
 use termferry_ssh::Session;
 use termferry_vault::Store;
 use tokio::sync::{mpsc, oneshot};
@@ -118,13 +119,6 @@ impl Drop for Active {
     }
 }
 
-struct HostRow {
-    id: String,
-    label: String,
-    address: String,
-    icon: String,
-}
-
 pub struct Files {
     view: view::ViewState,
     export: Option<drag::Activity>,
@@ -134,10 +128,9 @@ pub struct Files {
     zh: bool,
     local: Pane,
     remote: Pane,
-    hosts: Vec<HostRow>,
+    picker: HostPicker,
     host_id: Option<String>,
     session: Option<Session>,
-    connecting: bool,
     queue: VecDeque<Job>,
     current: Option<Active>,
     retry: Option<Job>,
@@ -178,10 +171,9 @@ impl Files {
             zh,
             local: Pane::new(window, cx, Side::Local),
             remote: Pane::new(window, cx, Side::Remote),
-            hosts: Vec::new(),
+            picker: HostPicker::new(window, cx),
             host_id: None,
             session: None,
-            connecting: false,
             queue: VecDeque::new(),
             current: None,
             retry: None,
@@ -247,39 +239,6 @@ impl Files {
         if self.zh { zh } else { en }
     }
 
-    pub fn refresh_hosts(&mut self, cx: &mut Context<Self>) {
-        match self.store.list() {
-            Ok(records) => {
-                self.hosts = records
-                    .into_iter()
-                    .filter_map(|record| {
-                        let RecordData::Host(h) = record.data else {
-                            return None;
-                        };
-                        Some(HostRow {
-                            icon: if h.os_icon.is_empty() {
-                                self.store
-                                    .preference(&termferry_model::os_cache_key(&h))
-                                    .ok()
-                                    .flatten()
-                                    .unwrap_or_default()
-                            } else {
-                                h.os_icon.clone()
-                            },
-                            id: record.id,
-                            label: h.display_name().to_owned(),
-                            address: format!("{}:{}", h.host, h.port),
-                        })
-                    })
-                    .collect();
-                self.hosts
-                    .sort_by_cached_key(|row| row.label.to_lowercase());
-            }
-            Err(e) => self.remote.error = Some(e.to_string()),
-        }
-        cx.notify();
-    }
-
     pub fn connected(
         &mut self,
         id: String,
@@ -287,8 +246,10 @@ impl Files {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.connecting = false;
-        if self.busy() {
+        if self.busy() || self.retry.is_some() {
+            if self.picker.stage == Stage::Connecting {
+                self.failed(String::new(), cx);
+            }
             return;
         }
         // Returning from the same terminal should keep the directory, selection and history.
@@ -300,7 +261,7 @@ impl Files {
                 .is_some_and(|old| old.same_transport(&session))
             && self.remote.error.is_none()
         {
-            cx.notify();
+            self.close_picker(cx);
             return;
         }
         self.attach_at(id, session, ".".into(), window, cx);
@@ -320,7 +281,7 @@ impl Files {
             // Keep the original failure details beside the Retry button.
             return;
         }
-        if self.busy() || self.connecting {
+        if !self.can_switch_host() {
             self.status = self
                 .tr(
                     "请先完成当前 SFTP 操作",
@@ -350,6 +311,7 @@ impl Files {
     ) {
         self.prompt = None;
         self.mkdir = None;
+        self.close_picker(cx);
         self.prepare_remote_view(&session);
         self.remote.reset(window, cx);
         self.host_id = Some(id);
@@ -357,33 +319,6 @@ impl Files {
         self.retry = None;
         self.status.clear();
         self.load(Side::Remote, path, false, window, cx);
-    }
-
-    pub fn failed(&mut self, message: String, cx: &mut Context<Self>) {
-        self.connecting = false;
-        self.remote.error = (!message.is_empty()).then_some(message);
-        cx.notify();
-    }
-
-    fn disconnect(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.busy() {
-            self.status = self
-                .tr(
-                    "请等待传输结束或取消队列",
-                    "Finish the transfer or cancel the queue first",
-                )
-                .into();
-            cx.notify();
-            return;
-        }
-        self.session = None;
-        self.host_id = None;
-        self.prompt = None;
-        self.remote.reset(window, cx);
-        self.retry = None;
-        self.mkdir = None;
-        self.status.clear();
-        self.refresh_hosts(cx);
     }
 
     fn pane(&self, side: Side) -> &Pane {
@@ -545,7 +480,7 @@ impl Files {
         }
         self.prompt = None;
         let target = self.pane(side.other());
-        if self.session.is_none() || target.listing.path.is_empty() || target.loading {
+        if self.picker.stage != Stage::Files || target.listing.path.is_empty() || target.loading {
             self.status = self
                 .tr("请先选择目标目录", "Select a destination folder first")
                 .into();

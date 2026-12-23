@@ -482,6 +482,20 @@ impl Desktop {
             }
             return;
         }
+        if matches!(target, Placement::Files) {
+            if !self.files.read(cx).can_switch_host() {
+                self.overlay = Overlay::Error(
+                    self.t(
+                        "请先完成当前 SFTP 操作",
+                        "Finish the current SFTP operation first",
+                    )
+                    .into(),
+                );
+                cx.notify();
+                return;
+            }
+            self.files.update(cx, |f, cx| f.connecting(cx));
+        }
         let anchor = match target {
             Placement::Split(i, _) => self.tabs.get(i).map(|t| t.panes[t.active].term.entity_id()),
             Placement::Replace(i, k) => self

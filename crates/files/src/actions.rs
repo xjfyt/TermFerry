@@ -40,7 +40,7 @@ impl Files {
         cx: &mut Context<Self>,
     ) {
         let pane = self.pane(side);
-        if pane.loading || self.busy() || self.retry.is_some() {
+        if pane.loading || !self.can_switch_host() {
             return;
         }
         let Some(e) = pane.selected.and_then(|idx| pane.listing.entries.get(idx)) else {
@@ -89,7 +89,7 @@ impl Files {
     }
 
     pub(super) fn accept(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.busy() || self.retry.is_some() {
+        if !self.can_switch_host() {
             return;
         }
         let Some(p) = self.prompt.as_ref() else {

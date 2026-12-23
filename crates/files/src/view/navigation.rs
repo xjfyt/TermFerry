@@ -185,19 +185,8 @@ impl Files {
         bar.into_any_element()
     }
 
-    fn search_control(
-        &self,
-        side: Side,
-        compact: bool,
-        picker: bool,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
+    fn search_control(&self, side: Side, compact: bool, cx: &mut Context<Self>) -> AnyElement {
         let field = &self.pane(side).filter;
-        let label = if picker {
-            self.tr("搜索主机", "Search hosts")
-        } else {
-            self.tr("筛选", "Filter")
-        };
         if self.view.search[side as usize] || !field.read(cx).value().is_empty() {
             let input = row()
                 .gap_1()
@@ -232,12 +221,12 @@ impl Files {
                 }));
             return div()
                 .flex_1()
-                .max_w(px(if picker { 440. } else { 196. }))
+                .max_w(px(196.))
                 .min_w(px(100.))
                 .child(enter("search-slide", input))
                 .into_any_element();
         }
-        tool("filter", I::Search, label, compact)
+        tool("filter", I::Search, self.tr("筛选", "Filter"), compact)
             .on_click(cx.listener(move |this, _, w, cx| {
                 this.start_filter(side, w, cx);
             }))
@@ -265,8 +254,9 @@ impl Files {
     pub(super) fn render_header(&self, side: Side, compact: bool, cx: &mut Context<Self>) -> Div {
         let pane = self.pane(side);
         let local = side == Side::Local;
-        let picker = !local && self.session.is_none();
         let host = self
+            .picker
+            .catalog
             .hosts
             .iter()
             .find(|h| !local && self.host_id.as_ref() == Some(&h.id));
@@ -276,9 +266,27 @@ impl Files {
             host.map(|h| h.label.as_str())
                 .unwrap_or(self.tr("远端", "Remote"))
         };
-        let mut title = row()
+        let switch = self.can_switch_host();
+        let title = row()
+            .id("switch-host")
             .gap_1()
-            .h(px(38.))
+            .px_2()
+            .h(px(32.))
+            .rounded(px(9.))
+            .tooltip(hint(if switch {
+                self.tr("选择远端主机", "Select remote host")
+            } else {
+                self.tr(
+                    "请先完成当前 SFTP 操作",
+                    "Finish the current SFTP operation first",
+                )
+            }))
+            .when(switch, |s| {
+                s.cursor_pointer()
+                    .hover(|s| s.bg(rgb(RAISED)))
+                    .active(|s| s.bg(rgb(SELECTED)))
+                    .on_click(cx.listener(|this, _, w, cx| this.select_host(w, cx)))
+            })
             .child(if let Some(h) = host {
                 termferry_icons::badge(&h.icon, 21.).into_any_element()
             } else {
@@ -292,7 +300,7 @@ impl Files {
                     .font_weight(FontWeight::SEMIBOLD)
                     .child(name.to_owned()),
             )
-            .when(!local && !picker, |el| {
+            .when(!local, |el| {
                 el.child(div().flex_shrink_0().size(px(6.)).rounded_full().bg(rgb(
                     if self.session.as_ref().is_some_and(|s| !s.is_closed()) {
                         OK
@@ -301,54 +309,55 @@ impl Files {
                     },
                 )))
             })
+            .child(tinted(I::ChevronDown, MUTED, 14.));
+        let title = row()
+            .gap_1()
+            .h(px(38.))
+            .child(title)
             .when(!compact || !self.view.search[side as usize], |el| {
                 el.child(div().flex_1())
             })
-            .child(self.search_control(side, compact, picker, cx));
-        if !picker {
-            title = title.child(
+            .child(self.search_control(side, compact, cx))
+            .child(
                 tool("actions", I::Ellipsis, self.tr("操作", "Actions"), compact).on_click(
                     cx.listener(move |this, e: &ClickEvent, w, cx| {
                         this.open_menu(side, None, e.position(), w, cx)
                     }),
                 ),
             );
-        }
         let mut head = col().flex_shrink_0().px_3().py_1().child(title);
-        if !picker {
-            let folder = pane.listing.path.clone();
-            head = head.child(
-                row()
-                    .gap(px(2.))
-                    .h(px(33.))
-                    .child(self.history_button(side, false, cx))
-                    .child(self.history_button(side, true, cx))
-                    .child(self.breadcrumbs(side, compact, cx))
-                    .child(
-                        tool("up", I::ArrowUp, self.tr("上一级", "Parent folder"), true)
-                            .size(px(26.))
-                            .on_click(cx.listener(move |this, _, w, cx| {
-                                if !folder.is_empty() {
-                                    this.load(side, side.parent(&folder), false, w, cx);
-                                }
-                            })),
-                    )
-                    .child(
-                        tool(
-                            "reload",
-                            if pane.loading {
-                                I::LoaderCircle
-                            } else {
-                                I::RefreshCw
-                            },
-                            self.tr("刷新", "Refresh"),
-                            true,
-                        )
+        let folder = pane.listing.path.clone();
+        head = head.child(
+            row()
+                .gap(px(2.))
+                .h(px(33.))
+                .child(self.history_button(side, false, cx))
+                .child(self.history_button(side, true, cx))
+                .child(self.breadcrumbs(side, compact, cx))
+                .child(
+                    tool("up", I::ArrowUp, self.tr("上一级", "Parent folder"), true)
                         .size(px(26.))
-                        .on_click(cx.listener(move |this, _, w, cx| this.reload(side, w, cx))),
-                    ),
-            );
-        }
+                        .on_click(cx.listener(move |this, _, w, cx| {
+                            if !folder.is_empty() {
+                                this.load(side, side.parent(&folder), false, w, cx);
+                            }
+                        })),
+                )
+                .child(
+                    tool(
+                        "reload",
+                        if pane.loading {
+                            I::LoaderCircle
+                        } else {
+                            I::RefreshCw
+                        },
+                        self.tr("刷新", "Refresh"),
+                        true,
+                    )
+                    .size(px(26.))
+                    .on_click(cx.listener(move |this, _, w, cx| this.reload(side, w, cx))),
+                ),
+        );
         if self.mkdir == Some(side) {
             head = head.child(enter(
                 "new-folder",

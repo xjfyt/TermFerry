@@ -486,10 +486,7 @@ impl Desktop {
             return with_caption(bar, w, tone, self.prefs.zh);
         }
         let count = self.tabs.len() + self.pending.len() + usize::from(self.view == View::Launcher);
-        let available = f32::from(w.viewport_size().width)
-            - left
-            - caption_width(w)
-            - if cfg!(target_os = "macos") { 0. } else { 36. };
+        let available = f32::from(w.viewport_size().width) - left - caption_width(w);
         let (width, crowded) = tab_layout(available, count, terminal);
         let mut tabs = row()
             .id("tabs")
@@ -737,28 +734,6 @@ impl Desktop {
             .bg(tone.bg)
             .text_color(tone.muted)
             .text_size(px(14.))
-            .when(!cfg!(target_os = "macos"), |bar| {
-                bar.child(
-                    col()
-                        .id("app-menu")
-                        .size(px(31.))
-                        .rounded(px(10.))
-                        .cursor_pointer()
-                        .role(Role::Button)
-                        .aria_label(self.t("主菜单", "Main menu"))
-                        .items_center()
-                        .justify_center()
-                        .gap(px(3.))
-                        .hover(move |e| e.bg(tone.hover))
-                        .active(move |e| e.bg(tone.selected))
-                        .children(
-                            (0..3).map(move |_| {
-                                div().w(px(15.)).h(px(2.)).rounded_full().bg(tone.muted)
-                            }),
-                        )
-                        .on_click(cx.listener(|this, _, w, cx| this.show_app_menu(w, cx))),
-                )
-            })
             .child(
                 row()
                     .id("vault")
@@ -775,22 +750,21 @@ impl Desktop {
                     .hover(move |s| s.bg(tone.hover))
                     .child(mark(I::Vault, tone.muted, 16.))
                     .child(self.t("连接管理", "Connections"))
-                    .when(self.view == View::Vault, |e| {
-                        e.child(div().w(px(1.)).h(px(20.)).bg(tone.bg)).child(
-                            control(
-                                "vault-menu",
-                                I::ChevronDown,
-                                self.t("主菜单", "Main menu"),
-                                tone,
-                                false,
-                            )
-                            .size(px(22.))
-                            .on_click(cx.listener(|this, _, w, cx| {
-                                cx.stop_propagation();
-                                this.show_app_menu(w, cx)
-                            })),
+                    .child(div().w(px(1.)).h(px(20.)).bg(tone.bg))
+                    .child(
+                        control(
+                            "vault-menu",
+                            I::ChevronDown,
+                            self.t("主菜单", "Main menu"),
+                            tone,
+                            false,
                         )
-                    })
+                        .size(px(22.))
+                        .on_click(cx.listener(|this, _, w, cx| {
+                            cx.stop_propagation();
+                            this.show_app_menu(w, cx)
+                        })),
+                    )
                     .on_click(cx.listener(|this, _, w, cx| this.select(View::Vault, w, cx))),
             )
             .child(
@@ -933,10 +907,10 @@ mod tests {
     use super::*;
     #[::core::prelude::v1::test]
     fn caption_controls_reduce_tab_space_without_hiding_single_tab() {
-        let min = 890. - 12. - 36. - 3. * CAPTION_WIDTH;
+        let min = 890. - 12. - 3. * CAPTION_WIDTH;
         assert!(!tab_layout(min, 1, true).1);
         assert!(tab_layout(min, 2, true).1);
-        let normal = 1280. - 12. - 36.;
+        let normal = 1280. - 12.;
         assert!(!tab_layout(normal, 5, true).1);
         assert!(tab_layout(normal - 3. * CAPTION_WIDTH, 5, true).1);
         assert_eq!(tab_layout(min, 30, false), (116., true));

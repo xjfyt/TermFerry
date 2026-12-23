@@ -1,6 +1,7 @@
 use super::*;
 
 pub(crate) mod directory;
+mod host_picker;
 mod menu;
 mod navigation;
 
@@ -203,123 +204,6 @@ impl Files {
         {
             self.view.host = None;
         }
-    }
-
-    fn render_picker(&self, cx: &mut Context<Self>) -> AnyElement {
-        let query = self.remote.filter.read(cx).value().to_lowercase();
-        if !self.connecting
-            && !self.view.search[Side::Remote as usize]
-            && query.is_empty()
-            && !self.hosts.is_empty()
-        {
-            return enter(
-                "choose-remote",
-                col()
-                    .flex_1()
-                    .items_center()
-                    .justify_center()
-                    .gap_3()
-                    .child(emblem(I::Network))
-                    .child(
-                        primary(
-                            "choose-host",
-                            I::ChevronDown,
-                            self.tr("选择主机", "Select host"),
-                            false,
-                        )
-                        .on_click(
-                            cx.listener(|this, _, w, cx| this.start_filter(Side::Remote, w, cx)),
-                        ),
-                    ),
-            )
-            .into_any_element();
-        }
-        let hosts = self
-            .hosts
-            .iter()
-            .filter(|h| {
-                h.address.to_lowercase().contains(&query) || h.label.to_lowercase().contains(&query)
-            })
-            .map(|h| {
-                let id = h.id.clone();
-                row()
-                    .id(format!("host-{id}"))
-                    .px_3()
-                    .py_2()
-                    .rounded(px(10.))
-                    .gap_3()
-                    .hover(|s| s.bg(rgb(PANEL)))
-                    .active(|s| s.bg(rgb(SELECTED)).relative().top(px(1.)).opacity(0.84))
-                    .cursor_pointer()
-                    .child(termferry_icons::badge(&h.icon, 32.))
-                    .child(
-                        col()
-                            .flex_1()
-                            .child(div().truncate().child(h.label.clone()))
-                            .child(muted().child(h.address.clone())),
-                    )
-                    .child(tinted(I::ChevronRight, MUTED, 16.))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        if !this.connecting {
-                            this.connecting = true;
-                            this.remote.error = None;
-                            cx.emit(Event::Connect(id.clone()));
-                            cx.notify();
-                        }
-                    }))
-            })
-            .collect::<Vec<_>>();
-        let mut panel = col().flex_1().p_3().gap_2();
-        if self.connecting {
-            panel = panel
-                .items_center()
-                .justify_center()
-                .gap_3()
-                .child(emblem(I::LoaderCircle))
-                .child(self.tr("正在连接主机…", "Connecting to host…"));
-        } else if hosts.is_empty() {
-            panel = panel
-                .items_center()
-                .justify_center()
-                .gap_3()
-                .child(emblem(if self.hosts.is_empty() {
-                    I::Network
-                } else {
-                    I::Search
-                }))
-                .child(if self.hosts.is_empty() {
-                    self.tr(
-                        "请先在连接管理中添加主机",
-                        "Add a host in Connections first",
-                    )
-                } else {
-                    self.tr("没有匹配的主机", "No matching hosts")
-                });
-        } else {
-            panel = panel
-                .child(
-                    muted()
-                        .px_3()
-                        .child(self.tr("选择主机以浏览远端文件", "Select a host to browse files")),
-                )
-                .child(
-                    col()
-                        .id("host-list")
-                        .gap_1()
-                        .flex_1()
-                        .overflow_y_scroll()
-                        .children(hosts),
-                );
-        }
-        enter(
-            if self.connecting {
-                "sftp-opening"
-            } else {
-                "sftp-choose"
-            },
-            panel,
-        )
-        .into_any_element()
     }
 
     fn render_entry(
@@ -596,7 +480,7 @@ impl Files {
     }
 
     fn render_pane(&self, side: Side, compact: bool, cx: &mut Context<Self>) -> AnyElement {
-        let picker = side == Side::Remote && self.session.is_none();
+        let picker = side == Side::Remote && self.picker.stage != Stage::Files;
         let pane = self.pane(side);
         let mut panel = col()
             .id(if side == Side::Local {
@@ -618,8 +502,11 @@ impl Files {
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |this, _, _, _| this.view.active = Some(side)),
-            )
-            .child(self.render_header(side, compact, cx));
+            );
+        if picker {
+            return panel.child(self.render_picker(cx)).into_any_element();
+        }
+        panel = panel.child(self.render_header(side, compact, cx));
         if let Some(e) = &pane.error {
             panel = panel.child(
                 div()
@@ -630,9 +517,6 @@ impl Files {
                     .truncate()
                     .child(e.clone()),
             );
-        }
-        if picker {
-            return panel.child(self.render_picker(cx)).into_any_element();
         }
         if let Some(p) = self.prompt.as_ref().filter(|p| p.side == side) {
             let mut card = col().gap_2().p_3().bg(rgb(PANEL)).border_b_1().border_color(rgb(BORDER))
@@ -904,6 +788,9 @@ impl Files {
             return true;
         }
         let side = self.view.active.unwrap_or(Side::Remote);
+        if side == Side::Remote && self.picker.stage != Stage::Files {
+            return self.picker_shortcut(key, w, cx);
+        }
         if self.pane(side).filter.read(cx).is_composing()
             || self.pane(side).path.read(cx).is_composing()
         {
@@ -911,7 +798,7 @@ impl Files {
         }
         match key {
             "f" => self.start_filter(side, w, cx),
-            "r" if side == Side::Local || self.session.is_some() => self.reload(side, w, cx),
+            "r" => self.reload(side, w, cx),
             _ => return false,
         }
         true
