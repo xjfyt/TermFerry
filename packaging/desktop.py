@@ -13,6 +13,7 @@ import struct
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
+from urllib.request import urlopen
 import zipfile
 
 
@@ -79,24 +80,72 @@ def package_macos(src, work, destination, name, version):
     run("hdiutil", "verify", dmg)
 
 
-def package_windows(src, work, destination, name, arch):
-    archive = destination / f"{name}.zip"
+def portable_inno(work):
+    # Use the same x86 compiler on both runners. The installed app is native.
+    installer = work / "innosetup-7.1.1-x86.exe"
+    url = f"https://github.com/jrsoftware/issrc/releases/download/is-7_1_1/{installer.name}"
+    with urlopen(url, timeout=90) as response, installer.open("wb") as fp:
+        shutil.copyfileobj(response, fp)
+    expect(hashlib.sha256(installer.read_bytes()).hexdigest() ==
+           "03446e46f5da932e408881168c01afc59cc667cb5bc927d839c5526ace5cc0d3",
+           "Inno Setup compiler installer checksum mismatch")
+    tools = work / "inno"
+    run(installer, "/CURRENTUSER", "/PORTABLE=1", "/VERYSILENT", "/SUPPRESSMSGBOXES",
+        "/NORESTART", "/NOICONS", "/SP-", f"/DIR={tools}")
+    return tools / "ISCC.exe"
+
+
+def windows_runtime(arch):
+    """Only use the toolchain's distributable CRT, never a system or debug DLL."""
+    vswhere = Path(os.environ["ProgramFiles(x86)"]) / "Microsoft Visual Studio/Installer/vswhere.exe"
+    found = subprocess.check_output(
+        [vswhere, "-latest", "-products", "*", "-utf8", "-find",
+         rf"VC\Redist\MSVC\14.*\{arch}\Microsoft.VC*.CRT\msvcp140.dll"], encoding="utf-8-sig")
+    candidates = [Path(line).parent for line in found.splitlines() if line.strip()]
+    expect(candidates, f"Missing Visual Studio {arch} VC Redist CRT")
+    crt = max(candidates, key=lambda p: tuple(map(int, p.parent.parent.name.split("."))))
+    files = [crt / "msvcp140.dll", crt / "vcruntime140.dll"]
+    if arch == "x64" or (crt / "vcruntime140_1.dll").is_file():
+        files.append(crt / "vcruntime140_1.dll")
+    return files
+
+
+def verify_pe(path, arch):
+    with path.open("rb") as fp:
+        expect(fp.read(2) == b"MZ", f"Missing DOS header in {path.name}")
+        fp.seek(0x3C)
+        fp.seek(struct.unpack("<I", fp.read(4))[0])
+        expect(fp.read(4) == b"PE\0\0", f"Missing PE header in {path.name}")
+        target = struct.unpack("<H", fp.read(2))[0]
+        print(f"{path.name} PE Machine: {target:#06x}")
+        expect(target == {"arm64": 0xAA64, "x64": 0x8664}[arch], f"Wrong PE architecture in {path.name}")
+
+
+def package_windows(src, work, destination, name, arch, version, iscc):
+    archive = work / f"{name}.zip"
+    runtime = windows_runtime(arch)
     with zipfile.ZipFile(archive, "w", compression=zipfile.ZIP_DEFLATED) as z:
         z.write(src, "TermFerry/TermFerry.exe")
+        for dll in runtime:
+            z.write(dll, f"TermFerry/{dll.name}")
         z.write(ROOT / "assets/LICENSE-LUCIDE", "TermFerry/LICENSE-LUCIDE.txt")
         z.write(ROOT / "assets/LICENSE-SourceCodePro", "TermFerry/LICENSE-SourceCodePro.txt")
         z.write(ROOT / "LICENSE", "TermFerry/LICENSE.txt")
         z.write(ROOT / "assets/TermFerry.ico", "TermFerry/TermFerry.ico")
     with zipfile.ZipFile(archive) as z:
         z.extractall(work)
-    with (work / "TermFerry/TermFerry.exe").open("rb") as fp:
-        expect(fp.read(2) == b"MZ", "Missing DOS header")
-        fp.seek(0x3C)
-        fp.seek(struct.unpack("<I", fp.read(4))[0])
-        expect(fp.read(4) == b"PE\0\0", "Missing PE header")
-        target = struct.unpack("<H", fp.read(2))[0]
-        print(f"Package PE Machine: {target:#06x}")
-        expect(target == {"arm64": 0xAA64, "x64": 0x8664}[arch], "Wrong PE architecture")
+    payload = work / "TermFerry"
+    verify_pe(payload / "TermFerry.exe", arch)
+    for dll in runtime:
+        verify_pe(payload / dll.name, arch)
+    setup = work / f"{name}.setup.exe"
+    run(iscc, "--quiet", f"--output-dir={work}", f"-f{setup.stem}",
+        f"-dPayload={payload}", f"-dAppVersion={version}",
+        f"-dFileVersion={version.split('-')[0].split('+')[0]}.0",
+        f"-dTargetArch={'x64os' if arch == 'x64' else 'arm64'}", ROOT / "packaging/windows.iss")
+    expect(setup.is_file() and setup.stat().st_size > 0, "Missing Windows installer")
+    for artifact in (setup, archive):
+        shutil.move(artifact, destination / artifact.name)
 
 
 def package_linux(src, work, destination, name, version):
@@ -147,13 +196,19 @@ def main():
     parser.add_argument("--out", default="dist/desktop")
     parser.add_argument("--arch", choices=["arm64", "x64"])
     parser.add_argument("--bin", type=Path, help="Override the path to the native release executable")
+    compiler = parser.add_mutually_exclusive_group()
+    compiler.add_argument("--iscc", type=Path, help="Path to Inno Setup 7.1.1 ISCC.exe (Windows)")
+    compiler.add_argument("--fetch-inno", action="store_true",
+                          help="Download and run the pinned portable Inno Setup compiler (Windows)")
     args = parser.parse_args()
     os.chdir(ROOT)
     target_os = {"linux": "linux", "darwin": "macos", "win32": "windows"}[sys.platform]
     arch = {"arm64": "arm64", "aarch64": "arm64", "amd64": "x64", "x86_64": "x64"}[platform.machine().lower()]
     if args.arch:
         arch = args.arch  # The Python installed on Windows on ARM can itself be emulated.
-    meta = json.loads(output("cargo", "metadata", "--locked", "--format-version", "1", "--no-deps"))
+    # Cargo writes UTF-8 even when Windows uses a different locale for subprocesses.
+    meta = json.loads(subprocess.check_output(
+        ["cargo", "metadata", "--locked", "--format-version", "1", "--no-deps"]))
     version = next(p["version"] for p in meta["packages"] if p["name"] == "termferry-desktop")
     commit = os.getenv("GITHUB_SHA") or output("git", "rev-parse", "HEAD")
     name = f"TermFerry-{version}-{target_os}-{arch}-{commit[:8]}"
@@ -166,7 +221,9 @@ def main():
     with TemporaryDirectory(prefix="termferry-") as tmp:
         work = Path(tmp)
         if target_os == "windows":
-            package_windows(src, work, destination, name, arch)
+            iscc = portable_inno(work) if args.fetch_inno else args.iscc or shutil.which("ISCC.exe")
+            expect(iscc and Path(iscc).is_file(), "Inno Setup not found. Use --iscc PATH or --fetch-inno.")
+            package_windows(src, work, destination, name, arch, version, iscc)
         elif target_os == "macos":
             expect(arch == "arm64", "Only Apple Silicon is supported")
             package_macos(src, work, destination, name, version)

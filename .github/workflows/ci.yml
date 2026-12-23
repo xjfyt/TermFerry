@@ -131,7 +131,33 @@ jobs:
         run: cargo build --release --locked -p termferry-desktop
       - name: Bundle and verify (Windows)
         if: runner.os == 'Windows'
-        run: python packaging/desktop.py --arch ${{ matrix.arch }}
+        run: python packaging/desktop.py --arch ${{ matrix.arch }} --fetch-inno
+      - name: Check Windows install, reinstall and uninstall
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $installDir = Join-Path $env:RUNNER_TEMP 'TermFerry test'
+          $app = Join-Path $installDir 'TermFerry.exe'
+          $shortcut = Join-Path ([Environment]::GetFolderPath('Programs')) 'TermFerry.lnk'
+          $setup = (Get-Item dist/desktop/*.setup.exe).FullName
+          $expected = (Get-FileHash target/release/termferry-desktop.exe).Hash
+          $silent = '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART'
+          foreach ($lang in 'zh', 'en') {
+            $process = Start-Process -FilePath $setup -Wait -PassThru -WindowStyle Hidden `
+              -ArgumentList "$silent /LANG=$lang /DIR=`"$installDir`""
+            if ($process.ExitCode -ne 0 -or (Get-FileHash $app).Hash -ne $expected -or !(Test-Path $shortcut)) {
+              throw "TermFerry $lang installation failed"
+            }
+            foreach ($dll in 'msvcp140.dll', 'vcruntime140.dll') {
+              if (!(Test-Path (Join-Path $installDir $dll))) { throw "Missing $dll" }
+            }
+          }
+          $keep = New-Item -ItemType File -Path (Join-Path $installDir 'keep.txt')
+          $uninstaller = (Get-Item "$installDir/unins*.exe").FullName
+          $process = Start-Process -FilePath $uninstaller -ArgumentList $silent -Wait -PassThru -WindowStyle Hidden
+          if ($process.ExitCode -ne 0 -or (Test-Path $app) -or (Test-Path $shortcut) -or !(Test-Path $keep)) {
+            throw 'TermFerry uninstall failed'
+          }
       - name: Bundle and verify (Unix)
         if: runner.os != 'Windows'
         run: python3 packaging/desktop.py --arch ${{ matrix.arch }}

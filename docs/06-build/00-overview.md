@@ -1,10 +1,10 @@
 # 构建与打包
 
-> **对应代码** — [GitHub Actions](../../.github/workflows/ci.yml)、[原生打包](../../packaging/desktop.py)、[Windows 预检](../../packaging/windows.ps1)、[容器检查](../../packaging/services.sh)
+> **对应代码** — [GitHub Actions](../../.github/workflows/ci.yml)、[原生打包](../../packaging/desktop.py)、[Windows 预检](../../packaging/windows.ps1)、[安装向导](../../packaging/windows.iss)、[容器检查](../../packaging/services.sh)
 >
 > **维护提示** — 更换 Rust、运行器、安装包、镜像、签名或 CI 触发方式时更新
 >
-> **最后验证** — 2026-12-22（脚本与上游要求复核，作业结果以对应提交的 Actions 日志为准）
+> **最后验证** — 2026-12-23（Windows 打包脚本与隔离样本，作业结果以对应提交的 Actions 日志为准）
 
 **CURRENT**。TermFerry 提供无发行签名的[版本下载](https://github.com/xjfyt/TermFerry/releases)。工作流只把制品保存在本次运行下，不会自动发布 Release、上传镜像仓库、登录测试机或获取生产凭据。部署步骤见[自建服务与恢复](01-deployment.md)。
 
@@ -16,8 +16,8 @@
 |---|---|---|
 | Checks and PostgreSQL integration | Ubuntu 24.04、Node 24、PostgreSQL 17 | 文档、控制台测试与构建、Rustfmt、Clippy、workspace 测试、数据库测试及[隔离身份联调](../../scripts/check-stack.mjs) |
 | Desktop | `macos-15` · `aarch64-apple-darwin` | .app.zip、DMG、Mach-O arm64 与卷校验 |
-| Desktop | `windows-11-arm` · `aarch64-pc-windows-msvc` | 原生 ARM64 ZIP，解包验证 PE Machine `0xAA64` |
-| Desktop | `windows-2025` · `x86_64-pc-windows-msvc` | x64 ZIP，解包验证 PE Machine `0x8664` |
+| Desktop | `windows-11-arm` · `aarch64-pc-windows-msvc` | ARM64 安装程序和 ZIP，主程序 PE Machine `0xAA64` |
+| Desktop | `windows-2025` · `x86_64-pc-windows-msvc` | x64 安装程序和 ZIP，主程序 PE Machine `0x8664` |
 | Desktop | `ubuntu-24.04` · `x86_64-unknown-linux-gnu` | tar.gz、amd64 DEB、ELF 架构和动态库检查 |
 | API and gateway | Ubuntu 24.04 · Linux amd64 | 两个 Docker 镜像合并归档，临时 PostgreSQL、静态首页、健康与访问边界检查 |
 
@@ -37,12 +37,26 @@ cargo build --release --locked -p termferry-desktop
 python3 packaging/desktop.py
 ```
 
-桌面制品默认在 `dist/desktop/`。同一提交再次打包可用 `--out dist/repack` 指定新目录。Windows 把 `python3` 换为 `python`。CLI 仅支持当前系统构建，必须使用对应的本机 Rust 主机工具链。终端、键盘、旧资料迁移和安装升级仍需[真机验收](../05-maintenance/01-acceptance.md)。
+桌面制品默认在 `dist/desktop/`。同一提交再次打包可用 `--out dist/repack` 指定新目录。Windows 把 `python3` 换为 `python`，最后一行改用下文的 Windows 打包命令。CLI 仅支持当前系统构建，必须使用对应的本机 Rust 主机工具链。终端、键盘、旧资料迁移和安装升级仍需[真机验收](../05-maintenance/01-acceptance.md)。
 
 - macOS 需要 Xcode 和 Metal 编译工具。若未安装，按 [GPUI macOS 指南](https://gpui.rs/docs/platforms/macos/) 配置。分发签名与公证暂缓。测试包可能被 Gatekeeper 拦截。
 - Windows 要求本机架构的 MSVC、Windows SDK 及资源工具。工作流查找 `fxc.exe` 并通过 `GPUI_FXC_PATH` 指定。即使着色器编译工具本身使用兼容模式，目标 Rust 和最终程序也必须是原生架构。详见 [GPUI Windows 指南](https://gpui.rs/docs/platforms/windows/)。
 - Linux 依赖见 [Ubuntu 安装列表](../../packaging/ubuntu.sh)与 [GPUI Linux 指南](https://gpui.rs/docs/platforms/linux/)。DEB 以 Ubuntu 24.04 amd64 为基线，其他发行版先核对动态库、Vulkan、输入法和系统密钥服务。
 - 服务端数据库测试只连接具有建库权限的隔离测试实例，指定 `DATABASE_URL` 后运行 `cargo test --locked -p termferry-server -p termferry-web -- --ignored`。禁止使用正式数据库。
+
+### 1、Windows 安装与卸载
+
+使用与系统匹配的 `.setup.exe`，先退出正在运行的 TermFerry。安装向导支持简体中文和英文，默认装在当前用户的 `%LOCALAPPDATA%\Programs\TermFerry`，创建开始菜单快捷方式，可勾选桌面快捷方式。后续版本直接运行安装程序覆盖升级。在 Windows「已安装的应用」中卸载时保留本地资料。也可选择 ZIP，解压后直接运行 `TermFerry.exe`。两种方式共用当前账户的资料，请勿同时启动。
+
+本地与 CI 使用以下命令。ARM64 将 `x64` 换为 `arm64`。`--fetch-inno` 会下载并校验 [Inno Setup 7.1.1](https://github.com/jrsoftware/issrc/releases/tag/is-7_1_1) 的 x86 编译器，在临时目录按[便携模式](https://jrsoftware.org/inno-setup/documentation/topic_technotes.htm)运行（编译工具与参数于 2026-12-23 复核）。离线可将该选项替换为 `--iscc <ISCC.exe 路径>`。若该工具已在 `PATH`，可省略这两个选项。
+
+```powershell
+python packaging/desktop.py --arch x64 --fetch-inno
+```
+
+安装程序和 ZIP 包含同一份主程序、图标、许可文件及 VC 运行库。脚本通过 `vswhere` 查找目标架构的 `VC\Redist\MSVC\14.*`，逐一核对主程序与 DLL 的 PE 架构。缺少运行库时在 Visual Studio 安装器中补齐对应架构的 MSVC 组件。运行库只部署到应用目录，发布者须随构建工具升级重新打包。发布前按[微软分发说明](https://learn.microsoft.com/en-us/cpp/windows/redistributing-visual-cpp-files/)核对相应版本的许可和文件范围（部署方式于 2026-12-23 复核）。
+
+Windows 作业在临时运行器上依次静默安装、重装和卸载，核对主程序摘要、运行库、开始菜单快捷方式和无关文件保留情况。正式升级仍需在隔离资料上从上一版本复测，确认原有主机、分组与身份可读。
 
 ## 三、打包与发布边界
 

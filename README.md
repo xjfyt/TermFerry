@@ -13,7 +13,7 @@ Native SSH and SFTP with self-hosted sync, device approval and browser SSH. Buil
 
 ## 一、先在本机试用
 
-完成 [Rust 与平台工具准备](docs/02-getting-started/02-run.md)后，在仓库根目录启动。新资料默认使用设备解锁文件，升级旧资料时可能需要一次系统授权。
+Windows 开发构建提供当前用户[安装程序与 ZIP](docs/06-build/00-overview.md)。使用源码时，完成 [Rust 与平台工具准备](docs/02-getting-started/02-run.md)后，在仓库根目录启动。新资料默认使用设备解锁文件，升级旧资料时可能需要一次系统授权。
 
 ```sh
 cargo run --locked -p termferry-desktop
