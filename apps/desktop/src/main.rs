@@ -126,8 +126,8 @@ struct Desktop {
     side: Side,
     dashboard: dashboard::Dashboard,
     files: Entity<Files>,
-    settings: Option<(AnyWindowHandle, WeakEntity<Settings>)>,
-    opening_settings: bool,
+    settings: Option<Entity<Settings>>,
+    settings_return: Option<(View, FocusHandle)>,
     panel: Option<Entity<Panel>>,
     overlay: Overlay,
     closing: Option<closing::Dialog>,
@@ -361,7 +361,7 @@ impl Desktop {
             view: View::Vault,
             side: Side::Hosts,
             settings: None,
-            opening_settings: false,
+            settings_return: None,
             panel: None,
             overlay: Overlay::None,
             closing: None,
@@ -566,12 +566,16 @@ impl Entry {
     }
 }
 impl Render for Entry {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if let Some(desktop) = &self.desktop {
             return desktop.clone().into_any_element();
         }
         col()
             .size_full()
+            .relative()
+            .when(cfg!(windows), |page| {
+                page.child(chrome::startup_bar(window).absolute().top_0().left_0())
+            })
             .items_center()
             .justify_center()
             .gap_4()
@@ -678,7 +682,7 @@ fn main() -> anyhow::Result<()> {
             let options = WindowOptions {
                 titlebar: Some(TitlebarOptions {
                     title: Some("TermFerry".into()),
-                    appears_transparent: cfg!(target_os = "macos"),
+                    appears_transparent: cfg!(any(windows, target_os = "macos")),
                     traffic_light_position: cfg!(target_os = "macos")
                         .then_some(point(px(11.), px(18.))),
                 }),

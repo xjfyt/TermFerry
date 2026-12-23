@@ -673,7 +673,10 @@ impl Desktop {
         if self.view != View::Connecting(p.attempt) {
             return;
         }
-        if self.closing.is_some() || !matches!(self.overlay, Overlay::None) {
+        if self.settings.is_some()
+            || self.closing.is_some()
+            || !matches!(self.overlay, Overlay::None)
+        {
             self.view = View::Vault;
             return;
         }
@@ -785,7 +788,9 @@ impl Desktop {
         }
         let attempt = self.pending[slot].attempt;
         let visible = self.view == View::Connecting(attempt);
-        let unobstructed = self.closing.is_none() && matches!(self.overlay, Overlay::None);
+        let unobstructed = self.settings.is_none()
+            && self.closing.is_none()
+            && matches!(self.overlay, Overlay::None);
         match update {
             Update::Stage(stage) => {
                 if let Some(p) = self.pending.get_mut(slot) {

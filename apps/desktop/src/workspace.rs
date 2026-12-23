@@ -179,6 +179,9 @@ impl Desktop {
     }
 
     pub(super) fn restore_focus(&self, w: &mut Window, cx: &mut Cx) {
+        if self.settings.is_some() {
+            return;
+        }
         let focus = match self.view {
             View::Launcher => self.launch.focus_handle(cx),
             View::Connecting(id) => self
@@ -208,7 +211,7 @@ impl Desktop {
     }
 
     pub(super) fn check_exits(&mut self, w: &mut Window, cx: &mut Cx) {
-        if !matches!(self.overlay, Overlay::None) {
+        if self.settings.is_some() || !matches!(self.overlay, Overlay::None) {
             return;
         }
         let View::Terminal(i) = self.view else { return };

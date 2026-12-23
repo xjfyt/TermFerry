@@ -43,12 +43,12 @@ fn tint(a: u32, b: u32, p: u32) -> Rgba {
 impl Tone {
     fn app() -> Self {
         Self {
-            bg: rgb(0x3c404f),
-            surface: rgb(0x474b59),
+            bg: rgb(0x151821),
+            surface: rgb(SIDE),
             muted: rgb(TEXT),
             fg: rgb(TEXT),
-            selected: rgb(0x535763),
-            hover: rgb(0x535763),
+            selected: rgb(RAISED),
+            hover: rgb(0x32384d),
         }
     }
     pub fn terminal(name: &str) -> Self {
@@ -97,6 +97,95 @@ pub(super) fn control(
         .active(move |s| s.bg(tone.selected).relative().top(px(1.)).opacity(0.85))
         .child(mark(name, if selected { tone.fg } else { tone.muted }, 17.))
         .tooltip(tip(label))
+}
+
+const CAPTION_WIDTH: f32 = 42.;
+const HEADER_HEIGHT: f32 = 51.;
+
+fn caption_width(w: &Window) -> f32 {
+    if cfg!(windows) && !w.is_fullscreen() {
+        CAPTION_WIDTH * 3.
+    } else {
+        0.
+    }
+}
+
+// Native non-client hit testing handles Snap Layouts, double clicks and WM_CLOSE.
+// Setting a separate on_click would bypass the window's quit guard.
+fn with_caption(bar: Div, w: &Window, tone: Tone, zh: bool) -> Div {
+    use component::{Icon, IconName, Sizable};
+    if caption_width(w) == 0. {
+        return bar;
+    }
+    let (zoom, label) = if w.is_maximized() {
+        (IconName::WindowRestore, tr(zh, "还原", "Restore"))
+    } else {
+        (IconName::WindowMaximize, tr(zh, "最大化", "Maximize"))
+    };
+    let mut group = row().h_full().gap_0().flex_shrink_0();
+    for (id, area, icon, label) in [
+        (
+            "window-min",
+            WindowControlArea::Min,
+            IconName::WindowMinimize,
+            tr(zh, "最小化", "Minimize"),
+        ),
+        ("window-max", WindowControlArea::Max, zoom, label),
+        (
+            "window-close",
+            WindowControlArea::Close,
+            IconName::WindowClose,
+            tr(zh, "关闭窗口", "Close window"),
+        ),
+    ] {
+        let close = matches!(area, WindowControlArea::Close);
+        group = group.child(
+            row()
+                .id(id)
+                .role(Role::Button)
+                .aria_label(label)
+                .window_control_area(area)
+                .w(px(CAPTION_WIDTH))
+                .h_full()
+                .justify_center()
+                .text_color(tone.muted)
+                .hover(move |el| {
+                    el.bg(if close { raw(0xc42b1c) } else { tone.hover })
+                        .text_color(if close { raw(0xffffff) } else { tone.fg })
+                })
+                .active(move |el| el.bg(if close { raw(0xac2418) } else { tone.selected }))
+                .child(Icon::new(icon).small()),
+        );
+    }
+    bar.pr_0().child(group)
+}
+
+fn drag_region() -> Div {
+    div()
+        .window_control_area(WindowControlArea::Drag)
+        .h_full()
+        .min_w(px(32.))
+        .flex_1()
+}
+
+pub(super) fn startup_bar(w: &Window) -> Div {
+    with_caption(
+        row().w_full().h(px(HEADER_HEIGHT)).child(drag_region()),
+        w,
+        Tone::app(),
+        true,
+    )
+}
+
+// Leave room for navigation, the add button, a draggable strip and the
+// widest tool group. The tab scroller can shrink even at minimum window size.
+fn tab_layout(available: f32, count: usize, terminal: bool) -> (f32, bool) {
+    let budget = available - if terminal { 550. } else { 360. };
+    let width = ((budget - 24.) / count.max(1) as f32 - 5.).clamp(116., 180.);
+    (
+        width,
+        count > 1 && count as f32 * (width + 5.) + 24. > budget + 0.1,
+    )
 }
 
 fn moved(index: usize, from: usize, to: usize) -> usize {
@@ -366,14 +455,42 @@ impl Desktop {
         } else {
             12.
         };
-        let compact = f32::from(w.viewport_size().width) < 1020.;
+        if self.settings.is_some() {
+            let tone = Tone::app();
+            let bar = row()
+                .w_full()
+                .h(px(HEADER_HEIGHT))
+                .flex_shrink_0()
+                .pl(px(left))
+                .bg(tone.bg)
+                .child(
+                    control(
+                        "settings-back",
+                        I::ArrowLeft,
+                        self.t("返回 · Esc", "Back · Esc"),
+                        tone,
+                        false,
+                    )
+                    .on_click(cx.listener(|this, _, w, cx| {
+                        if let Some(settings) = &this.settings {
+                            settings.update(cx, |s, cx| s.close(w, cx));
+                        }
+                    })),
+                )
+                .child(
+                    div()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(self.t("设置", "Settings")),
+                )
+                .child(drag_region());
+            return with_caption(bar, w, tone, self.prefs.zh);
+        }
+        let count = self.tabs.len() + self.pending.len() + usize::from(self.view == View::Launcher);
         let available = f32::from(w.viewport_size().width)
             - left
-            - if cfg!(target_os = "macos") { 0. } else { 36. }
-            - if compact { 344. } else { 450. };
-        let count = self.tabs.len() + self.pending.len() + usize::from(self.view == View::Launcher);
-        let width = ((available - 54.) / count.max(1) as f32 - 5.).clamp(116., 180.);
-        let crowded = count as f32 * (width + 5.) + 54. > available;
+            - caption_width(w)
+            - if cfg!(target_os = "macos") { 0. } else { 36. };
+        let (width, crowded) = tab_layout(available, count, terminal);
         let mut tabs = row()
             .id("tabs")
             .track_scroll(&self.tab_scroll)
@@ -612,7 +729,7 @@ impl Desktop {
         }
         let mut header = row()
             .w_full()
-            .h(px(51.))
+            .h(px(HEADER_HEIGHT))
             .flex_shrink_0()
             .gap(px(5.))
             .pl(px(left))
@@ -739,13 +856,7 @@ impl Desktop {
                 )
                 .on_click(cx.listener(|this, _, w, cx| this.new_tab(w, cx))),
             )
-            .child(
-                div()
-                    .window_control_area(WindowControlArea::Drag)
-                    .h_full()
-                    .min_w(px(15.))
-                    .flex_1(),
-            );
+            .child(drag_region());
         if let View::Terminal(i) = self.view {
             header = header.child(self.tools_bar(i, tone, cx));
         } else if self.view == View::Launcher && !self.closed.is_empty() {
@@ -760,7 +871,19 @@ impl Desktop {
                 .on_click(cx.listener(|this, _, w, cx| this.reopen(w, cx))),
             );
         }
-        header
+        if !terminal {
+            header = header.child(
+                control(
+                    "open-settings",
+                    I::Settings,
+                    self.t("设置与同步", "Preferences & sync"),
+                    tone,
+                    false,
+                )
+                .on_click(cx.listener(|this, _, w, cx| this.show_settings(w, cx))),
+            );
+        }
+        with_caption(header, w, tone, self.prefs.zh)
     }
     // Network completion must not reshuffle tab positions or number shortcuts.
     pub(super) fn tab_views(&self) -> Vec<View> {
@@ -808,6 +931,17 @@ fn ordered_views(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[::core::prelude::v1::test]
+    fn caption_controls_reduce_tab_space_without_hiding_single_tab() {
+        let min = 890. - 12. - 36. - 3. * CAPTION_WIDTH;
+        assert!(!tab_layout(min, 1, true).1);
+        assert!(tab_layout(min, 2, true).1);
+        let normal = 1280. - 12. - 36.;
+        assert!(!tab_layout(normal, 5, true).1);
+        assert!(tab_layout(normal - 3. * CAPTION_WIDTH, 5, true).1);
+        assert_eq!(tab_layout(min, 30, false), (116., true));
+    }
+
     #[::core::prelude::v1::test]
     fn slow_connections_keep_their_slot_after_out_of_order_completion() {
         let views = |tabs: &[usize], pending: &[usize]| {

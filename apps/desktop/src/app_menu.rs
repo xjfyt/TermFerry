@@ -32,7 +32,7 @@ impl Desktop {
         match item {
             Item::Hosts => self.select(View::Vault, w, cx),
             Item::Files => self.select(View::Files, w, cx),
-            Item::Settings => self.show_settings(false, w, cx),
+            Item::Settings => self.show_settings(w, cx),
             Item::Local => self.spawn_local(Placement::New, w, cx),
             Item::Palette => self.actions(w, cx),
             Item::Quit => {

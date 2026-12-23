@@ -23,93 +23,49 @@ impl Desktop {
         }
     }
 
-    pub(super) fn show_settings(&mut self, account: bool, w: &mut Window, cx: &mut Cx) {
+    // Keep the active workspace intact. A connection can finish while settings
+    // are visible, in which case we resume the new terminal on return.
+    pub(super) fn show_settings(&mut self, w: &mut Window, cx: &mut Cx) {
+        if self.settings.is_some() {
+            return;
+        }
+        if matches!(self.overlay, Overlay::None) {
+            self.settings_return = w
+                .focused(cx)
+                .filter(|focus| focus != &self.root)
+                .map(|focus| (self.view, focus));
+        }
         self.overlay = Overlay::None;
-        cx.notify();
         self.host_menu = None;
         self.tab_menu = None;
-        if self.opening_settings {
-            return;
-        }
-        if let Some((handle, weak)) = &self.settings
-            && let Some(settings) = weak.upgrade()
-            && handle
-                .update(cx, |_, win, cx| {
-                    if account {
-                        settings.update(cx, |s, cx| s.open_account(win, cx));
+        let settings = cx.new(|cx| Settings::new(self.store.clone(), self.prefs.zh, w, cx));
+        cx.subscribe_in(
+            &settings,
+            w,
+            |this, _, ev: &termferry_settings::Event, w, cx| match ev {
+                termferry_settings::Event::Changed => this.preferences(w, cx),
+                termferry_settings::Event::Close => {
+                    this.settings = None;
+                    if let Some((view, focus)) = this.settings_return.take()
+                        && view == this.view
+                        && !matches!(view, View::Connecting(_))
+                    {
+                        w.focus(&focus, cx);
+                    } else {
+                        this.restore_focus(w, cx);
                     }
-                    win.activate_window();
-                })
-                .is_ok()
-        {
-            return;
-        }
-        let options = WindowOptions {
-            titlebar: Some(TitlebarOptions {
-                title: Some(self.t("设置", "Settings").into()),
-                appears_transparent: cfg!(target_os = "macos"),
-                traffic_light_position: cfg!(target_os = "macos")
-                    .then_some(point(px(11.), px(13.))),
-            }),
-            window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
-                None,
-                size(px(1100.), px(680.)),
-                cx,
-            ))),
-            window_min_size: Some(size(px(850.), px(540.))),
-            app_id: Some("TermFerry".into()),
-            ..Default::default()
-        };
-        let store = self.store.clone();
-        let zh = self.prefs.zh;
-        self.opening_settings = true;
-        let task = gpui_kit::open_window(options, cx, move |win, cx| {
-            cx.new(|cx| {
-                let mut settings = Settings::new(store, zh, win, cx);
-                if account {
-                    settings.open_account(win, cx)
+                    cx.notify();
                 }
-                settings
-            })
-        });
-        cx.spawn_in(w, async move |this, cx| {
-            let result = task.await;
-            let _ = cx.update(|w, cx| {
-                this.update(cx, |this, cx| {
-                    this.opening_settings = false;
-                    let (handle, settings) = match result {
-                        Ok(pair) => pair,
-                        Err(e) => {
-                            this.overlay = Overlay::Error(e.to_string());
-                            cx.notify();
-                            return;
-                        }
-                    };
-                    this.settings = Some((handle, settings.downgrade()));
-                    cx.subscribe_in(
-                        &settings,
-                        w,
-                        |this, _, ev: &termferry_settings::Event, w, cx| match ev {
-                            termferry_settings::Event::Changed => this.preferences(w, cx),
-                            termferry_settings::Event::Close => {
-                                if let Some((handle, _)) = this.settings.take() {
-                                    cx.defer(move |cx| {
-                                        let _ = handle.update(cx, |_, win, _| win.remove_window());
-                                    });
-                                }
-                            }
-                        },
-                    )
-                    .detach();
-                })
-            });
-        })
+            },
+        )
         .detach();
+        self.settings = Some(settings);
+        cx.notify();
     }
 
     pub(super) fn select(&mut self, view: View, w: &mut Window, cx: &mut Cx) {
         if view == View::Settings {
-            return self.show_settings(false, w, cx);
+            return self.show_settings(w, cx);
         }
         if self.edit_guard(cx) {
             return;
@@ -259,6 +215,17 @@ impl Desktop {
         } else {
             m.control && m.shift
         };
+        if self.settings.is_some() {
+            // The settings entity owns Esc, text composition and close-page keys.
+            if cmd && k.key == "q" {
+                if !e.is_held && self.ask_quit(w, cx) {
+                    w.remove_window();
+                }
+                cx.stop_propagation();
+                w.prevent_default();
+            }
+            return;
+        }
         let search = self.search.focus_handle(cx).is_focused(w);
         let launch = self.launch.focus_handle(cx).is_focused(w);
         if self
@@ -601,7 +568,13 @@ impl Desktop {
 
 impl Render for Desktop {
     fn render(&mut self, w: &mut Window, cx: &mut Cx) -> impl IntoElement {
-        let title = match self.view {
+        let visible = if self.settings.is_some() {
+            View::Settings
+        } else {
+            self.view
+        };
+        let title = match visible {
+            View::Settings => self.t("设置 — TermFerry", "Settings — TermFerry").into(),
             View::Terminal(i) => format!("{} — TermFerry", self.tabs[i].label(self.prefs.zh)),
             View::Connecting(id) => self
                 .attempt(id)
@@ -615,7 +588,7 @@ impl Render for Desktop {
             w.set_window_title(&title);
             self.session_title = title;
         }
-        let body = match self.view {
+        let body = match visible {
             View::Connecting(id) => self.connection_view(id, cx).into_any_element(),
             View::Launcher => self
                 .launcher(w, cx, false)
@@ -632,7 +605,11 @@ impl Render for Desktop {
                     el.relative().top(px(7. * (1. - p))).opacity(p)
                 })
                 .into_any_element(),
-            View::Settings => unreachable!("settings use a separate window"),
+            View::Settings => self
+                .settings
+                .clone()
+                .expect("visible settings")
+                .into_any_element(),
             View::Vault => {
                 let mut body = div().flex().size_full().child(self.side_bar(cx));
                 if self.side == Side::Hosts {
@@ -686,6 +663,9 @@ impl Render for Desktop {
             return root
                 .key_context("TermFerryClose")
                 .child(self.close_sheet(dialog, cx));
+        }
+        if self.settings.is_some() {
+            return root;
         }
         if let Some(menu) = &self.tab_menu
             && matches!(self.overlay, Overlay::None)

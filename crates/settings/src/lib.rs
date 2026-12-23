@@ -268,7 +268,7 @@ impl Settings {
             focus,
             zh,
             store,
-            tab: Tab::Terminal,
+            tab: Tab::Sync,
             scroll: HashMap::new(),
             server: input(account::sign_in_server(&status.server).to_owned(), false),
             name: input(name, false),
@@ -423,12 +423,12 @@ impl Settings {
         .detach();
     }
 
-    pub fn open_account(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        if self.tab != Tab::Sync {
-            self.switch(Tab::Sync, w, cx);
-            cx.notify()
-        }
+    pub fn close(&self, w: &mut Window, cx: &mut Context<Self>) {
+        // Commit the active preference field through its normal blur handler.
+        w.focus(&self.focus, cx);
+        cx.emit(Event::Close);
     }
+
     fn switch(&mut self, tab: Tab, window: &mut Window, cx: &mut Context<Self>) {
         if self.busy.is_some() || self.tab == tab {
             return;
@@ -585,16 +585,6 @@ impl Render for Settings {
                 .child(caption(self.t("版本", "Version")))
                 .child(caption(env!("CARGO_PKG_VERSION"))),
         );
-        let header = div()
-            .w_full()
-            .h(px(80.))
-            .flex_shrink_0()
-            .pl(px(20.))
-            .pt(px(42.))
-            .font_weight(FontWeight::SEMIBOLD)
-            .text_size(px(15.))
-            .window_control_area(gpui_kit::WindowControlArea::Drag)
-            .child(self.t("设置", "Settings"));
         let page = column()
             .track_focus(&self.focus)
             .capture_key_down(cx.listener(|s, event: &gpui_kit::KeyDownEvent, w, cx| {
@@ -640,16 +630,14 @@ impl Render for Settings {
                 {
                     cx.notify();
                 } else {
-                    w.focus(&s.focus, cx);
-                    cx.emit(Event::Close);
+                    s.close(w, cx);
                 }
             }))
             .size_full()
             .gap_0()
             .bg(rgb(SIDE))
             .text_color(rgb(TEXT))
-            .text_size(px(14.))
-            .child(header);
+            .text_size(px(14.));
         let mut content = section().mx_auto().max_w(px(600.)).py(px(18. + 12. * room));
         if let Some((text, err)) = &self.message {
             content = content.child(

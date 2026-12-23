@@ -25,7 +25,7 @@ cargo run --locked -p termferry-desktop
 
 SFTP 使用精简双栏，支持拖入与拖出文件、调整栏宽，并在连接时显示实际进展。各平台的拖放差异见[文件传输](docs/04-modules/05-files.md)。见[桌面操作](docs/11-hosts/01-desktop/01-overview.md)。
 
-支持独立[设置窗口](docs/11-hosts/01-desktop/02-settings.md)、系统图标识别、单层跳板机和主机专属主题。默认深色，终端采用 Homebrew 和 [Adobe Source Code Pro](https://github.com/adobe-fonts/source-code-pro) 20 号字体。字体按 [SIL OFL](assets/LICENSE-SourceCodePro) 分发。已保存的外观可在「外观与语言」恢复默认。
+支持主窗口内的[设置页](docs/11-hosts/01-desktop/02-settings.md)、系统图标识别、单层跳板机和主机专属主题。默认深色，终端采用 Homebrew 和 [Adobe Source Code Pro](https://github.com/adobe-fonts/source-code-pro) 20 号字体。字体按 [SIL OFL](assets/LICENSE-SourceCodePro) 分发。已保存的外观可在「外观与语言」恢复默认。
 
 ## 二、从另一台电脑连接
 

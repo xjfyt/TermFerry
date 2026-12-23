@@ -748,7 +748,7 @@ impl Desktop {
             1
         } else {
             // Reserve space for a full badge, two lines of text and hover controls.
-            const MIN_CARD_WIDTH: f32 = 300.;
+            const MIN_CARD_WIDTH: f32 = 272.;
             (((available - 2. * inset + gap) / (MIN_CARD_WIDTH + gap)) as u16).clamp(1, 8)
         };
         let grid = || {
