@@ -60,7 +60,7 @@ Windows 作业在临时运行器上依次静默安装、重装和卸载，核对
 
 ## 三、打包与发布边界
 
-桌面品牌图标使用 [Orbit 矢量源](../../assets/TermFerry.svg)。macOS 和 Linux 从 [1024 像素 PNG](../../assets/TermFerry.png) 取图，Windows 资源与压缩包使用 [多尺寸 ICO](../../assets/TermFerry.ico)。修改时同步三份。仅更新资源不会刷新已经安装的应用。
+桌面品牌图标使用 [Orbit 矢量源](../../assets/TermFerry.svg)。深蓝底板延伸至画布四边，仅圆角区域透明。macOS 和 Linux 从 [1024 像素 PNG](../../assets/TermFerry.png) 取图，Windows 资源与压缩包使用 [多尺寸 ICO](../../assets/TermFerry.ico)。修改时从同一矢量源导出 PNG 和 ICO。ICO 包含 16、20、24、28、32、36、40、48、60、64、72、80、96、128、256 像素的 32 位图层。检查小尺寸时，确认中央横纵两线没有透明留边，环形开口与圆点仍可辨认。Windows 需重新构建并运行新版应用，核对任务栏、开始菜单与安装向导。
 
 工作流使用 [GitHub 托管运行器](https://docs.github.com/en/actions/reference/runners/github-hosted-runners)和固定提交的外部 Action，默认只有仓库读取权限。源文件与依赖锁随提交保存，运行器与基础镜像标签可能滚动更新。硬件加速、输入法、签名和两周日用观察未由 CI 自动证明。正式分发前需要额外审核发行证书、公证、第三方许可、凭据恢复和实际升级结果。
 

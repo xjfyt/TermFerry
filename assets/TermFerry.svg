@@ -1,13 +1,25 @@
-<svg width="1024" height="1024" viewBox="0 0 1024 1024" xmlns="http://www.w3.org/2000/svg">
-<title>TermFerry · Orbit</title>
-<defs>
-<linearGradient id="x" x1=".4" y1="0" x2=".6" y2="1"><stop stop-color="#2D3367"/><stop offset="1" stop-color="#0F112E"/></linearGradient>
-<linearGradient id="w" x1=".5" y1=".1" x2=".5" y2="1"><stop stop-color="#FFFFFF"/><stop offset=".55" stop-color="#EBEFFB"/><stop offset="1" stop-color="#B5C2DB"/></linearGradient>
-<linearGradient id="a" gradientUnits="userSpaceOnUse" x1="430" y1="520" x2="580" y2="770"><stop stop-color="#C6C5FF"/><stop offset="1" stop-color="#8F9BFF"/></linearGradient>
-<linearGradient id="rim" x1="0" y1="0" x2="0" y2="1"><stop stop-color="#FFFFFF" stop-opacity=".2"/><stop offset=".65" stop-color="#FFFFFF" stop-opacity="0"/><stop offset="1" stop-color="#000000" stop-opacity=".35"/></linearGradient>
-</defs>
-<path fill="url(#x)" stroke="url(#rim)" stroke-width="6" d="M512 68C725 68 832 68 894 130S956 299 956 512S956 832 894 894S725 956 512 956S192 956 130 894S68 725 68 512S68 192 130 130S299 68 512 68Z"/>
-<g fill="none" stroke="url(#w)" stroke-width="62" stroke-linecap="round" stroke-linejoin="round"><path d="M776 405A284 284 0 1 0 776 619"/>
-<path d="M408 425L515 512L408 599" stroke-width="61"/><path d="M584 599H690" stroke="url(#a)" stroke-width="59"/>
-<circle r="38" cx="799" cy="512" fill="url(#a)" stroke="none"/></g>
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <title>TermFerry · Orbit</title>
+  <defs>
+    <linearGradient id="night" x1="0" y1="0" x2="0" y2="1">
+      <stop stop-color="#1C265A"/>
+      <stop offset="1" stop-color="#060817"/>
+    </linearGradient>
+    <linearGradient id="silver" gradientUnits="userSpaceOnUse" x1="364" y1="208" x2="654" y2="855">
+      <stop stop-color="#FFFFFF"/>
+      <stop offset=".5" stop-color="#E1E7F3"/>
+      <stop offset="1" stop-color="#A1AFCC"/>
+    </linearGradient>
+    <linearGradient id="prompt" x1="0" y1="0" x2=".4" y2="1">
+      <stop stop-color="#FFFFFF"/>
+      <stop offset="1" stop-color="#C5CEE1"/>
+    </linearGradient>
+  </defs>
+  <rect width="1024" height="1024" rx="212" fill="url(#night)"/>
+  <g fill="none" stroke-width="70" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M818 388a330 330 0 1 0 0 248" stroke="url(#silver)"/>
+    <path d="M388 411l118 101-118 101" stroke="url(#prompt)"/>
+    <path d="M582 613h122" stroke="#C0CBE1" stroke-width="64"/>
+  </g>
+  <circle cx="831" cy="512" r="44" fill="#C0CBE1"/>
 </svg>
