@@ -325,3 +325,137 @@ async fn drag_export_checks_stamp_cancellation_and_never_overwrites() {
     );
     assert_eq!(std::fs::read_dir(folder.path()).unwrap().count(), 0);
 }
+
+#[tokio::test]
+async fn separate_sftp_endpoints_relay_and_resolve_conflicts_on_destination_only() {
+    let (left, source) = fixture(None).await;
+    let (right, target) = fixture(None).await;
+    let path = "/数据.bin".as_bytes();
+    let payload = (0..700_000).map(|i| (i % 239) as u8).collect::<Vec<_>>();
+    source
+        .lock()
+        .unwrap()
+        .insert(path.to_vec(), payload.clone());
+    let job = Job {
+        side: Side::Remote,
+        from: "/".into(),
+        name: "数据.bin".into(),
+        to: "/".into(),
+    };
+    let (notify, mut messages) = mpsc::channel(8);
+    let run = Run {
+        notify,
+        cancel: CancellationToken::new(),
+    };
+    let decisions = tokio::spawn(async move {
+        let mut conflicts = 0;
+        while let Some(msg) = messages.recv().await {
+            if let Notice::Exists {
+                name,
+                replace,
+                reply,
+            } = msg
+            {
+                assert_eq!(name, "/数据.bin");
+                assert!(replace && reply.send(Decision::Both).is_ok());
+                conflicts += 1;
+            }
+        }
+        conflicts
+    });
+    let info = run
+        .copy_between(Some(&left), Some(&right), job.clone())
+        .await
+        .unwrap();
+    assert_eq!(
+        (info.files, info.bytes, info.skipped),
+        (1, payload.len() as u64, 0)
+    );
+    assert_eq!(target.lock().unwrap().get(path), Some(&payload));
+    target
+        .lock()
+        .unwrap()
+        .insert(path.to_vec(), b"existing".to_vec());
+    run.copy_between(Some(&left), Some(&right), job.clone())
+        .await
+        .unwrap();
+    assert!(
+        run.copy_between(Some(&left), Some(&left), job)
+            .await
+            .is_err()
+    );
+    drop(run);
+    assert_eq!(decisions.await.unwrap(), 1);
+    assert_eq!(source.lock().unwrap().len(), 1);
+    assert_eq!(source.lock().unwrap().get(path), Some(&payload));
+    let files = target.lock().unwrap();
+    assert_eq!(files.len(), 2);
+    assert_eq!(files.get(path).unwrap(), b"existing");
+    assert_eq!(files.get("/数据 (1).bin".as_bytes()), Some(&payload));
+}
+
+#[tokio::test]
+async fn cancelling_a_relay_cleans_only_the_target_partial() {
+    let cancel = CancellationToken::new();
+    let (left, source) = fixture(None).await;
+    let (right, target) = fixture(Some(cancel.clone())).await;
+    let payload = vec![42; 1_048_576];
+    let path = "/src/payload".as_bytes();
+    source
+        .lock()
+        .unwrap()
+        .insert(path.to_vec(), payload.clone());
+    let (notify, _messages) = mpsc::channel(8);
+    let run = Run { notify, cancel };
+    let job = Job {
+        side: Side::Remote,
+        from: "/src".into(),
+        name: "payload".into(),
+        to: "/dest".into(),
+    };
+    assert!(
+        run.copy_between(Some(&left), Some(&right), job)
+            .await
+            .is_err()
+    );
+    assert!(run.cancel.is_cancelled());
+    assert_eq!(source.lock().unwrap().get(path), Some(&payload));
+    assert!(target.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn local_copy_works_between_folders_and_refuses_recursive_destinations() {
+    let root = tempfile::tempdir().unwrap();
+    let nested = root.path().join("tree/child");
+    let destination = root.path().join("destination");
+    std::fs::create_dir_all(&nested).unwrap();
+    std::fs::create_dir(&destination).unwrap();
+    std::fs::write(nested.join("payload"), b"fixture").unwrap();
+    let (notify, _messages) = mpsc::channel(8);
+    let run = Run {
+        notify,
+        cancel: CancellationToken::new(),
+    };
+    let job = |to: &std::path::Path| Job {
+        side: Side::Local,
+        from: root.path().to_str().unwrap().into(),
+        name: "tree".into(),
+        to: to.to_str().unwrap().into(),
+    };
+    assert!(
+        run.copy_between(None, None, job(root.path()))
+            .await
+            .is_err()
+    );
+    assert!(run.copy_between(None, None, job(&nested)).await.is_err());
+    assert!(!nested.join("tree").exists());
+    let info = run
+        .copy_between(None, None, job(&destination))
+        .await
+        .unwrap();
+    assert_eq!(info.files, 1);
+    assert_eq!(
+        std::fs::read(destination.join("tree/child/payload")).unwrap(),
+        b"fixture"
+    );
+}
