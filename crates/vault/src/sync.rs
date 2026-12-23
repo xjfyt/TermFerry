@@ -1,10 +1,14 @@
 use super::*;
 use crate::cloud::Auth;
-use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD as B64};
+use base64::{
+    Engine,
+    engine::general_purpose::{STANDARD_NO_PAD, URL_SAFE_NO_PAD as B64},
+};
 use std::{
     collections::BTreeSet,
     time::{SystemTime, UNIX_EPOCH},
 };
+use termferry_model::KnownHost;
 
 #[derive(Clone, Serialize, Deserialize)]
 pub(super) struct Mutation {
@@ -101,6 +105,7 @@ fn acknowledge(item: &mut Item, revision: i64, remote: &Option<Record>) {
     item.revision = revision;
     item.flight = None;
     item.dirty = !item.local && item.current != *remote;
+    item.host_base = icons::base_if_dirty(item, remote);
 }
 
 fn eligible(item: &Item, secrets: bool) -> bool {
@@ -108,10 +113,131 @@ fn eligible(item: &Item, secrets: bool) -> bool {
 }
 
 fn is_pin(record: &Option<Record>) -> bool {
-    matches!(
-        record.as_ref().map(|r| &r.data),
-        Some(RecordData::KnownHost(_))
-    )
+    pin(record).is_some()
+}
+
+fn pin(record: &Option<Record>) -> Option<&KnownHost> {
+    match &record.as_ref()?.data {
+        RecordData::KnownHost(k) => Some(k),
+        _ => None,
+    }
+}
+
+// A first assertion is staged until the entire pull window has arrived. A
+// later page may revoke it or supply a competing key under a different ID.
+#[derive(Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub(super) enum PinReview {
+    Pending,
+    Manual,
+}
+
+fn pending_pin(item: &Item) -> Option<&KnownHost> {
+    let conflict = item.conflict.as_ref()?;
+    if item.revision <= 0
+        || item.current.is_some()
+        || conflict.local.is_some()
+        || item.dirty
+        || item.local
+        || item.flight.is_some()
+    {
+        return None;
+    }
+    pin(&conflict.remote)
+}
+
+fn legacy_pin(item: &Item) -> bool {
+    item.pin_review.is_none() && pending_pin(item).is_some()
+}
+
+// Old versions stored a conflict even for first assertions. The conflict has
+// no base revision, so replay its authenticated mutation before accepting it.
+fn replay_from(p: &Profile) -> i64 {
+    p.items
+        .values()
+        .filter(|i| legacy_pin(i))
+        .map(|i| i.revision - 1)
+        .min()
+        .unwrap_or(p.cursor)
+        .min(p.cursor)
+}
+
+#[derive(Default)]
+struct PinGroup {
+    fingerprints: BTreeSet<String>,
+    candidates: Vec<String>,
+    trusted: Vec<String>,
+    blocked: bool,
+}
+
+fn import_pins(p: &mut Profile) {
+    let mut groups = BTreeMap::<(String, u16), PinGroup>::new();
+    let endpoint = |k: &KnownHost| (k.host.to_ascii_lowercase(), k.port);
+    for (id, item) in &p.items {
+        if let Some(k) = pin(&item.current) {
+            let group = groups.entry(endpoint(k)).or_default();
+            group.fingerprints.insert(k.fingerprint.clone());
+            group.trusted.push(id.clone());
+            group.blocked |= item.conflict.is_some()
+                || item.flight.is_some()
+                || item.local
+                || (item.dirty && item.revision > 0);
+        }
+        if let Some(k) = item.conflict.as_ref().and_then(|c| pin(&c.remote)) {
+            let group = groups.entry(endpoint(k)).or_default();
+            group.fingerprints.insert(k.fingerprint.clone());
+            if item.pin_review == Some(PinReview::Pending) && pending_pin(item).is_some() {
+                group.candidates.push(id.clone());
+                group.blocked |= k.host.trim().is_empty()
+                    || k.port == 0
+                    || k.fingerprint.len() != 50
+                    || !k
+                        .fingerprint
+                        .strip_prefix("SHA256:")
+                        .is_some_and(|encoded| {
+                            STANDARD_NO_PAD
+                                .decode(encoded)
+                                .is_ok_and(|digest| digest.len() == 32)
+                        });
+            } else {
+                group.blocked = true;
+            }
+        }
+    }
+    for group in groups.into_values().filter(|g| !g.candidates.is_empty()) {
+        if group.blocked || group.fingerprints.len() != 1 {
+            for id in group.candidates {
+                p.items.get_mut(&id).unwrap().pin_review = Some(PinReview::Manual);
+            }
+            continue;
+        }
+        // Peers may independently have confirmed the same key using random
+        // IDs. Keep the first committed ID everywhere, retain only a revision
+        // for later echoes, and never send a duplicate or a synthetic delete.
+        let ids = group.candidates.into_iter().chain(group.trusted);
+        let first = ids
+            .clone()
+            .min_by_key(|id| {
+                let revision = p.items[id].revision;
+                (revision == 0, revision)
+            })
+            .unwrap();
+        for id in ids {
+            let item = p.items.get_mut(&id).unwrap();
+            if id == first {
+                if let Some(conflict) = item.conflict.take() {
+                    item.current = conflict.remote;
+                    item.pin_review = None;
+                }
+            } else if item.revision == 0 {
+                p.items.remove(&id);
+            } else {
+                *item = Item {
+                    revision: item.revision,
+                    ..Default::default()
+                };
+            }
+        }
+    }
 }
 
 fn can_fork(item: &Item) -> bool {
@@ -135,6 +261,7 @@ fn fork_conflict(p: &mut Profile, id: &str) -> Result<()> {
     let conflict = item.conflict.take().context("Missing conflict")?;
     let local = item.current.take();
     item.current = conflict.remote;
+    icons::cache_hint(&mut p.prefs, &item.current);
     item.sensitive = item.current.as_ref().is_some_and(Record::sensitive);
     item.flight = None;
     item.dirty = false;
@@ -159,6 +286,7 @@ fn fork_conflict(p: &mut Profile, id: &str) -> Result<()> {
 }
 
 fn migrate_conflicts(p: &mut Profile) -> Result<()> {
+    import_pins(p);
     let ids: Vec<_> = p
         .items
         .iter()
@@ -177,6 +305,17 @@ fn merge(p: &mut Profile, change: &Change, key: &Key, rebuild: bool) -> Result<(
     let remote = m.read(&p.vault, key)?;
     let item = p.items.entry(id.clone()).or_default();
     if !rebuild && change.revision <= item.revision {
+        if change.revision == item.revision && legacy_pin(item) {
+            item.pin_review = Some(
+                if m.base_revision == 0
+                    && item.conflict.as_ref().is_some_and(|c| c.remote == remote)
+                {
+                    PinReview::Pending
+                } else {
+                    PinReview::Manual
+                },
+            );
+        }
         return Ok(());
     }
     if item
@@ -187,6 +326,12 @@ fn merge(p: &mut Profile, change: &Change, key: &Key, rebuild: bool) -> Result<(
         acknowledge(item, change.revision, &remote);
         return Ok(());
     }
+    if item.rebase_icon(&remote, rebuild) {
+        acknowledge(item, change.revision, &remote);
+        icons::cache_hint(&mut p.prefs, &item.current);
+        return Ok(());
+    }
+    item.host_base = None;
     let fingerprint = is_pin(&remote) || is_pin(&item.current);
     let collision = remote != item.current
         && (item.dirty
@@ -194,6 +339,24 @@ fn merge(p: &mut Profile, change: &Change, key: &Key, rebuild: bool) -> Result<(
             || item.conflict.is_some()
             || fingerprint
             || (rebuild && item.revision > 0));
+    item.pin_review = if collision && is_pin(&remote) {
+        Some(
+            if m.base_revision == 0
+                && item.revision == 0
+                && item.current.is_none()
+                && item.conflict.is_none()
+                && !item.local
+                && !item.dirty
+                && item.flight.is_none()
+            {
+                PinReview::Pending
+            } else {
+                PinReview::Manual
+            },
+        )
+    } else {
+        None
+    };
     item.revision = change.revision;
     item.flight = None;
     if collision {
@@ -213,6 +376,7 @@ fn merge(p: &mut Profile, change: &Change, key: &Key, rebuild: bool) -> Result<(
         item.conflict = None;
         item.sensitive = remote.as_ref().is_some_and(Record::sensitive);
         item.current = remote;
+        icons::cache_hint(&mut p.prefs, &item.current);
         item.dirty = false;
     }
     Ok(())
@@ -393,7 +557,7 @@ impl Store {
             let (cursor, epoch) = {
                 let db = self.db();
                 auth.check(&db.profile)?;
-                (db.profile.cursor, db.profile.epoch.clone())
+                (replay_from(&db.profile), db.profile.epoch.clone())
             };
             self.pull(
                 &auth,
@@ -404,8 +568,11 @@ impl Store {
                 epoch != device.epoch,
             )
             .await?;
-            let legacy = self.db().profile.items.values().any(can_fork);
-            if legacy {
+            let needs_merge = self.db().profile.items.values().any(|i| {
+                can_fork(i)
+                    || (i.pin_review == Some(PinReview::Pending) && pending_pin(i).is_some())
+            });
+            if needs_merge {
                 self.update(|p| {
                     auth.check(p)?;
                     migrate_conflicts(p)
@@ -459,6 +626,13 @@ impl Store {
                 continue;
             }
             let page: Page = response.error_for_status()?.json().await?;
+            // A legacy replay starts before the durable cursor and could
+            // otherwise mask a server rollback that normally returns GONE.
+            if !rebuild && bound.is_none() && page.high_water < self.db().profile.cursor {
+                rebuild = true;
+                after = 0;
+                continue;
+            }
             if rebuild && bound.is_none() {
                 snapshot_epoch = page.epoch.clone();
             }
@@ -498,9 +672,17 @@ impl Store {
                 self.update(|p| {
                     auth.check(p)?;
                     for ch in &page.changes {
+                        if ch.revision <= p.cursor
+                            && !p
+                                .items
+                                .get(&ch.mutation.record_id)
+                                .is_some_and(|i| i.revision == ch.revision && legacy_pin(i))
+                        {
+                            continue;
+                        }
                         merge(p, ch, key, false)?;
                     }
-                    p.cursor = page.next;
+                    p.cursor = p.cursor.max(page.next);
                     Ok(())
                 })?;
             }
@@ -592,6 +774,114 @@ mod tests {
             }),
         }
     }
+    #[test]
+    fn encrypted_host_hints_follow_the_endpoint_without_forking_edits() -> Result<()> {
+        use termferry_model::{Host, os_cache_key};
+        let a = Store::ephemeral()?;
+        let b = Store::ephemeral()?;
+        let key = random();
+        let mut h = Host {
+            host: "node.example.org".into(),
+            ..Default::default()
+        };
+        let record = |h: &Host| Record {
+            id: "node".into(),
+            data: RecordData::Host(h.clone()),
+        };
+        let send = |from: &Store, to: &Store, revision| -> Result<()> {
+            let mutation = from.update(|p| {
+                let item = p.items.get_mut("node").unwrap();
+                assert!(item.dirty);
+                let m = Mutation::prepare("node", item, &p.vault, &p.epoch, &key)?;
+                item.flight = Some(m.clone());
+                Ok(m)
+            })?;
+            let change = Change { mutation, revision };
+            for store in [from, to] {
+                store.update(|p| merge(p, &change, &key, false))?;
+            }
+            Ok(())
+        };
+        a.put(&record(&h))?;
+        send(&a, &b, 1)?;
+        // Detection and editing in parallel must not invalidate a draft.
+        a.remember_os(&h, "debian")?;
+        assert!(a.list()? == [record(&h)]);
+        h.label = "renamed".into();
+        b.put(&record(&h))?;
+        send(&a, &b, 2)?;
+        assert_eq!(b.os_icon(&h), "debian");
+        assert_eq!(b.status().pending, 1);
+        send(&b, &a, 3)?;
+        assert!(a.list()? == [record(&h)]);
+        assert!(b.list()? == [record(&h)]);
+        b.reset_os(&os_cache_key(&h))?;
+        send(&b, &a, 4)?;
+        assert_eq!(a.os_icon(&h), "");
+        // Reverse the order, and check manual overrides.
+        a.remember_os(&h, "ubuntu")?;
+        h.os_icon = "fedora".into();
+        b.put(&record(&h))?;
+        send(&b, &a, 5)?;
+        assert_eq!(a.os_icon(&h), "fedora");
+        send(&a, &b, 6)?;
+        h.os_icon.clear();
+        assert_eq!(b.os_icon(&h), "ubuntu");
+        h.port = 2222;
+        a.put(&record(&h))?;
+        send(&a, &b, 7)?;
+        assert_eq!(b.os_icon(&h), "");
+        assert!(b.list()? == [record(&h)]);
+        assert!(a.conflicts()?.is_empty() && b.conflicts()?.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn old_cache_is_published_once_and_never_resurrects_a_deleted_host() -> Result<()> {
+        use termferry_model::{Host, os_cache_key};
+        let store = Store::ephemeral()?;
+        let h = Host {
+            host: "legacy.example.org".into(),
+            ..Default::default()
+        };
+        let record = Record::new(RecordData::Host(h.clone()));
+        store.put(&record)?;
+        store.set_preference(&os_cache_key(&h), "alinux")?;
+        store.update(|p| {
+            let item = p.items.get_mut(&record.id).unwrap();
+            item.revision = 1;
+            item.dirty = false;
+            icons::backfill(p);
+            assert!(p.items[&record.id].dirty);
+            let remote = p.items[&record.id].current.clone();
+            acknowledge(p.items.get_mut(&record.id).unwrap(), 2, &remote);
+            icons::backfill(p);
+            assert!(!p.items[&record.id].dirty);
+            Ok(())
+        })?;
+        store.reset_os(&os_cache_key(&h))?;
+        store.update(|p| {
+            let key = random();
+            let deleted = Item {
+                revision: 2,
+                ..Default::default()
+            };
+            let mutation = Mutation::prepare(&record.id, &deleted, &p.vault, &p.epoch, &key)?;
+            merge(
+                p,
+                &Change {
+                    mutation,
+                    revision: 3,
+                },
+                &key,
+                false,
+            )
+        })?;
+        assert!(store.list()?.is_empty());
+        assert_eq!(store.status().pending, 0);
+        Ok(())
+    }
+
     #[test]
     fn lost_ack_preserves_later_edit_and_conflict() -> Result<()> {
         let store = Store::ephemeral()?;
@@ -795,11 +1085,139 @@ mod tests {
         Ok(())
     }
 
+    fn key_record(id: &str, host: &str, port: u16, marker: &str) -> Record {
+        Record {
+            id: id.into(),
+            data: RecordData::KnownHost(KnownHost {
+                host: host.into(),
+                port,
+                fingerprint: format!("SHA256:{}A", marker.repeat(42)),
+            }),
+        }
+    }
+
+    fn pin_change(record: &Record, base: i64, revision: i64, key: &Key) -> Result<Change> {
+        let remote = Item {
+            current: Some(record.clone()),
+            revision: base,
+            ..Default::default()
+        };
+        Ok(Change {
+            mutation: Mutation::prepare(&record.id, &remote, "vault", "epoch", key)?,
+            revision,
+        })
+    }
+
     #[test]
-    fn fingerprints_require_confirmation() -> Result<()> {
+    fn imported_key_is_unique_and_cannot_be_replaced_or_deleted_silently() -> Result<()> {
+        let key = random();
+        let mut p = Profile::fresh();
+        let first = key_record("pin", "test.invalid", 22, "A");
+        let add = pin_change(&first, 0, 1, &key)?;
+        assert!(merge(&mut p, &add, &key, false).is_err());
+        p.vault = "vault".into();
+        let same = key_record("copy", "TEST.invalid", 22, "A");
+        put_record(&mut p, &same)?;
+        merge(&mut p, &add, &key, false)?;
+        assert!(p.items["pin"].current.is_none());
+        migrate_conflicts(&mut p)?;
+        assert_eq!(p.items.len(), 1);
+        assert!(p.items["pin"].current.as_ref() == Some(&first));
+        assert!(!p.items["pin"].dirty && p.items["pin"].conflict.is_none());
+        merge(&mut p, &pin_change(&same, 0, 2, &key)?, &key, false)?;
+        migrate_conflicts(&mut p)?;
+        assert_eq!(p.items.values().filter(|i| i.current.is_some()).count(), 1);
+        assert!(p.items.values().all(|i| i.conflict.is_none() && !i.dirty));
+        let other = key_record("pin", "test.invalid", 22, "B");
+        merge(&mut p, &pin_change(&other, 1, 3, &key)?, &key, false)?;
+        migrate_conflicts(&mut p)?;
+        assert!(p.items["pin"].current.as_ref() == Some(&first));
+        assert!(p.items["pin"].conflict.as_ref().unwrap().remote.as_ref() == Some(&other));
+        let delete = Change {
+            mutation: Mutation::prepare(
+                "pin",
+                &Item {
+                    revision: 3,
+                    ..Default::default()
+                },
+                "vault",
+                "epoch",
+                &key,
+            )?,
+            revision: 4,
+        };
+        merge(&mut p, &delete, &key, false)?;
+        migrate_conflicts(&mut p)?;
+        assert!(p.items["pin"].current.as_ref() == Some(&first));
+        assert!(p.items["pin"].conflict.as_ref().unwrap().remote.is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn competing_pins_block_the_endpoint_across_pages_and_restarts() -> Result<()> {
+        let key = random();
+        let mut p = Profile::fresh();
+        p.vault = "vault".into();
+        let first = key_record("a", "test.invalid", 22, "A");
+        let other = key_record("b", "TEST.invalid", 22, "B");
+        let separate = key_record("c", "test.invalid", 2222, "A");
+        merge(&mut p, &pin_change(&first, 0, 1, &key)?, &key, false)?;
+        let mut p: Profile = serde_json::from_slice(&serde_json::to_vec(&p)?)?;
+        merge(&mut p, &pin_change(&other, 0, 2, &key)?, &key, false)?;
+        merge(&mut p, &pin_change(&separate, 0, 3, &key)?, &key, false)?;
+        migrate_conflicts(&mut p)?;
+        assert!(p.items["a"].current.is_none() && p.items["b"].current.is_none());
+        assert!(p.items["a"].conflict.is_some() && p.items["b"].conflict.is_some());
+        assert!(p.items["c"].current.as_ref() == Some(&separate));
+        let replacement = key_record("d", "test.invalid", 2222, "B");
+        merge(&mut p, &pin_change(&replacement, 0, 4, &key)?, &key, false)?;
+        migrate_conflicts(&mut p)?;
+        assert!(p.items["c"].current.as_ref() == Some(&separate));
+        assert!(p.items["d"].current.is_none() && p.items["d"].conflict.is_some());
+        Ok(())
+    }
+
+    #[test]
+    fn legacy_pin_review_requires_verified_creation_and_respects_rebuilds() -> Result<()> {
+        let key = random();
+        let mut p = Profile::fresh();
+        p.vault = "vault".into();
+        p.cursor = 10;
+        let first = key_record("a", "test.invalid", 22, "A");
+        let other = key_record("b", "other.invalid", 22, "B");
+        let add = pin_change(&first, 0, 5, &key)?;
+        let update = pin_change(&other, 2, 6, &key)?;
+        for ch in [&add, &update] {
+            merge(&mut p, ch, &key, false)?;
+            p.items.get_mut(&ch.mutation.record_id).unwrap().pin_review = None;
+        }
+        let mut p: Profile = serde_json::from_slice(&serde_json::to_vec(&p)?)?;
+        assert_eq!(replay_from(&p), 4);
+        merge(&mut p, &add, &key, false)?;
+        merge(&mut p, &update, &key, false)?;
+        migrate_conflicts(&mut p)?;
+        assert_eq!(replay_from(&p), 10);
+        assert!(p.items["a"].current.as_ref() == Some(&first));
+        assert!(p.items["b"].current.is_none() && p.items["b"].conflict.is_some());
+        let changed = key_record("a", "test.invalid", 22, "B");
+        rebuild_profile(
+            &mut p,
+            &[pin_change(&changed, 0, 1, &key)?],
+            &key,
+            "rollback",
+            1,
+        )?;
+        migrate_conflicts(&mut p)?;
+        assert!(p.items["a"].current.as_ref() == Some(&first));
+        assert!(p.items["a"].conflict.is_some());
+        Ok(())
+    }
+
+    #[test]
+    fn invalid_fingerprints_require_confirmation() -> Result<()> {
         let store = Store::ephemeral()?;
         let key = random();
-        let host = Record::new(RecordData::KnownHost(Default::default()));
+        let host = key_record("malformed", "node.example.org", 22, "!");
         let remote = Item {
             current: Some(host.clone()),
             ..Default::default()
@@ -814,7 +1232,8 @@ mod tests {
                 },
                 &key,
                 false,
-            )
+            )?;
+            migrate_conflicts(p)
         })?;
         assert!(store.list()?.is_empty());
         assert_eq!(store.conflicts()?.len(), 1);

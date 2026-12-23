@@ -63,8 +63,11 @@ pub struct Host {
     pub identity_id: Option<String>,
     pub tags: Vec<String>,
     pub note: String,
-    /// An empty override leaves OS recognition local to each device.
+    /// Explicit choice always wins over automatic recognition.
     pub os_icon: String,
+    /// Encrypted display hint. None is a legacy record, Some("") a reset.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub detected_os: Option<String>,
     pub backspace: String,
     pub theme: String,
     pub jump_id: Option<String>,
@@ -82,6 +85,7 @@ impl Default for Host {
             tags: Vec::new(),
             note: String::new(),
             os_icon: String::new(),
+            detected_os: None,
             backspace: String::new(),
             theme: String::new(),
             jump_id: None,

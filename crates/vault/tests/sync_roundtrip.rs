@@ -1,6 +1,6 @@
 //! Run via scripts/check-stack.mjs. No keychain, user profile or public IdP involved.
 use anyhow::{Result, ensure};
-use termferry_model::{Host, Identity, Record, RecordData};
+use termferry_model::{Host, Identity, KnownHost, Record, RecordData};
 use termferry_vault::Store;
 
 async fn login(store: &Store, origin: &str, device: &str) -> Result<()> {
@@ -49,10 +49,10 @@ async fn sync_roundtrip() -> Result<()> {
         h.username = "dev".into();
         h.identity_id = Some(identity.id.clone());
     }
-    if managed {
-        a.set_preference("os::22:dev.example.org", "ubuntu")?;
-    }
     a.put_many(&[office.clone(), identity.clone()])?;
+    if let RecordData::Host(h) = &office.data {
+        a.remember_os(h, "ubuntu")?;
+    }
     a.sync().await?;
     ensure!(a.sync_counts().hosts == (1, 1));
     ensure!(a.sync_counts().paused == 0);
@@ -107,6 +107,18 @@ async fn sync_roundtrip() -> Result<()> {
     } else {
         ensure!(targets.is_empty());
     }
+    let confirmed = KnownHost {
+        host: "dev.example.org".into(),
+        port: 22,
+        fingerprint: format!("SHA256:{}", "A".repeat(43)),
+    };
+    ensure!(a.trust_host(confirmed.clone())?);
+    a.sync().await?;
+    let pin = a
+        .list()?
+        .into_iter()
+        .find(|r| matches!(&r.data, RecordData::KnownHost(k) if k == &confirmed))
+        .expect("confirmed key is in the source vault");
     login(&b, &origin, "Arm").await?;
     ensure!(b.status().approved == managed);
     ensure!(b.status().delegated == managed);
@@ -130,6 +142,20 @@ async fn sync_roundtrip() -> Result<()> {
     ensure!(b.list()?.contains(&identity));
     ensure!(a.sync_counts().identities == (1, 1));
     ensure!(b.sync_counts().identities == (1, 1));
+    ensure!(b.list()?.contains(&pin) && b.conflicts()?.is_empty());
+    if let RecordData::Host(h) = &office.data {
+        ensure!(b.os_icon(h) == "ubuntu");
+    }
+    ensure!(!b.trust_host(KnownHost {
+        fingerprint: format!("SHA256:{}", "B".repeat(43)),
+        ..confirmed
+    })?);
+    a.delete(&pin.id)?;
+    a.sync().await?;
+    b.sync().await?;
+    ensure!(b.list()?.contains(&pin) && b.conflicts()?.len() == 1);
+    b.resolve(&pin.id, false)?;
+    ensure!(!b.list()?.contains(&pin));
 
     let mut other = office.clone();
     if let RecordData::Host(h) = &mut office.data {

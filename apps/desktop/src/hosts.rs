@@ -244,7 +244,7 @@ impl Desktop {
             Choice::Edit(id) => self.open(Page::Host(Some(id)), w, cx),
             Choice::Connect(id, placement) => self.connect_id(&id, placement, w, cx),
             Choice::ResetOs(key) => {
-                if let Err(e) = self.store.set_preference(&key, "") {
+                if let Err(e) = self.store.reset_os(&key) {
                     self.overlay = Overlay::Error(e.to_string());
                 }
             }

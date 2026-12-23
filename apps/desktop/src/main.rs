@@ -467,14 +467,7 @@ impl Desktop {
         });
     }
     fn os_for(&self, h: &Host) -> String {
-        if !h.os_icon.is_empty() {
-            return h.os_icon.clone();
-        }
-        self.store
-            .preference(&termferry_model::os_cache_key(h))
-            .ok()
-            .flatten()
-            .unwrap_or_default()
+        self.store.os_icon(h)
     }
     fn preferences(&mut self, w: &mut Window, cx: &mut Cx) {
         let previous = std::mem::replace(&mut self.prefs, termferry_settings::prefs(&self.store));

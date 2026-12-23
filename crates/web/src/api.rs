@@ -225,6 +225,8 @@ async fn targets(
     let icon = |id: &str, h: &termferry_model::Host| {
         if !h.os_icon.is_empty() {
             h.os_icon.clone()
+        } else if let Some(icon) = &h.detected_os {
+            icon.clone()
         } else {
             icons.get(id).cloned().unwrap_or_default()
         }

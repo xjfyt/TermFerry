@@ -939,25 +939,15 @@ impl Desktop {
         if !self.prefs.detect_os || !host.os_icon.is_empty() {
             return;
         }
-        let key = termferry_model::os_cache_key(host);
-        if !self
-            .store
-            .preference(&key)
-            .is_ok_and(|v| v.is_none_or(|s| s.is_empty()))
-        {
+        if !self.store.os_icon(host).is_empty() {
             return;
         }
+        let host = host.clone();
         let store = self.store.clone();
         let session = session.clone();
         tokio::spawn(async move {
-            if let Some(slug) = session.detect_os().await
-                && !slug.is_empty()
-                && store
-                    .preference(&key)
-                    .is_ok_and(|v| v.is_none_or(|s| s.is_empty()))
-            {
-                // A local preference update triggers the normal generation refresh.
-                let _ = store.set_preference(&key, &slug);
+            if let Some(slug) = session.detect_os().await {
+                let _ = store.remember_os(&host, &slug);
             }
         });
     }

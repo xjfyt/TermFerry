@@ -2,6 +2,7 @@
 mod cloud;
 mod crypto;
 mod device_key;
+mod icons;
 mod sync;
 
 use anyhow::{Context, Result, ensure};
@@ -61,6 +62,11 @@ struct Item {
     // Durable exact request for lost replies; edits continue in 'current'.
     flight: Option<sync::Mutation>,
     conflict: Option<Conflict>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pin_review: Option<sync::PinReview>,
+    // Only kept during a pending edit, to distinguish metadata-only changes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    host_base: Option<Box<termferry_model::Host>>,
     sensitive: bool,
     local: bool,
 }
@@ -244,6 +250,8 @@ impl Store {
             (key, 1, profile)
         };
         tx.commit()?;
+        let mut profile = profile;
+        icons::backfill(&mut profile);
         let http = reqwest::Client::builder()
             .timeout(Duration::from_secs(20))
             .redirect(reqwest::redirect::Policy::none())
@@ -302,6 +310,8 @@ impl Store {
             .items
             .values()
             .filter_map(|item| item.current.clone())
+            // A display hint must not invalidate a live SSH route or editor.
+            .map(icons::without_hint)
             .collect())
     }
     pub fn preference(&self, key: &str) -> Result<Option<String>> {
@@ -366,6 +376,7 @@ impl Store {
                 if item.local && item.revision == 0 && item.flight.is_none() {
                     p.items.remove(id);
                 } else {
+                    item.remember_base();
                     item.current = None;
                     item.dirty = true;
                     item.local = false;
@@ -406,11 +417,14 @@ impl Store {
         self.update(|p| {
             let item = p.items.get_mut(id).context("No such record")?;
             let conflict = item.conflict.take().context("No conflict")?;
+            item.pin_review = None;
             if !keep_local {
                 item.current = conflict.remote;
                 item.local = false;
                 item.sensitive = item.current.as_ref().is_some_and(Record::sensitive);
             }
+            item.host_base = None;
+            icons::cache_hint(&mut p.prefs, &item.current);
             item.dirty = keep_local;
             item.flight = None;
             Ok(())
@@ -490,9 +504,11 @@ fn put_record(profile: &mut Profile, record: &Record) -> Result<()> {
         !record.id.is_empty() && record.id.len() <= 128,
         "Invalid record ID"
     );
+    let mut next = record.clone();
+    icons::attach_cached(&profile.prefs, &mut next);
     let item = profile.items.entry(record.id.clone()).or_default();
     if let Some(current) = &item.current {
-        if current == record {
+        if current == &next {
             return Ok(());
         }
         ensure!(
@@ -500,7 +516,8 @@ fn put_record(profile: &mut Profile, record: &Record) -> Result<()> {
             "Record type changed"
         );
     }
-    item.current = Some(record.clone());
+    item.remember_base();
+    item.current = Some(next);
     item.sensitive = record.sensitive();
     item.local = record.local_only()
         || matches!(&record.data,RecordData::Identity(i) if !i.key_path.is_empty());

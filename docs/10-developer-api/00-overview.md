@@ -43,6 +43,8 @@ Web 使用 HttpOnly、SameSite=Lax 的 `tf_session` Cookie，HTTPS 时设置 Sec
 
 记录 ID 长度 1 至 128 字节，仅 ASCII 字母、数字、短横线和下划线。ciphertext 最多 786432 字节。创建从基础版本零开始，更新使用该记录上次 revision。幂等键为库、设备和 operation_id。重复相同载荷返回原回执，载荷变化拒绝。删除时在同一事务中撤销对应 Web 目标。当前追加保留记录，尚无自动日志压缩。
 
+加密记录版本仍为 1。主机数据新增可选字符串 `detected_os`，缺省兼容旧记录，空字符串表示已清除识别结果。非空的 `os_icon` 始终优先。桌面端按[同步规则](../04-modules/03-sync.md)合并指纹和图标，沿用原有 HTTP 接口。
+
 每页最多 32 条，返回 epoch、changes、next、high_water、has_more。下一页传 after=next、until=high_water。应用页面后才推进本地游标。世代变化或游标超过现有版本时重新获取快照，保留未完成的写入。
 
 ## 三、浏览器 SSH

@@ -258,12 +258,7 @@ impl Panel {
         let os_open = d.picker == Some(Pick::Os);
         let slug = if d.base.os_icon.is_empty() {
             self.host_preview(cx)
-                .and_then(|h| {
-                    self.store
-                        .preference(&termferry_model::os_cache_key(&h))
-                        .ok()
-                        .flatten()
-                })
+                .map(|h| self.store.os_icon(&h))
                 .unwrap_or_default()
         } else {
             d.base.os_icon.clone()
