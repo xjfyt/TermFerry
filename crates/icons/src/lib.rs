@@ -36,6 +36,13 @@ fn artwork(slug: &str) -> Artwork {
         "suse" | "opensuse" | "opensuse-leap" | "opensuse-tumbleweed" | "sles" | "sled" => {
             mark!("suse", 0x60b841, 0x23702d, 0.84)
         }
+        "alinux" | "aliyunlinux" => mark!("alinux", 0xff922e, 0xe64e00, 0.84),
+        "anolis" => mark!("anolis", 0x00b6a3, 0x00577c, 0.84),
+        "tencentos" | "tlinux" => mark!("tencentos", 0x16baff, 0x104be0, 0.86),
+        "opencloudos" => mark!("opencloudos", 0x587df8, 0x3334aa, 0.86),
+        "hce" => mark!("hce", 0xf34e58, 0xa50a35, 0.86),
+        "euleros" => mark!("euleros", 0xdb3c59, 0x83205e, 0.80),
+        "openeuler" => mark!("openeuler", 0x3895ff, 0x2938ba, 0.82),
         "linux" | "gnu/linux" => Artwork {
             ink: 0x182334,
             accents: &[

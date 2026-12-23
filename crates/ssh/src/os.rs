@@ -28,6 +28,13 @@ fn family(id: &str) -> Option<&'static str> {
         "alpine" => "alpine",
         "arch" | "archlinux" => "arch",
         "suse" | "sles" | "opensuse" | "opensuse-leap" | "opensuse-tumbleweed" => "suse",
+        "alinux" | "aliyunlinux" => "alinux",
+        "anolis" => "anolis",
+        "tencentos" | "tlinux" => "tencentos",
+        "opencloudos" => "opencloudos",
+        "hce" => "hce",
+        "euleros" => "euleros",
+        "openeuler" => "openeuler",
         "darwin" | "macos" => "macos",
         "windows" | "windows_nt" => "windows",
         "freebsd" => "freebsd",
@@ -96,6 +103,28 @@ mod tests {
         );
         assert_eq!(banner(b"SSH-2.0-OpenSSH_9.4p1"), None);
         assert_eq!(banner(b"SSH-2.0-OpenSSH_9.4p1 notdebian"), None);
+    }
+
+    #[test]
+    fn cloud_linux_ids_and_banners_use_the_same_badges() {
+        for (id, badge) in [
+            ("alinux", "alinux"),
+            ("AliyunLinux", "alinux"),
+            ("anolis", "anolis"),
+            ("TencentOS", "tencentos"),
+            ("tlinux", "tencentos"),
+            ("OpenCloudOS", "opencloudos"),
+            ("hce", "hce"),
+            ("EulerOS", "euleros"),
+            ("openEuler", "openeuler"),
+        ] {
+            let output = format!("Linux\r\nID=\"{id}\"\r\n");
+            assert_eq!(parse(output.as_bytes()), Some(badge));
+            let ssh_id = format!("SSH-2.0-OpenSSH_9.8 {id}-3");
+            assert_eq!(banner(ssh_id.as_bytes()), Some(badge));
+        }
+        assert_eq!(parse(b"Linux\nID_LIKE=openeuler\n"), Some("linux"));
+        assert_eq!(banner(b"SSH-2.0-OpenSSH_9.8 notalinux"), None);
     }
 
     #[test]
