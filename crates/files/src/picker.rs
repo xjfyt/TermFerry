@@ -1,7 +1,7 @@
 //! Host selection is independent of the live remote directory. Keep its
 //! session, history and filter intact until another connection succeeds.
 use super::*;
-use std::collections::HashMap;
+use std::{collections::HashMap, sync::Arc};
 use termferry_model::{Host, Record, RecordData};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -97,7 +97,7 @@ impl Catalog {
 
 pub(super) struct HostPicker {
     pub stage: Stage,
-    pub catalog: Catalog,
+    pub catalog: Arc<Catalog>,
     pub group: Option<String>,
     pub search: Entity<InputState>,
     pub scroll: ScrollHandle,
@@ -107,19 +107,21 @@ pub(super) struct HostPicker {
 impl HostPicker {
     pub fn new(w: &mut Window, cx: &mut Context<Files>) -> Self {
         let search = cx.new(|cx| InputState::new(w, cx));
-        cx.subscribe(&search, |this, _, event: &InputEvent, cx| {
+        let scroll = ScrollHandle::new();
+        let search_scroll = scroll.clone();
+        cx.subscribe(&search, move |_, _, event: &InputEvent, cx| {
             if matches!(event, InputEvent::Change) {
-                this.picker.scroll.set_offset(Default::default());
+                search_scroll.set_offset(Default::default());
                 cx.notify();
             }
         })
         .detach();
         Self {
             stage: Stage::Select,
-            catalog: Catalog::default(),
+            catalog: Arc::default(),
             group: None,
             search,
-            scroll: ScrollHandle::new(),
+            scroll,
             error: None,
         }
     }
@@ -129,45 +131,63 @@ impl Files {
     pub fn refresh_hosts(&mut self, cx: &mut Context<Self>) {
         match self.store.list() {
             Ok(records) => {
-                let catalog = Catalog::new(records, |h| self.store.os_icon(h));
-                self.picker.group = self
-                    .picker
-                    .group
-                    .take()
-                    .filter(|id| catalog.groups.iter().any(|g| &g.id == id));
-                self.picker.catalog = catalog;
+                // Share host data, but keep both groups, searches and scroll offsets independent.
+                let catalog = Arc::new(Catalog::new(records, |h| self.store.os_icon(h)));
+                for side in [Panel::Left, Panel::Right] {
+                    let picker = &mut self.pane_mut(side).picker;
+                    if picker
+                        .group
+                        .as_ref()
+                        .is_some_and(|id| !catalog.groups.iter().any(|g| &g.id == id))
+                    {
+                        picker.group = None;
+                        picker.scroll.set_offset(Default::default());
+                    }
+                    picker.catalog = catalog.clone();
+                }
             }
-            Err(e) => self.picker.error = Some(e.to_string()),
+            Err(e) => {
+                for side in [Panel::Left, Panel::Right] {
+                    self.pane_mut(side).picker.error = Some(e.to_string());
+                }
+            }
         }
         cx.notify();
     }
 
-    pub fn can_switch_host(&self) -> bool {
-        !self.busy() && self.retry.is_none() && self.picker.stage != Stage::Connecting
+    pub fn can_switch_host(&self, side: Panel) -> bool {
+        !self.busy() && self.retry.is_none() && self.pane(side).picker.stage != Stage::Connecting
     }
 
     /// Called when the desktop starts an SSH attempt from any entry point.
-    pub fn connecting(&mut self, cx: &mut Context<Self>) {
+    pub fn connecting(&mut self, side: Panel, cx: &mut Context<Self>) {
         self.dismiss_menu(cx);
-        self.prompt = None;
-        self.mkdir = None;
-        self.picker.stage = Stage::Connecting;
-        self.picker.error = None;
-        cx.notify();
-    }
-
-    pub fn failed(&mut self, message: String, cx: &mut Context<Self>) {
-        if self.picker.stage == Stage::Connecting {
-            self.picker.stage = Stage::Select;
+        if self.prompt.as_ref().is_some_and(|p| p.side == side) {
+            self.prompt = None;
         }
-        self.picker.error = (!message.is_empty()).then_some(message);
+        if self.mkdir == Some(side) {
+            self.mkdir = None;
+        }
+        let picker = &mut self.pane_mut(side).picker;
+        picker.stage = Stage::Connecting;
+        picker.error = None;
         cx.notify();
     }
 
-    pub(super) fn close_picker(&mut self, cx: &mut Context<Self>) {
-        self.picker.stage = Stage::Files;
-        self.picker.group = None;
-        self.picker.error = None;
+    pub fn failed(&mut self, side: Panel, message: String, cx: &mut Context<Self>) {
+        let picker = &mut self.pane_mut(side).picker;
+        if picker.stage == Stage::Connecting {
+            picker.stage = Stage::Select;
+        }
+        picker.error = (!message.is_empty()).then_some(message);
+        cx.notify();
+    }
+
+    pub(super) fn close_picker(&mut self, side: Panel, cx: &mut Context<Self>) {
+        let picker = &mut self.pane_mut(side).picker;
+        picker.stage = Stage::Files;
+        picker.group = None;
+        picker.error = None;
         cx.notify();
     }
 }

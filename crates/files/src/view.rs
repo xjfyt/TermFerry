@@ -8,10 +8,9 @@ mod navigation;
 #[derive(Default)]
 pub(super) struct ViewState {
     fraction: Option<f32>,
-    active: Option<Side>,
-    host: Option<String>,
+    active: Option<Panel>,
     search: [bool; 2],
-    edit: Option<(Side, usize)>,
+    edit: Option<(Panel, usize)>,
     menu: Option<menu::Menu>,
     history: [navigation::History; 2],
 }
@@ -170,6 +169,7 @@ fn modified(ns: u64) -> String {
 
 #[derive(Clone)]
 pub(super) struct DragFile {
+    pub(super) panel: Panel,
     pub(super) side: Side,
     pub(super) folder: String,
     pub(super) name: String,
@@ -191,24 +191,21 @@ impl Render for DragFile {
 }
 
 impl Files {
-    pub(super) fn prepare_remote_view(&mut self, session: &Session) {
+    pub(super) fn prepare_panel_view(&mut self, side: Panel, session: Option<&Session>) {
         self.view.menu = None;
-        self.view.search[Side::Remote as usize] = false;
-        self.view.active = Some(Side::Remote);
-        // A saved host may have been edited and reconnected under the same ID.
-        // Let observe_paths discard history from a different transport.
-        if !self
-            .session
-            .as_ref()
-            .is_some_and(|old| old.same_transport(session))
+        self.view.search[side as usize] = false;
+        if self.view.edit.is_some_and(|(s, _)| s == side) {
+            self.view.edit = None;
+        }
+        if !matches!((&self.pane(side).session,session), (Some(old),Some(new)) if old.same_transport(new))
         {
-            self.view.host = None;
+            self.view.history[side as usize] = navigation::History::default();
         }
     }
 
     fn render_entry(
         &self,
-        side: Side,
+        side: Panel,
         i: usize,
         compact: bool,
         cx: &mut Context<Self>,
@@ -221,7 +218,8 @@ impl Files {
         let meta = entry.meta;
         let serial = pane.serial;
         let drag = DragFile {
-            side,
+            panel: side,
+            side: pane.kind(),
             name: name.clone(),
             serial,
             folder: pane.listing.path.clone(),
@@ -337,7 +335,7 @@ impl Files {
             .into_any_element()
     }
 
-    fn render_list(&self, side: Side, compact: bool, cx: &mut Context<Self>) -> AnyElement {
+    fn render_list(&self, side: Panel, compact: bool, cx: &mut Context<Self>) -> AnyElement {
         let pane = self.pane(side);
         let filter = pane.filter.read(cx).value().to_lowercase();
         let entries = &pane.listing.entries;
@@ -479,17 +477,17 @@ impl Files {
             .into_any_element()
     }
 
-    fn render_pane(&self, side: Side, compact: bool, cx: &mut Context<Self>) -> AnyElement {
-        let picker = side == Side::Remote && self.picker.stage != Stage::Files;
+    fn render_pane(&self, side: Panel, compact: bool, cx: &mut Context<Self>) -> AnyElement {
+        let picker = self.pane(side).picker.stage != Stage::Files;
         let pane = self.pane(side);
         let mut panel = col()
-            .id(if side == Side::Local {
-                "local-files"
+            .id(if side == Panel::Left {
+                "left-files"
             } else {
-                "remote-files"
+                "right-files"
             })
             .flex_1()
-            .flex_grow(if side == Side::Local {
+            .flex_grow(if side == Panel::Left {
                 self.view.fraction.unwrap_or(0.5)
             } else {
                 1. - self.view.fraction.unwrap_or(0.5)
@@ -499,12 +497,11 @@ impl Files {
             .bg(rgb(BG))
             .border_1()
             .border_color(rgba(0))
-            .on_mouse_down(
-                MouseButton::Left,
+            .capture_any_mouse_down(
                 cx.listener(move |this, _, _, _| this.view.active = Some(side)),
             );
         if picker {
-            return panel.child(self.render_picker(cx)).into_any_element();
+            return panel.child(self.render_picker(side, cx)).into_any_element();
         }
         panel = panel.child(self.render_header(side, compact, cx));
         if let Some(e) = &pane.error {
@@ -566,26 +563,23 @@ impl Files {
         panel
             .child(self.render_list(side, compact, cx))
             .drag_over::<DragFile>(move |style, d, _, _| {
-                if d.side != side {
+                if d.panel != side {
                     style.border_color(rgb(BLUE))
                 } else {
                     style
                 }
             })
             .on_drop(cx.listener(move |this, drag: &DragFile, w, cx| {
-                if drag.side != side && this.pane(drag.side).serial == drag.serial {
-                    this.enqueue(drag.side, drag.folder.clone(), drag.name.clone(), w, cx);
+                if drag.panel != side && this.pane(drag.panel).serial == drag.serial {
+                    this.enqueue(drag.panel, drag.folder.clone(), drag.name.clone(), w, cx);
                 }
             }))
-            .when(side == Side::Remote, |panel| {
-                panel
-                    .drag_over::<ExternalPaths>(|style, _, _, _| style.border_color(rgb(BLUE)))
-                    .on_drop(cx.listener(|this, paths: &ExternalPaths, w, cx| {
-                        for path in paths.paths() {
-                            this.drop_path(path, w, cx);
-                        }
-                    }))
-            })
+            .drag_over::<ExternalPaths>(|style, _, _, _| style.border_color(rgb(BLUE)))
+            .on_drop(cx.listener(move |this, paths: &ExternalPaths, w, cx| {
+                for path in paths.paths() {
+                    this.drop_path(side, path, w, cx);
+                }
+            }))
             .into_any_element()
     }
 
@@ -639,10 +633,10 @@ impl Files {
                     0.
                 };
                 bar = bar
-                    .child(icon(if active.job.side == Side::Local {
-                        I::ArrowUp
+                    .child(icon(if active.transfer.destination == Panel::Right {
+                        I::ArrowRight
                     } else {
-                        I::ArrowDown
+                        I::ArrowLeft
                     }))
                     .child(
                         col()
@@ -787,9 +781,9 @@ impl Files {
             cx.notify();
             return true;
         }
-        let side = self.view.active.unwrap_or(Side::Remote);
-        if side == Side::Remote && self.picker.stage != Stage::Files {
-            return self.picker_shortcut(key, w, cx);
+        let side = self.view.active.unwrap_or(Panel::Right);
+        if self.pane(side).picker.stage != Stage::Files {
+            return self.picker_shortcut(side, key, w, cx);
         }
         if self.pane(side).filter.read(cx).is_composing()
             || self.pane(side).path.read(cx).is_composing()
@@ -844,7 +838,7 @@ impl Render for Files {
                         this.view.fraction = Some(value.clamp(min, 1. - min));
                         cx.notify();
                     }))
-                    .child(self.render_pane(Side::Local, width * f < px(430.), cx))
+                    .child(self.render_pane(Panel::Left, width * f < px(430.), cx))
                     .child(
                         div()
                             .id("sftp-divider")
@@ -865,7 +859,7 @@ impl Render for Files {
                             }))
                             .child(div().w(px(1.)).h_full().bg(rgb(BORDER))),
                     )
-                    .child(self.render_pane(Side::Remote, width * (1. - f) < px(430.), cx)),
+                    .child(self.render_pane(Panel::Right, width * (1. - f) < px(430.), cx)),
             )
             .when(status, |bar| {
                 bar.child(enter(

@@ -404,7 +404,7 @@ impl Desktop {
                 items.push((
                     I::FolderOpen,
                     "SFTP".into(),
-                    Choice::Connect(id.clone(), Placement::Files),
+                    Choice::Connect(id.clone(), Placement::Files(FilePanel::Right)),
                     false,
                 ));
                 items.push((

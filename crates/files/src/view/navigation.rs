@@ -37,14 +37,9 @@ impl History {
 
 impl Files {
     pub(super) fn observe_paths(&mut self) {
-        if self.host_id != self.view.host {
-            self.view.host.clone_from(&self.host_id);
-            self.view.history[Side::Remote as usize] = History::default();
-            self.view.search[Side::Remote as usize] = false;
-            self.view.menu = None;
+        for (history, pane) in self.view.history.iter_mut().zip(&self.panes) {
+            history.observe(pane);
         }
-        self.view.history[Side::Local as usize].observe(&self.local);
-        self.view.history[Side::Remote as usize].observe(&self.remote);
         if let Some((side, serial)) = self.view.edit
             && self.pane(side).serial != serial
         {
@@ -52,7 +47,7 @@ impl Files {
         }
     }
 
-    fn history_button(&self, side: Side, forward: bool, cx: &mut Context<Self>) -> Stateful<Div> {
+    fn history_button(&self, side: Panel, forward: bool, cx: &mut Context<Self>) -> Stateful<Div> {
         let history = &self.view.history[side as usize];
         let (id, icon, title, index) = if forward {
             (
@@ -83,7 +78,7 @@ impl Files {
             }))
     }
 
-    pub(super) fn edit_path(&mut self, side: Side, w: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn edit_path(&mut self, side: Panel, w: &mut Window, cx: &mut Context<Self>) {
         self.view.active = Some(side);
         self.view.edit = Some((side, self.pane(side).serial));
         let pane = self.pane(side);
@@ -95,7 +90,7 @@ impl Files {
         cx.notify();
     }
 
-    fn breadcrumbs(&self, side: Side, compact: bool, cx: &mut Context<Self>) -> AnyElement {
+    fn breadcrumbs(&self, side: Panel, compact: bool, cx: &mut Context<Self>) -> AnyElement {
         let pane = self.pane(side);
         if self.view.edit.is_some_and(|(s, _)| s == side) {
             return div()
@@ -138,7 +133,7 @@ impl Files {
         let mut current = pane.listing.path.clone();
         let mut crumbs = vec![];
         while !current.is_empty() {
-            let parent = side.parent(&current);
+            let parent = pane.kind().parent(&current);
             let root = current == parent;
             let label = if root {
                 current.clone()
@@ -185,7 +180,7 @@ impl Files {
         bar.into_any_element()
     }
 
-    fn search_control(&self, side: Side, compact: bool, cx: &mut Context<Self>) -> AnyElement {
+    fn search_control(&self, side: Panel, compact: bool, cx: &mut Context<Self>) -> AnyElement {
         let field = &self.pane(side).filter;
         if self.view.search[side as usize] || !field.read(cx).value().is_empty() {
             let input = row()
@@ -233,7 +228,7 @@ impl Files {
             .into_any_element()
     }
 
-    pub(super) fn start_filter(&mut self, side: Side, w: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn start_filter(&mut self, side: Panel, w: &mut Window, cx: &mut Context<Self>) {
         self.view.active = Some(side);
         self.view.search[side as usize] = true;
         self.pane(side).filter.update(cx, |f, cx| {
@@ -243,7 +238,7 @@ impl Files {
         cx.notify();
     }
 
-    fn end_filter(&mut self, side: Side, w: &mut Window, cx: &mut Context<Self>) {
+    fn end_filter(&mut self, side: Panel, w: &mut Window, cx: &mut Context<Self>) {
         self.view.search[side as usize] = false;
         self.pane(side)
             .filter
@@ -251,30 +246,32 @@ impl Files {
         cx.notify();
     }
 
-    pub(super) fn render_header(&self, side: Side, compact: bool, cx: &mut Context<Self>) -> Div {
+    pub(super) fn render_header(&self, side: Panel, compact: bool, cx: &mut Context<Self>) -> Div {
         let pane = self.pane(side);
-        let local = side == Side::Local;
-        let host = self
+        let local = pane.kind() == Side::Local;
+        let host = pane
             .picker
             .catalog
             .hosts
             .iter()
-            .find(|h| !local && self.host_id.as_ref() == Some(&h.id));
+            .find(|h| !local && pane.host_id.as_ref() == Some(&h.id));
         let name = if local {
             self.tr("本地", "Local")
         } else {
             host.map(|h| h.label.as_str())
                 .unwrap_or(self.tr("远端", "Remote"))
         };
-        let switch = self.can_switch_host();
+        let switch = self.can_switch_host(side);
         let title = row()
             .id("switch-host")
+            .role(Role::Button)
+            .aria_label(format!("{name} · {}", self.tr("切换主机", "Switch host")))
             .gap_1()
             .px_2()
             .h(px(32.))
             .rounded(px(9.))
             .tooltip(hint(if switch {
-                self.tr("选择远端主机", "Select remote host")
+                self.tr("切换主机", "Switch host")
             } else {
                 self.tr(
                     "请先完成当前 SFTP 操作",
@@ -285,7 +282,7 @@ impl Files {
                 s.cursor_pointer()
                     .hover(|s| s.bg(rgb(RAISED)))
                     .active(|s| s.bg(rgb(SELECTED)))
-                    .on_click(cx.listener(|this, _, w, cx| this.select_host(w, cx)))
+                    .on_click(cx.listener(move |this, _, w, cx| this.select_host(side, w, cx)))
             })
             .child(if let Some(h) = host {
                 termferry_icons::badge(&h.icon, 21.).into_any_element()
@@ -302,7 +299,7 @@ impl Files {
             )
             .when(!local, |el| {
                 el.child(div().flex_shrink_0().size(px(6.)).rounded_full().bg(rgb(
-                    if self.session.as_ref().is_some_and(|s| !s.is_closed()) {
+                    if pane.session.as_ref().is_some_and(|s| !s.is_closed()) {
                         OK
                     } else {
                         AMBER
@@ -339,7 +336,8 @@ impl Files {
                         .size(px(26.))
                         .on_click(cx.listener(move |this, _, w, cx| {
                             if !folder.is_empty() {
-                                this.load(side, side.parent(&folder), false, w, cx);
+                                let path = this.pane(side).kind().parent(&folder);
+                                this.load(side, path, false, w, cx);
                             }
                         })),
                 )

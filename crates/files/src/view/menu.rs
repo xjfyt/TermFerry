@@ -3,7 +3,7 @@ use component::menu::{PopupMenu, PopupMenuItem};
 
 pub(super) struct Menu {
     position: Point<Pixels>,
-    side: Side,
+    side: Panel,
     serial: usize,
     entity: Entity<PopupMenu>,
     _dismiss: Subscription,
@@ -23,10 +23,25 @@ enum Command {
     Delete,
 }
 
+// The arrow follows the screen position, while the verb follows the endpoints.
+fn transfer_action(from: Panel, source: Side, target: Side) -> (I, &'static str, &'static str) {
+    let arrow = match from {
+        Panel::Left => I::ArrowRight,
+        Panel::Right => I::ArrowLeft,
+    };
+    let (zh, en) = match (source, target) {
+        (Side::Local, Side::Remote) => ("上传", "Upload"),
+        (Side::Remote, Side::Local) => ("下载", "Download"),
+        _ if from == Panel::Left => ("复制到右栏", "Copy to right"),
+        _ => ("复制到左栏", "Copy to left"),
+    };
+    (arrow, zh, en)
+}
+
 impl Files {
     pub(super) fn open_menu(
         &mut self,
-        side: Side,
+        side: Panel,
         index: Option<usize>,
         position: Point<Pixels>,
         window: &mut Window,
@@ -38,7 +53,7 @@ impl Files {
             return;
         }
         let serial = pane.serial;
-        let local = side == Side::Local;
+        let local = pane.kind() == Side::Local;
         let kind = index
             .and_then(|i| pane.listing.entries.get(i))
             .map(|e| e.meta.kind);
@@ -49,6 +64,7 @@ impl Files {
             self.prompt = None;
             self.pane_mut(side).selected = index;
         }
+        let target_serial = self.pane(side.other()).serial;
         let option = |icon: I, label: &'static str, command| {
             PopupMenuItem::new(label)
                 .icon(component::Icon::default().path(icon.path()))
@@ -56,7 +72,10 @@ impl Files {
                     let pane = this.pane(side);
                     // A listing may have completed or changed while the popup was visible.
                     if pane.serial != serial
+                        || pane.picker.stage != Stage::Files
                         || pane.loading
+                        || (matches!(command, Send)
+                            && this.pane(side.other()).serial != target_serial)
                         || (index.is_some() && pane.selected != index)
                     {
                         return;
@@ -75,55 +94,42 @@ impl Files {
             } else if local {
                 items.push(
                     option(I::ExternalLink, self.tr("打开方式…", "Open with…"), Open)
-                        .disabled(!self.can_switch_host()),
+                        .disabled(!self.can_operate()),
                 );
             }
             let dest = self.pane(side.other());
+            let (arrow, zh, en) = transfer_action(side, self.pane(side).kind(), dest.kind());
             items.push(
-                if local {
-                    option(I::ArrowRight, self.tr("上传", "Upload"), Send)
-                } else {
-                    option(I::ArrowLeft, self.tr("下载", "Download"), Send)
-                }
-                .disabled(
-                    self.picker.stage != Stage::Files
-                        || dest.listing.path.is_empty()
-                        || dest.loading
-                        || self.working,
-                ),
+                option(arrow, self.tr(zh, en), Send)
+                    .disabled(!dest.ready() || self.working || self.export.is_some()),
             );
             items.push(option(I::Copy, self.tr("复制路径", "Copy path"), Copy));
             items.push(PopupMenuItem::separator());
             items.push(
                 option(I::Trash, self.tr("删除…", "Delete…"), Delete)
                     .danger()
-                    .disabled(!self.can_switch_host()),
+                    .disabled(!self.can_operate()),
             );
             items
         } else {
             let empty = self.pane(side).listing.path.is_empty();
-            let mut items = vec![
+            vec![
                 option(I::House, self.tr("主目录", "Home directory"), Home),
                 option(I::Pencil, self.tr("编辑路径", "Edit path"), Edit),
                 option(I::Copy, self.tr("复制目录路径", "Copy folder path"), Copy).disabled(empty),
                 PopupMenuItem::separator(),
                 option(I::FolderPlus, self.tr("新建文件夹", "New folder"), Folder)
-                    .disabled(empty || self.picker.stage == Stage::Connecting),
+                    .disabled(empty || !self.can_operate()),
                 option(I::Eye, self.tr("显示隐藏项", "Show hidden files"), Hidden)
                     .checked(self.show_hidden),
-            ];
-            if !local {
-                items.push(PopupMenuItem::separator());
-                items.push(
-                    option(
-                        I::ArrowRightLeft,
-                        self.tr("切换主机", "Switch host"),
-                        Switch,
-                    )
-                    .disabled(!self.can_switch_host()),
-                );
-            }
-            items
+                PopupMenuItem::separator(),
+                option(
+                    I::ArrowRightLeft,
+                    self.tr("切换主机", "Switch host"),
+                    Switch,
+                )
+                .disabled(!self.can_switch_host(side)),
+            ]
         };
         let previous = window.focused(cx);
         let entity = PopupMenu::build(window, cx, |mut menu, _, _| {
@@ -154,7 +160,7 @@ impl Files {
 
     fn run_command(
         &mut self,
-        side: Side,
+        side: Panel,
         index: Option<usize>,
         command: Command,
         w: &mut Window,
@@ -166,7 +172,7 @@ impl Files {
         let entry = index.and_then(|i| pane.listing.entries.get(i));
         match command {
             Home => {
-                let path = if side == Side::Remote {
+                let path = if pane.kind() == Side::Remote {
                     Some(".".to_owned())
                 } else {
                     std::env::home_dir().and_then(|p| p.into_os_string().into_string().ok())
@@ -178,7 +184,7 @@ impl Files {
             Edit => self.edit_path(side, w, cx),
             Copy => {
                 let path = match entry {
-                    Some(e) => side.join(dir, &e.name).ok(),
+                    Some(e) => pane.kind().join(dir, &e.name).ok(),
                     None => Some(dir.clone()),
                 };
                 if let Some(path) = path {
@@ -194,7 +200,7 @@ impl Files {
                     field.focus(w, cx)
                 });
             }
-            Switch => self.select_host(w, cx),
+            Switch => self.select_host(side, w, cx),
             Browse => {
                 if let Some(i) = index {
                     self.activate(side, i, w, cx)
@@ -225,5 +231,34 @@ impl Files {
             .with_priority(2)
             .into_any_element(),
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[::core::prelude::v1::test]
+    fn transfer_action_follows_swapped_and_matching_endpoints() {
+        use Panel::{Left, Right};
+        use Side::{Local, Remote};
+        for (from, source, target, label) in [
+            (Right, Local, Remote, "上传"),
+            (Left, Remote, Local, "下载"),
+            (Left, Remote, Remote, "复制到右栏"),
+            (Right, Remote, Remote, "复制到左栏"),
+            (Right, Local, Local, "复制到左栏"),
+        ] {
+            let (arrow, zh, _) = transfer_action(from, source, target);
+            assert_eq!(zh, label);
+            assert!(
+                arrow
+                    == if from == Left {
+                        I::ArrowRight
+                    } else {
+                        I::ArrowLeft
+                    }
+            );
+        }
     }
 }

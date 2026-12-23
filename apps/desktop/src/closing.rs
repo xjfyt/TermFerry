@@ -228,7 +228,9 @@ impl Desktop {
         let Some(dialog) = self.closing.take() else {
             return;
         };
-        if let Some(handle) = dialog.previous {
+        if let Some(handle) = dialog.previous
+            && self.file_prompt().is_none()
+        {
             w.focus(&handle, cx)
         } else {
             self.restore_focus(w, cx)

@@ -4,7 +4,7 @@ use termferry_model::Forward;
 #[derive(Clone)]
 pub(super) enum Placement {
     New,
-    Files,
+    Files(FilePanel),
     Monitor,
     Forward(String, Forward),
     Split(usize, bool),
@@ -184,6 +184,10 @@ impl Desktop {
         }
         let focus = match self.view {
             View::Launcher => self.launch.focus_handle(cx),
+            View::Files => self
+                .file_prompt()
+                .and_then(|p| p.focus(cx))
+                .unwrap_or_else(|| self.root.clone()),
             View::Connecting(id) => self
                 .attempt(id)
                 .and_then(|p| p.focus(cx))
@@ -382,27 +386,26 @@ impl Desktop {
     }
 
     pub(super) fn session_files(&mut self, i: usize, w: &mut Window, cx: &mut Cx) {
-        if let Some(id) = self.pending_files() {
-            return self.select(View::Connecting(id), w, cx);
+        if self.pending_files(FilePanel::Right).is_some() || self.waiting_file_prompt().is_some() {
+            return self.select(View::Files, w, cx);
         }
         if self.edit_guard(cx) {
             return;
         }
         let tab = &self.tabs[i];
         let pane = &tab.panes[tab.active];
-        let Some((id, host, session)) = pane
-            .remote
-            .clone()
-            .filter(|(id, _, _)| !id.is_empty() && self.files.read(cx).can_switch_host())
-        else {
+        let Some((id, host, session)) = pane.remote.clone().filter(|(id, _, _)| {
+            !id.is_empty() && self.files.read(cx).can_switch_host(FilePanel::Right)
+        }) else {
             return self.select(View::Files, w, cx);
         };
         if session.is_closed() || !unchanged(&self.records, &id, &host, pane.jump.as_ref()) {
-            self.connect_id(&id, Placement::Files, w, cx)
+            self.connect_id(&id, Placement::Files(FilePanel::Right), w, cx)
         } else {
             self.select(View::Files, w, cx);
-            self.files
-                .update(cx, |f, cx| f.connected(id, session, w, cx));
+            self.files.update(cx, |f, cx| {
+                f.connected(FilePanel::Right, id, session, w, cx)
+            });
         }
     }
 

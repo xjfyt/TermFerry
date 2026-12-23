@@ -23,12 +23,34 @@ use tokio::sync::{mpsc, oneshot};
 use tokio_util::sync::CancellationToken;
 use transfer::{Decision, Job, Notice, Run};
 
+/// A window position is independent of the filesystem currently displayed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Panel {
+    Left,
+    Right,
+}
+
+impl Panel {
+    fn other(self) -> Self {
+        match self {
+            Self::Left => Self::Right,
+            Self::Right => Self::Left,
+        }
+    }
+}
+
 pub enum Event {
-    Connect(String),
+    Connect(Panel, String),
+    Cancel(Panel),
 }
 impl EventEmitter<Event> for Files {}
 
 struct Pane {
+    picker: HostPicker,
+    attached: bool,
+    host_id: Option<String>,
+    session: Option<Session>,
+    local_path: Option<String>,
     path: Entity<InputState>,
     filter: Entity<InputState>,
     serial: usize,
@@ -48,7 +70,22 @@ enum Sort {
 }
 
 impl Pane {
-    fn new(window: &mut Window, cx: &mut Context<Files>, side: Side) -> Self {
+    fn kind(&self) -> Side {
+        if self.session.is_some() {
+            Side::Remote
+        } else {
+            Side::Local
+        }
+    }
+
+    fn ready(&self) -> bool {
+        self.attached
+            && self.picker.stage == Stage::Files
+            && !self.loading
+            && !self.listing.path.is_empty()
+    }
+
+    fn new(window: &mut Window, cx: &mut Context<Files>, side: Panel) -> Self {
         let path = cx.new(|cx| InputState::new(window, cx));
         let filter = cx.new(|cx| InputState::new(window, cx));
         cx.subscribe_in(
@@ -67,13 +104,25 @@ impl Pane {
         .detach();
         cx.subscribe(&filter, move |this, _, event: &InputEvent, cx| {
             if matches!(event, InputEvent::Change) {
-                this.prompt = None;
+                if this.prompt.as_ref().is_some_and(|p| p.side == side) {
+                    this.prompt = None;
+                }
                 this.pane_mut(side).selected = None;
                 cx.notify();
             }
         })
         .detach();
+        let mut picker = HostPicker::new(window, cx);
+        let attached = side == Panel::Left;
+        if attached {
+            picker.stage = Stage::Files;
+        }
         Self {
+            attached,
+            picker,
+            host_id: None,
+            session: None,
+            local_path: None,
             path,
             filter,
             serial: 0,
@@ -105,8 +154,17 @@ impl Pane {
     }
 }
 
-struct Active {
+// Retrying a queued job must keep both original transports and directories.
+#[derive(Clone)]
+struct Queued {
     job: Job,
+    destination: Panel,
+    source: Option<Session>,
+    target: Option<Session>,
+}
+
+struct Active {
+    transfer: Queued,
     cancel: CancellationToken,
     name: String,
     bytes: u64,
@@ -126,17 +184,13 @@ pub struct Files {
     staged: Option<drag::Staged>,
     store: Store,
     zh: bool,
-    local: Pane,
-    remote: Pane,
-    picker: HostPicker,
-    host_id: Option<String>,
-    session: Option<Session>,
-    queue: VecDeque<Job>,
+    panes: [Pane; 2],
+    queue: VecDeque<Queued>,
     current: Option<Active>,
-    retry: Option<Job>,
+    retry: Option<Queued>,
     status: String,
     success_timer: Option<Task<()>>,
-    mkdir: Option<Side>,
+    mkdir: Option<Panel>,
     new_name: Entity<InputState>,
     prompt: Option<actions::Prompt>,
     answer: Entity<InputState>,
@@ -146,6 +200,18 @@ pub struct Files {
     show_hidden: bool,
     confirm_delete: bool,
     associations: std::collections::BTreeMap<String, String>,
+}
+
+// Both remote directory paths have already been canonicalized by SFTP.
+fn recursive_remote_copy(from: &str, name: &str, to: &str) -> bool {
+    let to = to.trim_end_matches('/');
+    let from = from.trim_end_matches('/');
+    let source = format!("{from}/{name}");
+    to == from
+        || to == source
+        || to
+            .strip_prefix(&source)
+            .is_some_and(|tail| tail.starts_with('/'))
 }
 
 impl Files {
@@ -169,11 +235,7 @@ impl Files {
             staged: None,
             store,
             zh,
-            local: Pane::new(window, cx, Side::Local),
-            remote: Pane::new(window, cx, Side::Remote),
-            picker: HostPicker::new(window, cx),
-            host_id: None,
-            session: None,
+            panes: [Panel::Left, Panel::Right].map(|side| Pane::new(window, cx, side)),
             queue: VecDeque::new(),
             current: None,
             retry: None,
@@ -191,11 +253,23 @@ impl Files {
             associations: Default::default(),
         };
         this.refresh_hosts(cx);
-        let path = std::env::home_dir()
-            .and_then(|p| p.into_os_string().into_string().ok())
-            .unwrap_or_else(|| ".".into());
-        this.load(Side::Local, path, false, window, cx);
+        this.load(Panel::Left, Self::local_home(), false, window, cx);
         this
+    }
+
+    fn local_home() -> String {
+        std::env::home_dir()
+            .and_then(|p| p.into_os_string().into_string().ok())
+            .unwrap_or_else(|| ".".into())
+    }
+
+    fn can_operate(&self) -> bool {
+        !self.busy()
+            && self.retry.is_none()
+            && self
+                .panes
+                .iter()
+                .all(|p| p.picker.stage != Stage::Connecting)
     }
 
     pub fn busy(&self) -> bool {
@@ -239,32 +313,47 @@ impl Files {
         if self.zh { zh } else { en }
     }
 
+    fn switch_local(&mut self, side: Panel, w: &mut Window, cx: &mut Context<Self>) {
+        if !self.can_switch_host(side) {
+            return;
+        }
+        let pane = self.pane(side);
+        if pane.attached && pane.session.is_none() {
+            self.close_picker(side, cx);
+            return;
+        }
+        let path = pane.local_path.clone().unwrap_or_else(Self::local_home);
+        self.attach_at(side, None, path, w, cx);
+    }
+
     pub fn connected(
         &mut self,
+        side: Panel,
         id: String,
         session: Session,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let pane = self.pane(side);
         if self.busy() || self.retry.is_some() {
-            if self.picker.stage == Stage::Connecting {
-                self.failed(String::new(), cx);
+            if pane.picker.stage == Stage::Connecting {
+                self.failed(side, String::new(), cx);
             }
             return;
         }
-        // Returning from the same terminal should keep the directory, selection and history.
-        if self.host_id.as_deref() == Some(id.as_str())
+        // Returning from the same terminal keeps the directory, selection and history.
+        if pane.host_id.as_deref() == Some(id.as_str())
             && !session.is_closed()
-            && self
+            && pane
                 .session
                 .as_ref()
                 .is_some_and(|old| old.same_transport(&session))
-            && self.remote.error.is_none()
+            && pane.error.is_none()
         {
-            self.close_picker(cx);
+            self.close_picker(side, cx);
             return;
         }
-        self.attach_at(id, session, ".".into(), window, cx);
+        self.attach_at(side, Some((id, session)), ".".into(), window, cx);
     }
 
     /// An explicit jump from the terminal sidebar must not replace a live
@@ -281,7 +370,7 @@ impl Files {
             // Keep the original failure details beside the Retry button.
             return;
         }
-        if !self.can_switch_host() {
+        if !self.can_switch_host(Panel::Right) {
             self.status = self
                 .tr(
                     "请先完成当前 SFTP 操作",
@@ -298,64 +387,64 @@ impl Files {
             cx.notify();
             return;
         }
-        self.attach_at(id, session, path, window, cx);
+        self.attach_at(Panel::Right, Some((id, session)), path, window, cx);
     }
 
     fn attach_at(
         &mut self,
-        id: String,
-        session: Session,
+        side: Panel,
+        remote: Option<(String, Session)>,
         path: String,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.prompt = None;
-        self.mkdir = None;
-        self.close_picker(cx);
-        self.prepare_remote_view(&session);
-        self.remote.reset(window, cx);
-        self.host_id = Some(id);
-        self.session = Some(session);
-        self.retry = None;
+        if self.prompt.as_ref().is_some_and(|p| p.side == side) {
+            self.prompt = None;
+        }
+        if self.mkdir == Some(side) {
+            self.mkdir = None;
+        }
+        self.close_picker(side, cx);
+        let (id, session) = remote.unzip();
+        self.prepare_panel_view(side, session.as_ref());
+        let pane = self.pane_mut(side);
+        if pane.attached && pane.session.is_none() && !pane.listing.path.is_empty() {
+            pane.local_path = Some(pane.listing.path.clone());
+        }
+        pane.reset(window, cx);
+        pane.attached = true;
+        pane.host_id = id;
+        pane.session = session;
         self.status.clear();
-        self.load(Side::Remote, path, false, window, cx);
+        self.load(side, path, false, window, cx);
     }
 
-    fn pane(&self, side: Side) -> &Pane {
-        if side == Side::Local {
-            &self.local
-        } else {
-            &self.remote
-        }
+    fn pane(&self, side: Panel) -> &Pane {
+        &self.panes[side as usize]
     }
-    fn pane_mut(&mut self, side: Side) -> &mut Pane {
-        if side == Side::Local {
-            &mut self.local
-        } else {
-            &mut self.remote
-        }
+    fn pane_mut(&mut self, side: Panel) -> &mut Pane {
+        &mut self.panes[side as usize]
     }
 
     fn load(
         &mut self,
-        side: Side,
+        side: Panel,
         path: String,
         mkdir: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let session = if side == Side::Remote {
-            let Some(session) = self.session.clone() else {
-                return;
-            };
-            Some(session)
-        } else {
-            None
-        };
+        let pane = self.pane(side);
+        if !pane.attached || pane.picker.stage != Stage::Files {
+            return;
+        }
+        let session = pane.session.clone();
         if mkdir {
             self.creating += 1;
         }
-        self.prompt = None;
+        if self.prompt.as_ref().is_some_and(|p| p.side == side) {
+            self.prompt = None;
+        }
         let pane = self.pane_mut(side);
         pane.serial += 1;
         pane.loading = true;
@@ -416,7 +505,7 @@ impl Files {
         cx.notify();
     }
 
-    fn reload(&mut self, side: Side, window: &mut Window, cx: &mut Context<Self>) {
+    fn reload(&mut self, side: Panel, window: &mut Window, cx: &mut Context<Self>) {
         let pane = self.pane(side);
         if !pane.loading {
             let path = if pane.listing.path.is_empty() {
@@ -431,7 +520,11 @@ impl Files {
     fn create_folder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(side) = self.mkdir else { return };
         let name = self.new_name.read(cx).value();
-        if let Ok(path) = side.join(&self.pane(side).listing.path, &name) {
+        if let Ok(path) = self
+            .pane(side)
+            .kind()
+            .join(&self.pane(side).listing.path, &name)
+        {
             self.mkdir = None;
             self.load(side, path, true, window, cx);
         } else {
@@ -447,13 +540,13 @@ impl Files {
         }
     }
 
-    fn activate(&mut self, side: Side, i: usize, window: &mut Window, cx: &mut Context<Self>) {
+    fn activate(&mut self, side: Panel, i: usize, window: &mut Window, cx: &mut Context<Self>) {
         let pane = self.pane(side);
         let Some(entry) = pane.listing.entries.get(i) else {
             return;
         };
         if entry.meta.kind == Kind::Dir {
-            if let Ok(path) = side.join(&pane.listing.path, &entry.name) {
+            if let Ok(path) = pane.kind().join(&pane.listing.path, &entry.name) {
                 self.load(side, path, false, window, cx);
             }
         } else if entry.meta.kind == Kind::File {
@@ -469,36 +562,83 @@ impl Files {
 
     fn enqueue(
         &mut self,
-        side: Side,
+        side: Panel,
         from: String,
         name: String,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.working || self.export.is_some() {
+        let source = self.pane(side);
+        if !source.ready() || source.listing.path != from {
+            return;
+        }
+        self.queue_copy(side.other(), source.session.clone(), from, name, window, cx);
+    }
+
+    fn queue_copy(
+        &mut self,
+        destination: Panel,
+        source: Option<Session>,
+        from: String,
+        name: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.working
+            || self.export.is_some()
+            || self
+                .panes
+                .iter()
+                .any(|p| p.picker.stage == Stage::Connecting)
+        {
             return;
         }
         self.prompt = None;
-        let target = self.pane(side.other());
-        if self.picker.stage != Stage::Files || target.listing.path.is_empty() || target.loading {
+        let target = self.pane(destination);
+        if !target.ready() {
             self.status = self
                 .tr("请先选择目标目录", "Select a destination folder first")
                 .into();
         } else if self.queue.len() >= 256 {
             self.status = self.tr("队列已满", "Queue full").into();
+        } else if let (Some(src), Some(dst)) = (&source, &target.session)
+            && src.same_host_key(dst)
+            && recursive_remote_copy(&from, &name, &target.listing.path)
+        {
+            self.status = self
+                .tr(
+                    "无法复制到原目录或自身的子目录",
+                    "Cannot copy to the same folder or into itself",
+                )
+                .into();
         } else {
-            self.queue.push_back(Job {
-                side,
-                from,
-                to: target.listing.path.clone(),
-                name,
+            self.queue.push_back(Queued {
+                job: Job {
+                    side: if source.is_some() {
+                        Side::Remote
+                    } else {
+                        Side::Local
+                    },
+                    from,
+                    to: target.listing.path.clone(),
+                    name,
+                },
+                destination,
+                source,
+                target: target.session.clone(),
             });
             self.begin_next(window, cx);
         }
         cx.notify();
     }
 
-    fn drop_path(&mut self, path: &Path, window: &mut Window, cx: &mut Context<Self>) {
+    fn drop_path(
+        &mut self,
+        destination: Panel,
+        path: &Path,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if path.is_absolute()
             && let (Some(dir), Some(name)) = (
                 path.parent().and_then(Path::to_str),
@@ -507,7 +647,7 @@ impl Files {
                     .filter(|n| fs::safe_name(n)),
             )
         {
-            self.enqueue(Side::Local, dir.into(), name.into(), window, cx)
+            self.queue_copy(destination, None, dir.into(), name.into(), window, cx)
         } else {
             self.status = self.tr("不支持此路径", "Unsupported path").into();
             cx.notify();
@@ -533,18 +673,15 @@ impl Files {
         if self.current.is_some() || self.retry.is_some() {
             return;
         }
-        let Some(session) = self.session.clone() else {
-            return;
-        };
-        let Some(job) = self.queue.pop_front() else {
+        let Some(transfer) = self.queue.pop_front() else {
             return;
         };
         let (notify, mut receiver) = mpsc::channel(8);
         let cancel = CancellationToken::new();
         self.status.clear();
         self.current = Some(Active {
-            job: job.clone(),
-            name: job.name.clone(),
+            name: transfer.job.name.clone(),
+            transfer: transfer.clone(),
             cancel: cancel.clone(),
             bytes: 0,
             total: 0,
@@ -552,8 +689,16 @@ impl Files {
         });
         let task = tokio::spawn(async move {
             let run = Run { notify, cancel };
-            let sftp = session.sftp().await?;
-            run.transfer(&sftp, job).await
+            let channel = |session: Option<Session>| async move {
+                match session {
+                    Some(session) => session.sftp().await.map(Some),
+                    None => Ok(None),
+                }
+            };
+            let (source, target) =
+                tokio::try_join!(channel(transfer.source), channel(transfer.target))?;
+            run.copy_between(source.as_ref(), target.as_ref(), transfer.job)
+                .await
         });
         cx.spawn_in(window, async move |this, cx| {
             while let Some(msg) = receiver.recv().await {
@@ -586,7 +731,7 @@ impl Files {
                     let Some(active) = this.current.take() else {
                         return;
                     };
-                    let side = active.job.side.other();
+                    let side = active.transfer.destination;
                     let complete = result.as_ref().is_ok_and(|s| s.skipped == 0);
                     this.status = match result {
                         Ok(s) => {
@@ -615,14 +760,14 @@ impl Files {
                         }
                         Err(e) => {
                             this.cleanup_failed = true;
-                            this.retry = Some(active.job.clone());
-                            format!("{} · {e:#}", active.job.name)
+                            this.retry = Some(active.transfer.clone());
+                            format!("{} · {e:#}", active.transfer.job.name)
                         }
                     };
                     if complete && this.queue.is_empty() {
                         this.dismiss_success(cx);
                     }
-                    if this.pane(side).listing.path == active.job.to {
+                    if this.pane(side).listing.path == active.transfer.job.to {
                         this.reload(side, window, cx)
                     }
                     if this.retry.is_none() {
@@ -645,3 +790,16 @@ impl Files {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod panel_tests {
+    use super::*;
+    #[::core::prelude::v1::test]
+    fn remote_copy_guard_checks_whole_components() {
+        assert!(recursive_remote_copy("/", "data", "/data/backups"));
+        assert!(recursive_remote_copy("/tmp", "a", "/tmp/"));
+        assert!(recursive_remote_copy("/tmp", "a", "/tmp/a"));
+        assert!(!recursive_remote_copy("/tmp", "a", "/tmp/ab"));
+        assert!(!recursive_remote_copy("/tmp", "a", "/backup"));
+    }
+}

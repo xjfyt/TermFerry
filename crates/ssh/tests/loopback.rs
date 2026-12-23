@@ -395,6 +395,18 @@ async fn a_silent_server_does_not_delay_sixteen_other_terminals() {
 }
 
 #[tokio::test]
+async fn matching_host_keys_do_not_require_a_shared_transport() {
+    let (_server_a, a) = fixture().await;
+    let (_server_b, b) = fixture().await;
+    let first = connect(&a).await.unwrap();
+    let alias = connect(&a).await.unwrap();
+    let other = connect(&b).await.unwrap();
+    assert!(!first.same_transport(&alias));
+    assert!(first.same_host_key(&alias));
+    assert!(!first.same_host_key(&other));
+}
+
+#[tokio::test]
 async fn shared_channels_keep_the_first_frame_and_do_not_close_each_other() {
     timeout(Duration::from_secs(15), async {
         let (fixture, config) = fixture().await;

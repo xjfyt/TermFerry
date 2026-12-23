@@ -10,7 +10,7 @@ use gpui_kit::{
     *,
 };
 use std::{collections::HashMap, time::Duration};
-use termferry_files::Files;
+use termferry_files::{Files, Panel as FilePanel};
 use termferry_forms::{Page, Panel};
 use termferry_model::{Host, Record, RecordData as Data};
 use termferry_settings::Settings;
@@ -166,6 +166,7 @@ struct Desktop {
     no_match: bool,
     pending: Vec<Pending>,
     next_attempt: usize,
+    next_question: usize,
     pool: ssh::SessionPool,
     tunnels: HashMap<String, ssh::Tunnel>,
     root: FocusHandle,
@@ -287,9 +288,15 @@ impl Desktop {
         cx.subscribe_in(
             &files,
             window,
-            |this, _, ev: &termferry_files::Event, w, cx| {
-                let termferry_files::Event::Connect(id) = ev;
-                this.connect_id(id, Placement::Files, w, cx);
+            |this, _, ev: &termferry_files::Event, w, cx| match ev {
+                termferry_files::Event::Connect(side, id) => {
+                    this.connect_id(id, Placement::Files(*side), w, cx);
+                }
+                termferry_files::Event::Cancel(side) => {
+                    if let Some(id) = this.pending_files(*side) {
+                        this.cancel_attempt(id, w, cx);
+                    }
+                }
             },
         )
         .detach();
@@ -397,6 +404,7 @@ impl Desktop {
             no_match: false,
             pending: Vec::new(),
             next_attempt: 0,
+            next_question: 0,
             pool: ssh::SessionPool::default(),
             tunnels: HashMap::new(),
         };
@@ -407,7 +415,11 @@ impl Desktop {
 
     fn tick(&mut self, w: &mut Window, cx: &mut Cx) {
         if self.store.generation() != self.revision {
+            let question = self.file_prompt().map(|p| p.attempt);
             self.reload(cx);
+            if question.is_some() && question != self.file_prompt().map(|p| p.attempt) {
+                self.restore_focus(w, cx);
+            }
         }
         let previous = self.tunnels.len();
         self.tunnels.retain(|_, t| !t.is_finished());

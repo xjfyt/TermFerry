@@ -16,7 +16,7 @@ type Sender = mpsc::UnboundedSender<Update>;
 
 enum Connected {
     Terminal(ssh::Pty, ssh::Session),
-    Files(ssh::Session),
+    Files(FilePanel, ssh::Session),
     Monitor(ssh::Session),
     Tunnel(String, ssh::Tunnel, ssh::Session),
 }
@@ -39,6 +39,7 @@ enum Update {
     Ready(Result<Connected>),
 }
 struct Prompt {
+    serial: usize,
     copied: bool,
     question: Question,
     inputs: Vec<Field>,
@@ -60,6 +61,32 @@ pub(super) struct Pending {
     prompt: Option<Prompt>,
 }
 impl Pending {
+    pub(super) fn file_panel(&self) -> Option<FilePanel> {
+        match self.target {
+            Placement::Files(side) => Some(side),
+            _ => None,
+        }
+    }
+
+    pub(super) fn composing(&self, cx: &App) -> bool {
+        self.prompt
+            .as_ref()
+            .is_some_and(|prompt| prompt.inputs.iter().any(|i| i.read(cx).is_composing()))
+    }
+
+    pub(super) fn cycle_question(&self, back: bool, w: &mut Window, cx: &mut Cx) {
+        let Some(prompt) = &self.prompt else { return };
+        let fields = &prompt.inputs;
+        let count = fields.len();
+        if count > 0 {
+            let next = fields
+                .iter()
+                .position(|f| f.focus_handle(cx).is_focused(w))
+                .map_or(0, |i| (i + if back { count - 1 } else { 1 }) % count);
+            w.focus(&fields[next].focus_handle(cx), cx);
+        }
+    }
+
     pub(super) fn monitor_id(&self) -> Option<&str> {
         (matches!(self.target, Placement::Monitor) && self.error.is_none())
             .then_some(self.id.as_str())
@@ -76,6 +103,19 @@ impl Pending {
         self.prompt.is_some()
     }
 }
+// Both panes can be connecting. Keep questions in arrival order even when
+// an earlier attempt asks a second question while the other pane has focus.
+fn next_file_prompt(pending: &[Pending]) -> Option<&Pending> {
+    pending
+        .iter()
+        .filter_map(|p| {
+            p.file_panel()?;
+            Some((p.prompt.as_ref()?.serial, p))
+        })
+        .min_by_key(|(serial, _)| *serial)
+        .map(|(_, p)| p)
+}
+
 impl Drop for Pending {
     fn drop(&mut self) {
         self.worker.abort()
@@ -361,7 +401,7 @@ impl Request {
         let session = self.login(destination, via.as_ref(), false, tx).await?;
         match self.target {
             Placement::Monitor => Ok(Connected::Monitor(session)),
-            Placement::Files => Ok(Connected::Files(session)),
+            Placement::Files(side) => Ok(Connected::Files(side, session)),
             Placement::Forward(id, rule) => {
                 let _ = tx.send(Update::Stage(Stage {
                     phase: Phase::Forward,
@@ -471,19 +511,21 @@ impl Desktop {
         if let Some(p) = self.pending.iter().find(|p| {
             p.error.is_none()
                 && match (&p.target, &target) {
-                    (Placement::Files, Placement::Files) => true,
+                    (Placement::Files(a), Placement::Files(b)) => a == b,
                     (Placement::Monitor, Placement::Monitor) => p.id == id,
                     (Placement::Forward(a, _), Placement::Forward(b, _)) => a == b,
                     _ => false,
                 }
         }) {
-            if !background_monitor {
+            if p.file_panel().is_some() {
+                self.select(View::Files, w, cx);
+            } else if !background_monitor {
                 self.select(View::Connecting(p.attempt), w, cx);
             }
             return;
         }
-        if matches!(target, Placement::Files) {
-            if !self.files.read(cx).can_switch_host() {
+        if let Placement::Files(side) = target {
+            if !self.files.read(cx).can_switch_host(side) {
                 self.overlay = Overlay::Error(
                     self.t(
                         "请先完成当前 SFTP 操作",
@@ -494,7 +536,7 @@ impl Desktop {
                 cx.notify();
                 return;
             }
-            self.files.update(cx, |f, cx| f.connecting(cx));
+            self.files.update(cx, |f, cx| f.connecting(side, cx));
         }
         let anchor = match target {
             Placement::Split(i, _) => self.tabs.get(i).map(|t| t.panes[t.active].term.entity_id()),
@@ -547,6 +589,7 @@ impl Desktop {
         self.next_attempt += 1;
         let attempt = self.next_attempt;
         let zh = self.prefs.zh;
+        let file_attempt = matches!(target, Placement::Files(_));
         self.pending.push(Pending {
             attempt,
             order: attempt,
@@ -567,7 +610,12 @@ impl Desktop {
             prompt: None,
         });
         if !background_monitor {
-            self.select(View::Connecting(attempt), w, cx);
+            let view = if file_attempt {
+                View::Files
+            } else {
+                View::Connecting(attempt)
+            };
+            self.select(view, w, cx);
         }
         // Drive the UI directly from the worker. Fast paths can complete in
         // one frame, without a timer or an artificial animation delay.
@@ -608,17 +656,17 @@ impl Desktop {
             }
         })
         .detach();
-        if !background_monitor {
-            w.focus(&self.root, cx);
-        }
         cx.notify();
     }
 
     fn connection_error(&mut self, target: &Placement, error: String, cx: &mut Cx) {
-        if matches!(target, Placement::Files) {
-            self.files.update(cx, |f, cx| f.failed(error.clone(), cx));
+        if let Placement::Files(side) = target
+            && self.view == View::Files
+        {
+            self.files.update(cx, |f, cx| f.failed(*side, error, cx));
+        } else {
+            self.overlay = Overlay::Error(error);
         }
-        self.overlay = Overlay::Error(error);
         cx.notify()
     }
 
@@ -655,21 +703,38 @@ impl Desktop {
                 p.worker.abort();
                 p.error = Some(message.to_owned());
                 p.prompt = None;
-                if matches!(p.target, Placement::Files) {
+                if let Some(side) = p.file_panel() {
                     self.files
-                        .update(cx, |f, cx| f.failed(message.to_owned(), cx));
+                        .update(cx, |f, cx| f.failed(side, message.to_owned(), cx));
                 }
             }
         }
+        self.pending
+            .retain(|p| p.error.is_none() || p.file_panel().is_none());
     }
     pub(super) fn attempt(&self, id: usize) -> Option<&Pending> {
         self.pending.iter().find(|p| p.attempt == id)
     }
-    pub(super) fn pending_files(&self) -> Option<usize> {
+    pub(super) fn pending_files(&self, side: FilePanel) -> Option<usize> {
         self.pending
             .iter()
-            .find(|p| matches!(p.target, Placement::Files) && p.error.is_none())
+            .find(|p| p.file_panel() == Some(side) && p.error.is_none())
             .map(|p| p.attempt)
+    }
+
+    pub(super) fn waiting_file_prompt(&self) -> Option<&Pending> {
+        next_file_prompt(&self.pending)
+    }
+
+    pub(super) fn file_prompt(&self) -> Option<&Pending> {
+        if self.view != View::Files
+            || self.settings.is_some()
+            || self.closing.is_some()
+            || !matches!(self.overlay, Overlay::None)
+        {
+            return None;
+        }
+        self.waiting_file_prompt()
     }
     pub(super) fn monitor_connecting(&self, id: &str) -> bool {
         self.pending.iter().any(|p| p.monitor_id() == Some(id))
@@ -716,10 +781,18 @@ impl Desktop {
             return;
         };
         let p = self.pending.remove(slot);
-        if matches!(p.target, Placement::Files) && p.error.is_none() {
-            self.files.update(cx, |f, cx| f.failed(String::new(), cx));
+        if let Some(side) = p.file_panel() {
+            self.files
+                .update(cx, |f, cx| f.failed(side, String::new(), cx));
+            if self.view == View::Files
+                && self.closing.is_none()
+                && matches!(self.overlay, Overlay::None)
+            {
+                self.restore_focus(w, cx);
+            }
+        } else {
+            self.return_from_attempt(&p, w, cx);
         }
-        self.return_from_attempt(&p, w, cx);
         cx.notify()
     }
     pub(super) fn cancel(&mut self, w: &mut Window, cx: &mut Cx) {
@@ -772,9 +845,10 @@ impl Desktop {
             _ => Placement::New,
         }
     }
-    fn answer(&mut self, id: usize, w: &mut Window, cx: &mut Cx) {
-        if self.view != View::Connecting(id)
+    fn answer(&mut self, id: usize, serial: usize, w: &mut Window, cx: &mut Cx) {
+        if (self.view != View::Connecting(id) && self.file_prompt().is_none_or(|p| p.attempt != id))
             || self.closing.is_some()
+            || self.settings.is_some()
             || !matches!(self.overlay, Overlay::None)
         {
             return;
@@ -782,7 +856,7 @@ impl Desktop {
         if let Some(prompt) = self
             .pending
             .iter_mut()
-            .find(|p| p.attempt == id)
+            .find(|p| p.attempt == id && p.prompt.as_ref().is_some_and(|q| q.serial == serial))
             .and_then(|p| p.prompt.take())
         {
             let answers = prompt
@@ -791,7 +865,7 @@ impl Desktop {
                 .map(|i| i.read(cx).value().to_string())
                 .collect();
             let _ = prompt.question.answer.send(answers);
-            w.focus(&self.root, cx);
+            self.restore_focus(w, cx);
             cx.notify();
         }
     }
@@ -815,6 +889,8 @@ impl Desktop {
                 }
             }
             Update::Question(question) => {
+                self.next_question += 1;
+                let serial = self.next_question;
                 let mut inputs = Vec::new();
                 for (label, visible) in &question.fields {
                     let field = cx.new(|cx| {
@@ -837,28 +913,29 @@ impl Desktop {
                             if let Some(next) = prompt.inputs.get(idx + 1) {
                                 w.focus(&next.focus_handle(cx), cx)
                             } else {
-                                this.answer(attempt, w, cx)
+                                this.answer(attempt, serial, w, cx)
                             }
                         }
                     })
                     .detach();
                     inputs.push(field);
                 }
-                if visible
-                    && unobstructed
-                    && let Some(f) = inputs.first()
-                {
-                    w.focus(&f.focus_handle(cx), cx)
-                }
-                if let Some(p) = self.pending.get_mut(slot) {
-                    p.prompt = Some(Prompt {
-                        question,
-                        inputs,
-                        copied: false,
-                    })
+                self.pending[slot].prompt = Some(Prompt {
+                    serial,
+                    question,
+                    inputs,
+                    copied: false,
+                });
+                if self.file_prompt().is_some_and(|p| p.attempt == attempt) {
+                    self.files.update(cx, |files, cx| files.dismiss_menu(cx));
+                    self.tab_menu = None;
+                    self.restore_focus(w, cx);
+                } else if visible && unobstructed {
+                    self.restore_focus(w, cx);
                 }
             }
             Update::Ready(result) => {
+                let lost_file_prompt = self.file_prompt().is_some_and(|p| p.attempt == attempt);
                 let mut p = self.pending.remove(slot);
                 self.log(
                     p.host.display_name(),
@@ -868,7 +945,7 @@ impl Desktop {
                         "SSH failed"
                     },
                 );
-                if matches!(result, Ok(Connected::Terminal(..) | Connected::Files(_)))
+                if matches!(result, Ok(Connected::Terminal(..) | Connected::Files(..)))
                     && !p.id.is_empty()
                     && self.prefs.logs
                 {
@@ -908,16 +985,9 @@ impl Desktop {
                         self.start_watch(p.id.clone(), p.host.clone(), p.jump.clone(), session, cx);
                         self.return_from_attempt(&p, w, cx);
                     }
-                    Ok(Connected::Files(session)) => {
-                        if visible {
-                            if unobstructed {
-                                self.select(View::Files, w, cx);
-                            } else {
-                                self.view = View::Files;
-                            }
-                        }
+                    Ok(Connected::Files(side, session)) => {
                         self.files.update(cx, |f, cx| {
-                            f.connected(p.id.clone(), session.clone(), w, cx)
+                            f.connected(side, p.id.clone(), session.clone(), w, cx)
                         });
                         self.detect_remote_os(&p.host, &session);
                     }
@@ -931,10 +1001,9 @@ impl Desktop {
                         let phase = p.stage.phase.failure(self.prefs.zh);
                         let peer = p.active_host();
                         let error = format!("{phase} · {}:{}\n{err:#}", peer.host, peer.port);
-                        if matches!(p.target, Placement::Files) {
-                            self.files.update(cx, |f, cx| f.failed(error.clone(), cx));
-                        }
-                        if p.background_monitor && !visible {
+                        if let Some(side) = p.file_panel() {
+                            self.files.update(cx, |f, cx| f.failed(side, error, cx));
+                        } else if p.background_monitor && !visible {
                             // Avoid leaving a tab for every unreachable host in a batch.
                             self.dashboard.connect_failed(p.id.clone(), error);
                         } else {
@@ -943,6 +1012,9 @@ impl Desktop {
                             self.pending.insert(slot, p);
                         }
                     }
+                }
+                if lost_file_prompt {
+                    self.restore_focus(w, cx);
                 }
             }
         }
@@ -1011,6 +1083,54 @@ impl Desktop {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[::core::prelude::v1::test]
+    fn file_questions_stay_on_their_own_pane_and_keep_arrival_order() {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap();
+        let attempt = |target, id, serial| Pending {
+            target,
+            attempt: id,
+            order: id,
+            host: Host::default(),
+            jump: None,
+            id: String::new(),
+            worker: runtime.spawn(std::future::pending()),
+            background_monitor: false,
+            error: None,
+            anchor: None,
+            origin: View::Files,
+            origin_side: Side::Hosts,
+            stage: Stage {
+                phase: Phase::Probe,
+                is_jump: false,
+            },
+            prompt: Some(Prompt {
+                serial,
+                copied: false,
+                question: Question {
+                    challenge: Challenge::Fingerprint(String::new()),
+                    description: String::new(),
+                    fields: vec![],
+                    answer: oneshot::channel().0,
+                },
+                inputs: vec![],
+            }),
+        };
+        let mut pending = vec![
+            attempt(Placement::New, 1, 1),
+            attempt(Placement::Files(FilePanel::Left), 2, 3),
+            attempt(Placement::Files(FilePanel::Right), 3, 2),
+        ];
+        let active = |pending: &[Pending]| next_file_prompt(pending).and_then(Pending::file_panel);
+        assert_eq!(active(&pending), Some(FilePanel::Right));
+        pending[2].prompt.take();
+        assert_eq!(active(&pending), Some(FilePanel::Left));
+        pending.remove(1);
+        assert_eq!(active(&pending), None);
+        assert!(pending[0].waiting_for_input());
+    }
+
     #[::core::prelude::v1::test]
     fn independent_prompts_allow_out_of_order_completion_and_cancel() {
         tokio::runtime::Builder::new_current_thread()

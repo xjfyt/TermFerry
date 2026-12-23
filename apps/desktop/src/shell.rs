@@ -49,6 +49,7 @@ impl Desktop {
                     if let Some((view, focus)) = this.settings_return.take()
                         && view == this.view
                         && !matches!(view, View::Connecting(_))
+                        && this.file_prompt().is_none()
                     {
                         w.focus(&focus, cx);
                     } else {
@@ -189,8 +190,7 @@ impl Desktop {
             self.return_view = self.view;
         }
         self.select(View::Launcher, w, cx);
-        self.tab_scroll
-            .scroll_to_item(self.tabs.len() + self.pending.len());
+        self.tab_scroll.scroll_to_item(self.tab_views().len());
         self.reset_launch(w, cx);
     }
     pub(super) fn leave_launcher(&mut self, w: &mut Window, cx: &mut Cx) {
@@ -220,6 +220,22 @@ impl Desktop {
             if cmd && k.key == "q" {
                 if !e.is_held && self.ask_quit(w, cx) {
                     w.remove_window();
+                }
+                cx.stop_propagation();
+                w.prevent_default();
+            }
+            return;
+        }
+        if let Some(p) = self.file_prompt()
+            && !(cmd && k.key == "q")
+        {
+            // The modal owns text input. Do not let global shortcuts reach a
+            // file pane or another connection while credentials are requested.
+            if !p.composing(cx) && matches!(k.key.as_str(), "escape" | "tab") {
+                if k.key == "tab" {
+                    p.cycle_question(m.shift, w, cx);
+                } else if !e.is_held {
+                    self.cancel_attempt(p.attempt, w, cx);
                 }
                 cx.stop_propagation();
                 w.prevent_default();
@@ -666,6 +682,9 @@ impl Render for Desktop {
         }
         if self.settings.is_some() {
             return root;
+        }
+        if let Some(p) = self.file_prompt() {
+            return root.child(self.file_dialog(p, w, cx));
         }
         if let Some(menu) = &self.tab_menu
             && matches!(self.overlay, Overlay::None)

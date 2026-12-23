@@ -20,6 +20,7 @@ pub(crate) struct Staged {
 impl Staged {
     pub(super) fn path_for(&self, drag: &DragFile, stamp: Stamp) -> Option<PathBuf> {
         (drag.side == Side::Remote
+            && self.source.panel == drag.panel
             && self.source.serial == drag.serial
             && self.source.folder == drag.folder
             && self.source.name == drag.name

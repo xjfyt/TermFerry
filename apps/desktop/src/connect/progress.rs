@@ -65,7 +65,7 @@ impl Pending {
     fn caption(&self, zh: bool) -> String {
         let host = &self.host;
         let protocol = match &self.target {
-            Placement::Files => "SFTP",
+            Placement::Files(_) => "SFTP",
             Placement::Monitor => tr(zh, "资源监控", "Monitoring"),
             Placement::Forward(..) => tr(zh, "端口转发", "Port forwarding"),
             _ => "SSH",
@@ -360,7 +360,65 @@ impl Desktop {
         )
     }
 
+    pub(crate) fn file_dialog(&self, p: &Pending, w: &Window, cx: &Cx) -> AnyElement {
+        let (Some(side), Some(prompt)) = (p.file_panel(), &p.prompt) else {
+            return div().into_any_element();
+        };
+        let label = match side {
+            FilePanel::Left => self.t("SFTP · 左栏", "SFTP · Left pane"),
+            FilePanel::Right => self.t("SFTP · 右栏", "SFTP · Right pane"),
+        };
+        let name = p.host.display_name().to_owned();
+        let body = col()
+            .id(("file-credential", prompt.serial))
+            .role(Role::Dialog)
+            .aria_label(format!("{label} · {name}"))
+            .w(px(510.))
+            .max_h(w.viewport_size().height - px(76.))
+            .overflow_y_scroll()
+            .p_5()
+            .rounded(px(18.))
+            .border_1()
+            .border_color(rgba(0xffffff20))
+            .shadow_lg()
+            .bg(rgb(BG))
+            .child(
+                row()
+                    .gap_3()
+                    .child(termferry_icons::badge(&self.os_for(&p.host), 37.))
+                    .child(
+                        col()
+                            .flex_1()
+                            .gap_1()
+                            .child(div().text_color(rgb(MUTED)).text_size(px(12.)).child(label))
+                            .child(
+                                div()
+                                    .truncate()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_size(px(16.))
+                                    .child(name),
+                            ),
+                    ),
+            )
+            .child(self.challenge(p.attempt, prompt, cx));
+        div()
+            .absolute()
+            .inset_0()
+            .occlude()
+            .flex()
+            .items_center()
+            .justify_center()
+            .bg(rgba(0x070b1890))
+            .child(
+                body.with_animation(("file-auth", prompt.serial), enter(145), |el, p| {
+                    el.opacity(p).relative().top(px(6. * (1. - p)))
+                }),
+            )
+            .into_any_element()
+    }
+
     fn challenge(&self, id: usize, prompt: &Prompt, cx: &Cx) -> Div {
+        let serial = prompt.serial;
         let challenge = &prompt.question.challenge;
         let title = match challenge {
             Challenge::Fingerprint(_) => self.t("核对主机指纹", "Verify host fingerprint"),
@@ -370,6 +428,7 @@ impl Desktop {
         };
         let mut body = col()
             .w_full()
+            .flex_shrink_0()
             .mt_5()
             .gap_3()
             .child(
@@ -385,6 +444,7 @@ impl Desktop {
                     .text_color(rgb(ACCENT))
                     .child(prompt.question.description.clone()),
             );
+        let verifying = matches!(challenge, Challenge::Fingerprint(_));
         let action = if let Challenge::Fingerprint(value) = challenge {
             let key = col()
                 .bg(rgb(SIDE))
@@ -397,7 +457,7 @@ impl Desktop {
                         .child(div().flex_1())
                         .child(
                             button(
-                                "copy-fingerprint",
+                                ("copy-fingerprint", serial),
                                 if prompt.copied { I::Check } else { I::Copy },
                                 if prompt.copied {
                                     self.t("已复制", "Copied")
@@ -416,6 +476,7 @@ impl Desktop {
                                         .iter_mut()
                                         .find(|p| p.attempt == id)
                                         .and_then(|p| p.prompt.as_mut())
+                                        && prompt.serial == serial
                                         && let Challenge::Fingerprint(value) =
                                             &prompt.question.challenge
                                     {
@@ -457,7 +518,7 @@ impl Desktop {
                 .justify_end()
                 .mt_1()
                 .child(
-                    button("cancel-connect", I::X, self.t("取消", "Cancel"))
+                    button(("cancel-connect", serial), I::X, self.t("取消", "Cancel"))
                         .role(Role::Button)
                         .aria_label(self.t("取消", "Cancel"))
                         .on_click(
@@ -466,7 +527,7 @@ impl Desktop {
                 )
                 .child(
                     row()
-                        .id("answer")
+                        .id(("answer", serial))
                         .role(Role::Button)
                         .aria_label(action)
                         .cursor_pointer()
@@ -478,7 +539,12 @@ impl Desktop {
                         .hover(|s| s.bg(rgb(0x438aff)))
                         .active(|s| s.bg(rgb(0x2169d9)))
                         .child(action)
-                        .on_click(cx.listener(move |this, _, w, cx| this.answer(id, w, cx))),
+                        .on_click(cx.listener(move |this, e: &ClickEvent, w, cx| {
+                            // A double click must not accept the next pane's fingerprint.
+                            if !verifying || e.click_count() <= 1 {
+                                this.answer(id, serial, w, cx);
+                            }
+                        })),
                 ),
         )
     }

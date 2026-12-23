@@ -281,6 +281,7 @@ async fn drag_export_checks_stamp_cancellation_and_never_overwrites() {
     let name = "目录 示例.txt";
     let path = format!("/{name}");
     let src = DragFile {
+        panel: crate::Panel::Right,
         side: Side::Remote,
         folder: "/".into(),
         name: name.into(),

@@ -4,7 +4,7 @@ use super::*;
 use anyhow::{Result, ensure};
 
 pub(super) struct Prompt {
-    pub side: Side,
+    pub side: Panel,
     pub name: String,
     pub delete: bool,
     serial: usize,
@@ -26,32 +26,33 @@ impl Files {
 
     pub(super) fn toggle_hidden(&mut self, cx: &mut Context<Self>) {
         self.show_hidden = !self.show_hidden;
-        self.local.selected = None;
-        self.remote.selected = None;
+        for pane in &mut self.panes {
+            pane.selected = None;
+        }
         self.prompt = None;
         cx.notify();
     }
 
     pub(super) fn ask(
         &mut self,
-        side: Side,
+        side: Panel,
         delete: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let pane = self.pane(side);
-        if pane.loading || !self.can_switch_host() {
+        if pane.loading || !self.can_operate() {
             return;
         }
         let Some(e) = pane.selected.and_then(|idx| pane.listing.entries.get(idx)) else {
             return;
         };
         if !matches!(e.meta.kind, Kind::Dir | Kind::File)
-            || (!delete && (side != Side::Local || e.meta.kind != Kind::File))
+            || (!delete && (pane.kind() != Side::Local || e.meta.kind != Kind::File))
         {
             return;
         }
-        let Ok(path) = side.join(&pane.listing.path, &e.name) else {
+        let Ok(path) = pane.kind().join(&pane.listing.path, &e.name) else {
             return;
         };
         let app = if delete {
@@ -89,7 +90,7 @@ impl Files {
     }
 
     pub(super) fn accept(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.can_switch_host() {
+        if !self.can_operate() {
             return;
         }
         let Some(p) = self.prompt.as_ref() else {
@@ -122,7 +123,7 @@ impl Files {
         }
         let Some(p) = self.prompt.take() else { return };
         let serial = p.serial;
-        let session = self.session.clone();
+        let session = self.pane(side).session.clone();
         let delete = p.delete;
         self.working = true;
         self.status = self.tr("正在处理…", "Working…").into();
@@ -170,9 +171,8 @@ impl Prompt {
             dir || self.expected.kind == Kind::File,
             "Unsupported file type"
         );
-        if self.side == Side::Remote {
+        if let Some(session) = session {
             ensure!(self.delete, "Download the file first");
-            let session = session.ok_or_else(|| anyhow::anyhow!("Disconnected"))?;
             let sftp = session.sftp().await?;
             ensure!(
                 fs::remote_stat(&sftp, &path).await? == Some(self.expected),
@@ -257,12 +257,12 @@ fn open_with(app: &str, file: &str) -> Result<()> {
 
 #[cfg(test)]
 mod safety {
-    use super::{Prompt, Side, fs, open_with};
+    use super::{Panel, Prompt, fs, open_with};
 
     async fn request(path: &std::path::Path) -> Prompt {
         let path = path.to_str().unwrap().to_owned();
         Prompt {
-            side: Side::Local,
+            side: Panel::Left,
             name: String::new(),
             delete: true,
             serial: 1,

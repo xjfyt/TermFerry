@@ -485,7 +485,8 @@ impl Desktop {
                 .child(drag_region());
             return with_caption(bar, w, tone, self.prefs.zh);
         }
-        let count = self.tabs.len() + self.pending.len() + usize::from(self.view == View::Launcher);
+        let views = self.tab_views();
+        let count = views.len() + usize::from(self.view == View::Launcher);
         let available = f32::from(w.viewport_size().width) - left - caption_width(w);
         let (width, crowded) = tab_layout(available, count, terminal);
         let mut tabs = row()
@@ -494,7 +495,7 @@ impl Desktop {
             .min_w_0()
             .overflow_x_scroll()
             .gap(px(5.));
-        for view in self.tab_views() {
+        for view in views {
             if let View::Connecting(id) = view {
                 let Some(p) = self.attempt(id) else { continue };
                 let selected = self.view == view;
@@ -783,6 +784,10 @@ impl Desktop {
                     .hover(move |s| s.bg(tone.hover))
                     .child(mark(I::FolderOpen, tone.muted, 16.))
                     .child("SFTP")
+                    .when(
+                        self.view != View::Files && self.waiting_file_prompt().is_some(),
+                        |el| el.child(div().size(px(7.)).rounded_full().bg(rgb(AMBER))),
+                    )
                     .tooltip(tip(self.t("文件传输", "File transfer")))
                     .on_click(cx.listener(|this, _, w, cx| {
                         if let View::Terminal(i) = this.view {
@@ -863,7 +868,10 @@ impl Desktop {
     pub(super) fn tab_views(&self) -> Vec<View> {
         ordered_views(
             self.tabs.iter().map(|t| t.order),
-            self.pending.iter().map(|p| (p.order, p.attempt)),
+            self.pending
+                .iter()
+                .filter(|p| p.file_panel().is_none())
+                .map(|p| (p.order, p.attempt)),
         )
     }
     pub(super) fn tab_view(&self, index: usize) -> Option<View> {

@@ -93,8 +93,10 @@ pub(super) async fn materialize(
 
 impl Files {
     fn export_source(&self, drag: &DragFile) -> Option<Stamp> {
-        let pane = self.pane(drag.side);
-        if pane.serial != drag.serial
+        let pane = self.pane(drag.panel);
+        if pane.kind() != drag.side
+            || pane.picker.stage != Stage::Files
+            || pane.serial != drag.serial
             || pane.loading
             || pane.listing.path != drag.folder
             || !fs::safe_name(&drag.name)
@@ -114,10 +116,10 @@ impl Files {
         stamp: Stamp,
         cx: &mut Context<Self>,
     ) -> Option<Export> {
-        if self.picker.stage != Stage::Files || !self.can_switch_host() {
+        if self.pane(source.panel).picker.stage != Stage::Files || !self.can_operate() {
             return None;
         }
-        let session = self.session.clone()?;
+        let session = self.pane(source.panel).session.clone()?;
         let (notify, mut messages) = mpsc::channel(8);
         let (finished, result) = oneshot::channel::<Result<()>>();
         let cancel = CancellationToken::new();

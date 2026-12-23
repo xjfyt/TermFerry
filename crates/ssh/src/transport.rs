@@ -336,6 +336,7 @@ async fn establish<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
     .context("SSH authentication timed out")??;
     ensure!(ok, ConnectFailure::AuthRejected);
     Ok(Session(Arc::new(Connection {
+        host_key: config.fingerprint.clone(),
         transport,
         incoming,
         os_hint: hint.get().copied(),
@@ -429,6 +430,7 @@ async fn authenticate(transport: &mut client::Handle<Handler>, config: &Config) 
 }
 
 pub(crate) struct Connection {
+    host_key: String,
     pub(crate) transport: client::Handle<Handler>,
     pub(crate) incoming: Routes,
     pub(crate) os_hint: Option<&'static str>,
@@ -470,6 +472,12 @@ impl Session {
     /// Compare the live transport, not the host name or authentication scope.
     pub fn same_transport(&self, other: &Self) -> bool {
         Arc::ptr_eq(&self.0, &other.0)
+    }
+
+    /// Two sessions may reach the same server through different saved aliases.
+    /// This is a conservative check for recursive copies, never an authorization.
+    pub fn same_host_key(&self, other: &Self) -> bool {
+        self.0.host_key == other.0.host_key
     }
 
     pub fn is_closed(&self) -> bool {

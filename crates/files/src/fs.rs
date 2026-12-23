@@ -15,13 +15,6 @@ pub enum Side {
 }
 
 impl Side {
-    pub fn other(self) -> Self {
-        match self {
-            Self::Local => Self::Remote,
-            Self::Remote => Self::Local,
-        }
-    }
-
     pub fn parent(self, path: &str) -> String {
         match self {
             Self::Remote => path
