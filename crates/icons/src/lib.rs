@@ -75,12 +75,35 @@ pub fn glyph(
 ) -> impl gpui_kit::IntoElement {
     use gpui_kit::assets::IconName as I;
     let mask = match name {
+        I::KeyRound => svg().data(include_bytes!("../assets/credential-key.svg")),
         I::Vault => svg().data(include_bytes!("../assets/connections.svg")),
         I::FolderOpen => svg().data(include_bytes!("../assets/folder.svg")),
         I::FolderPlus => svg().data(include_bytes!("../assets/folder-plus.svg")),
         _ => svg().path(name.path()),
     };
     mask.size(px(size)).flex_shrink_0().text_color(color)
+}
+
+pub fn credential_badge(key: bool, size: f32) -> Div {
+    let mask: &'static [u8] = if key {
+        include_bytes!("../assets/credential-key.svg")
+    } else {
+        include_bytes!("../assets/credential-id.svg")
+    };
+    div()
+        .flex()
+        .items_center()
+        .justify_center()
+        .flex_shrink_0()
+        .size(px(size))
+        .rounded(px(size * 0.3))
+        .bg(rgb(0x064a7a))
+        .child(
+            svg()
+                .data(mask)
+                .size(px(size * 0.52))
+                .text_color(rgb(0xffffff)),
+        )
 }
 
 /// Group and host badges share the same footprint in both grid and list views.

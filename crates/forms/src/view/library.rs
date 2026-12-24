@@ -267,7 +267,9 @@ impl Panel {
         let inset = if width < 500. { 12. } else { 30. };
         let tile_width = if self.page == Page::KnownHosts {
             505.
-        } else if matches!(self.page, Page::Snippets | Page::Forwards) {
+        } else if self.page == Page::Forwards {
+            370.
+        } else if self.page == Page::Snippets {
             310.
         } else {
             256.
@@ -310,16 +312,11 @@ impl Panel {
             let id = &r.id;
             let active = self.active.contains(id);
             let mut name = r.label().to_owned();
-            let mut icon = self.symbol();
+            let icon = self.symbol();
             let mut tint = SKY;
             let (section, description) = match (&self.page, &r.data) {
                 (Page::Keys, Data::Identity(i)) => {
                     let key = matches!(i.kind, AuthKind::Key | AuthKind::KeyFile);
-                    if key {
-                        tint = 0xf8bd7a
-                    } else {
-                        icon = I::UserRound;
-                    }
                     (
                         if key {
                             self.t("密钥", "Keys")
@@ -327,7 +324,20 @@ impl Panel {
                             self.t("身份", "Identities")
                         }
                         .to_owned(),
-                        format!("{}  {}", self.auth_name(i.kind), i.username),
+                        {
+                            let kind = match i.public_key.split_whitespace().next().filter(|_| key)
+                            {
+                                Some("ssh-rsa") => "RSA",
+                                Some("ssh-ed25519") => "Ed25519",
+                                Some(s) if s.starts_with("ecdsa-") => "ECDSA",
+                                _ => self.auth_name(i.kind),
+                            };
+                            if i.username.is_empty() {
+                                kind.to_owned()
+                            } else {
+                                format!("{kind}  ·  {}", i.username)
+                            }
+                        },
                     )
                 }
                 (Page::Snippets, Data::Snippet(s)) => {
@@ -342,23 +352,22 @@ impl Panel {
                     )
                 }
                 (Page::Forwards, Data::Forward(f)) => {
+                    let section = self.forward_name(f.kind);
                     let via = all
                         .iter()
                         .find(|h| h.id == f.host_id)
-                        .map(|h| h.label())
-                        .unwrap_or("—");
-                    let dest = if f.kind == ForwardKind::Dynamic {
-                        "SOCKS5".into()
-                    } else {
-                        format!("{}:{}", f.target_host, f.target_port)
-                    };
-                    if active {
-                        tint = SUCCESS
+                        .and_then(|h| match &h.data {
+                            Data::Host(h) => Some(h),
+                            _ => None,
+                        });
+                    if matches(section)
+                        || matches(&name)
+                        || matches(&forwarding::route(f))
+                        || via.is_some_and(|h| matches(h.display_name()) || matches(&h.host))
+                    {
+                        push(section.into(), self.forward_tile(r, f, via, cx));
                     }
-                    (
-                        self.forward_name(f.kind).to_owned(),
-                        format!("{via}  ·  {}:{} → {dest}", f.bind_host, f.bind_port),
-                    )
+                    continue;
                 }
                 (Page::KnownHosts, Data::KnownHost(h)) => {
                     name = format!("{}:{}", h.host, h.port);
@@ -392,7 +401,7 @@ impl Panel {
                         p.run(action.clone(), w, cx)
                     }))
             };
-            let mark = if flat { 29. } else { 38. };
+            let mark = if flat { 29. } else { 40. };
             let mut tile = row()
                 .id(format!("item-{id}"))
                 .group("tile")
@@ -409,15 +418,20 @@ impl Panel {
                     s.bg(rgb(0x32384d))
                         .border_color(rgb(if selected { BLUE } else { 0x32384d }))
                 })
-                .child(
+                .child(if let Data::Identity(i) = &r.data {
+                    termferry_icons::credential_badge(
+                        matches!(i.kind, AuthKind::Key | AuthKind::KeyFile),
+                        mark,
+                    )
+                } else {
                     row()
                         .size(px(mark))
                         .flex_shrink_0()
                         .justify_center()
                         .rounded(px(10.))
                         .bg(rgb(SURFACE))
-                        .child(glyph(icon, if flat { 15. } else { 19. }, tint)),
-                );
+                        .child(glyph(icon, if flat { 15. } else { 19. }, tint))
+                });
             let mut labels = column()
                 .min_w_0()
                 .flex_1()
@@ -464,21 +478,6 @@ impl Panel {
                         self.t("复制指纹", "Copy fingerprint"),
                         Action::Copy(h.fingerprint.clone()),
                     ))
-                }
-                Data::Forward(_) => {
-                    tile = tile.child(
-                        action(
-                            "toggle",
-                            if active { I::Square } else { I::Play },
-                            if active {
-                                self.t("停止", "Stop")
-                            } else {
-                                self.t("启动", "Start")
-                            },
-                            Action::Emit(Event::Forward(id.clone())),
-                        )
-                        .bg(rgb(if active { 0x32496c } else { SURFACE })),
-                    );
                 }
                 _ => (),
             }

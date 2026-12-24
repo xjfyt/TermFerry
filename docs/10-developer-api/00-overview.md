@@ -69,6 +69,8 @@ Web 使用 HttpOnly、SameSite=Lax 的 `tf_session` Cookie，HTTPS 时设置 Sec
 
 服务层测试位于[测试文件](../../apps/server/src/tests.rs)。单元测试支持本地执行，数据库测试只在具备 CREATEDB 的隔离测试实例运行 `cargo test -p termferry-server -- --ignored`。不允许指向真实业务库。
 
+桌面转发规则保留 `host_id`，主机筛选词只在本机编辑时使用。转发状态由桌面 SSH 会话提供，未添加服务端启动接口。
+
 ---
 
 [文档中心](../README.md)

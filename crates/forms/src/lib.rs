@@ -111,6 +111,7 @@ pub struct Panel {
     draft: Option<Draft>,
     active: Vec<String>,
     logs: Vec<(String, String)>,
+    host_search: Entity<InputState>,
     search: Entity<InputState>,
     list: bool,
     reverse: bool,
@@ -147,7 +148,22 @@ impl Panel {
             cx.notify();
         })
         .detach();
+        let host_search = cx.new(|cx| {
+            InputState::new(window, cx).placeholder(if zh {
+                "名称、地址、用户名或分组"
+            } else {
+                "Name, address, user or group"
+            })
+        });
+        cx.subscribe(&host_search, |p, _, _: &InputEvent, cx| {
+            if let Some(d) = &p.draft {
+                d.credential_scroll.scroll_to_top_of_item(0);
+            }
+            cx.notify();
+        })
+        .detach();
         let mut this = Self {
+            host_search,
             retry: false,
             page,
             store,
@@ -270,7 +286,8 @@ impl Panel {
     }
 
     pub fn is_composing(&self, cx: &App) -> bool {
-        self.search.read(cx).is_composing()
+        self.host_search.read(cx).is_composing()
+            || self.search.read(cx).is_composing()
             || self.draft.as_ref().is_some_and(|d| {
                 d.fields.values().any(|field| field.read(cx).is_composing())
                     || d.body
@@ -477,6 +494,13 @@ impl Panel {
                 match action {
                     Action::Pick(p) => {
                         d.picker = (d.picker != Some(p)).then_some(p);
+                        if d.picker == Some(Pick::Host) {
+                            d.credential_scroll = ScrollHandle::new();
+                            self.host_search.update(cx, |s, cx| {
+                                s.set_value("", window, cx);
+                                s.focus(window, cx);
+                            });
+                        }
                         if matches!(d.picker, Some(Pick::Identity | Pick::Key)) {
                             d.credential_scroll = ScrollHandle::new();
                             self.search.update(cx, |s, cx| {

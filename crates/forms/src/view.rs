@@ -1,5 +1,6 @@
 use gpui_kit::prelude::FluentBuilder;
 mod credentials;
+mod forwarding;
 mod host;
 mod keys;
 mod library;
@@ -176,20 +177,13 @@ impl Panel {
             Pick::Os | Pick::Backspace | Pick::Theme | Pick::Menu | Pick::Identity | Pick::Key => {
                 unreachable!()
             }
-            Pick::Host => (
-                self.t("SSH 主机", "SSH host"),
-                self.t("请选择主机", "Select a host"),
-                &d.host,
-                "host",
-            ),
+            Pick::Host => unreachable!("dedicated host selector"),
         };
         let allow_jump = which == Pick::Jump && !d.is_jump_source(all);
         let options = all.iter().filter(|r| {
             matches!(
                 (which, &r.data),
-                (Pick::Group, Data::Group(_))
-                    | (Pick::Startup, Data::Snippet(_))
-                    | (Pick::Host, Data::Host(_))
+                (Pick::Group, Data::Group(_)) | (Pick::Startup, Data::Snippet(_))
             ) || (allow_jump && d.valid_jump(r))
         });
         let selected = id
@@ -205,7 +199,7 @@ impl Panel {
         let open = d.picker == Some(which);
         let symbol = match which {
             Pick::Group => I::FolderOpen,
-            Pick::Host | Pick::Jump => I::Server,
+            Pick::Jump => I::Server,
             Pick::Startup => I::Terminal,
             _ => unreachable!(),
         };
@@ -218,11 +212,7 @@ impl Panel {
                     .role(gpui_kit::Role::Button)
                     .aria_label(label)
                     .rounded(px(9.))
-                    .bg(rgb(if which == Pick::Host {
-                        BASE
-                    } else {
-                        host::CARD
-                    }))
+                    .bg(rgb(host::CARD))
                     .h(px(36.))
                     .border_1()
                     .border_color(rgb(if open { BLUE } else { host::LINE }))
@@ -400,65 +390,7 @@ impl Panel {
                         "Snippets can sync across devices. Avoid embedding passwords.",
                     )));
             }
-            Page::Forwards => {
-                let mut modes = row()
-                    .flex_wrap()
-                    .gap_1()
-                    .p_1()
-                    .rounded(px(12.))
-                    .bg(rgb(BASE));
-                for (i, kind) in [
-                    ForwardKind::Local,
-                    ForwardKind::Remote,
-                    ForwardKind::Dynamic,
-                ]
-                .into_iter()
-                .enumerate()
-                {
-                    let b =
-                        self.button(("mode", i), self.forward_name(kind), Action::Kind(kind), cx);
-                    modes = modes.child(mode_button(b, d.kind == kind));
-                }
-                let help = match d.kind {
-                    ForwardKind::Local => self.t(
-                        "本机监听，经 SSH 服务器访问目标。",
-                        "Listen here and reach the target via SSH.",
-                    ),
-                    ForwardKind::Remote => self.t(
-                        "服务器监听，由本机访问目标。",
-                        "Listen on the server and reach the target from here.",
-                    ),
-                    ForwardKind::Dynamic => self.t(
-                        "本机监听，提供 SOCKS5 代理。",
-                        "Run a local SOCKS5 proxy over SSH.",
-                    ),
-                };
-                body = body
-                    .child(modes)
-                    .child(hint(help))
-                    .child(d.field("label", label))
-                    .child(self.picker(d, Pick::Host, all, cx))
-                    .child(
-                        row()
-                            .child(
-                                d.field("bind", self.t("监听 IP（回环）", "Listen IP (loopback)"))
-                                    .flex_1()
-                                    .min_w_0(),
-                            )
-                            .child(d.field("bind-port", self.t("端口", "Port")).w(px(100.))),
-                    );
-                if d.kind != ForwardKind::Dynamic {
-                    body = body.child(
-                        row()
-                            .child(
-                                d.field("target", self.t("目标地址", "Destination"))
-                                    .flex_1()
-                                    .min_w_0(),
-                            )
-                            .child(d.field("target-port", self.t("端口", "Port")).w(px(100.))),
-                    );
-                }
-            }
+            Page::Forwards => return self.forward_editor(d, all, cx),
             Page::Import => {
                 body=body.child(hint(self.t("粘贴 SSH Config。仅导入明确指定的主机，跳过重名，不读取私钥或执行命令。",
                     "Paste SSH config. Only explicit hosts are imported. Duplicate names are skipped. No keys are loaded or commands run.")))
@@ -634,7 +566,13 @@ impl Render for Panel {
                     .active(|s| s.bg(rgb(0x32496c)))
                     .child(glyph(I::X, 16., MUTED))
                     .on_click(cx.listener(|p, _, w, cx| {
-                        let action = if p.draft.is_some() {
+                        let action = if p
+                            .draft
+                            .as_ref()
+                            .is_some_and(|d| d.picker == Some(Pick::Host))
+                        {
+                            Action::Pick(Pick::Host)
+                        } else if p.draft.is_some() {
                             Action::Back
                         } else {
                             Action::Emit(Event::Close)
@@ -668,7 +606,15 @@ impl Render for Panel {
         } else {
             all.sort_by_cached_key(|r| r.label().to_lowercase());
         }
-        if let Some(d) = &self.draft {
+        let picking = self
+            .draft
+            .as_ref()
+            .is_some_and(|d| d.picker == Some(Pick::Host));
+        if let Some(d) = &self.draft
+            && picking
+        {
+            root = root.child(self.host_picker(d, &all, cx));
+        } else if let Some(d) = &self.draft {
             root = root.child(
                 div()
                     .id("edit-scroll")
@@ -763,7 +709,9 @@ impl Render for Panel {
                             ),
                     ),
             );
-        } else if let Some(d) = &self.draft {
+        } else if let Some(d) = &self.draft
+            && !picking
+        {
             root = root.child(self.footer(d, cx));
         }
         if split {

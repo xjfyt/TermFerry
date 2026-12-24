@@ -74,14 +74,7 @@ impl Desktop {
                     .border_2()
                     .border_color(if selected { rgb(BLUE) } else { rgba(0) })
                     .hover(|s| s.bg(rgb(RAISED)))
-                    .child(
-                        row()
-                            .size(px(40.))
-                            .rounded(px(12.))
-                            .bg(rgb(0x064977))
-                            .justify_center()
-                            .child(termferry_icons::glyph(icon, gpui_kit::rgb(0xffffff), 21.)),
-                    )
+                    .child(termferry_icons::credential_badge(icon == I::KeyRound, 40.))
                     .child(
                         col()
                             .flex_1()

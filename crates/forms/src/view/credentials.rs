@@ -169,15 +169,7 @@ impl Panel {
                     .bg(rgb(if active { 0x32496c } else { SIDE }))
                     .hover(|s| s.bg(rgb(SURFACE)))
                     .active(|s| s.bg(rgb(0x32496c)))
-                    .child(glyph(
-                        if is_key(i.kind) {
-                            I::KeyRound
-                        } else {
-                            I::UserRound
-                        },
-                        16.,
-                        SKY,
-                    ))
+                    .child(termferry_icons::credential_badge(is_key(i.kind), 32.))
                     .child(
                         column()
                             .gap_0()
