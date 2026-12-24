@@ -104,6 +104,7 @@ struct Draft {
 }
 
 pub struct Panel {
+    retry: bool,
     page: Page,
     store: Store,
     zh: bool,
@@ -147,6 +148,7 @@ impl Panel {
         })
         .detach();
         let mut this = Self {
+            retry: false,
             page,
             store,
             zh,
@@ -170,6 +172,41 @@ impl Panel {
             this.run(Action::Edit(id), window, cx);
         }
         this
+    }
+
+    pub fn new_key(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if self.page == Page::Keys && self.draft.is_none() {
+            self.run(Action::Edit(None), w, cx);
+            if let Some(draft) = &mut self.draft {
+                draft.initial_auth = AuthKind::Key;
+            }
+            self.run(Action::Auth(AuthKind::Key), w, cx);
+        }
+    }
+
+    pub fn retry_host(
+        key: Option<String>,
+        host: &Host,
+        store: Store,
+        zh: bool,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let mut panel = Self::new(Page::Host(key.clone()), store, zh, w, cx);
+        panel.retry = true;
+        if key.is_none()
+            && let Some(d) = &mut panel.draft
+        {
+            for (name, value) in [
+                ("address", host.host.clone()),
+                ("port", host.port.to_string()),
+                ("username", host.username.clone()),
+            ] {
+                d.fields[name].update(cx, |field, cx| field.set_value(value, w, cx));
+            }
+            d.refresh_dirty(cx);
+        }
+        panel
     }
 
     pub fn set_defaults(&mut self, group_id: Option<String>, cx: &mut Context<Self>) {

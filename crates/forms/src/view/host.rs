@@ -9,19 +9,9 @@ fn section() -> Div {
         .w_full()
         .flex_shrink_0()
         .p(px(20.))
-        .gap(px(14.))
+        .gap(px(10.))
         .bg(rgb(CARD))
-        .rounded(px(14.))
-}
-
-fn frame() -> Div {
-    row()
-        .h(px(36.))
-        .min_w_0()
-        .border_1()
-        .border_color(rgb(LINE))
-        .rounded(px(9.))
-        .hover(|s| s.border_color(rgb(SKY)))
+        .rounded(px(10.))
 }
 
 fn caption(s: &'static str) -> Div {
@@ -33,14 +23,15 @@ fn caption(s: &'static str) -> Div {
 
 impl Draft {
     fn entry(&self, id: &str, title: &'static str) -> Div {
-        let field = Input::new(&self.fields[id])
-            .aria_label(title)
-            .h(px(36.))
-            .text_size(px(14.))
-            .bg(rgb(CARD))
-            .rounded(px(9.))
-            .border_1()
-            .border_color(rgb(LINE));
+        let field = Styled::h(
+            Input::new(&self.fields[id]).aria_label(title),
+            px(if id == "port" { 28. } else { 36. }),
+        )
+        .text_size(px(14.))
+        .bg(rgb(CARD))
+        .rounded(px(9.))
+        .border_1()
+        .border_color(rgb(LINE));
         let field = match id {
             "direct-password" => field
                 .content_type(InputContentType::Password)
@@ -50,7 +41,7 @@ impl Draft {
             "tags" => field.prefix(glyph(I::Tags, 15., MUTED)),
             _ => field,
         };
-        div().h(px(36.)).min_w_0().child(field)
+        div().min_w_0().child(field)
     }
 }
 
@@ -63,6 +54,12 @@ impl Panel {
         let tool = |id: &'static str, icon: I, action: Action| {
             row()
                 .id(id)
+                .role(gpui_kit::Role::Button)
+                .aria_label(if id == "host-more" {
+                    self.t("更多操作", "More actions")
+                } else {
+                    self.t("收起主机详情", "Close host details")
+                })
                 .size(px(32.))
                 .rounded(px(8.))
                 .cursor_pointer()
@@ -77,26 +74,44 @@ impl Panel {
                 .child(glyph(icon, 19., TEXT))
                 .on_click(cx.listener(move |p, _, w, cx| p.run(action.clone(), w, cx)))
         };
-        let mut bar = column().gap_0().flex_shrink_0().bg(rgb(CARD)).child(
-            row()
-                .px(px(16.))
-                .h(px(57.))
-                .gap_1()
-                .child(caption(self.title()).text_size(px(16.)))
-                .children(
-                    self.has_pending_edits()
-                        .then(|| div().size(px(6.)).rounded_full().bg(rgb(SKY))),
-                )
-                .child(div().flex_1())
-                .child(tool("host-more", I::Ellipsis, Action::Pick(Pick::Menu)))
-                .child(tool("host-close", I::PanelRightClose, Action::Back)),
-        );
+        let mut bar = column()
+            .gap_0()
+            .flex_shrink_0()
+            .bg(rgb(CARD))
+            .border_b_1()
+            .border_color(rgb(RAISED))
+            .child(
+                row()
+                    .px(px(16.))
+                    .h(px(57.))
+                    .gap_1()
+                    .child(caption(self.title()).text_size(px(16.)))
+                    .children(
+                        self.has_pending_edits()
+                            .then(|| div().size(px(6.)).rounded_full().bg(rgb(SKY))),
+                    )
+                    .child(div().flex_1())
+                    .when(self.has_pending_edits(), |el| {
+                        el.child(
+                            self.button("save", self.t("保存", "Save"), Action::Save(false), cx)
+                                .ghost()
+                                .text_color(rgb(SKY)),
+                        )
+                    })
+                    .child(tool("host-more", I::Ellipsis, Action::Pick(Pick::Menu)))
+                    .child(tool("host-close", I::ArrowRightToLine, Action::Back)),
+            );
         if let Some(d) = &self.draft
             && menu
         {
-            let mut actions = row().flex_wrap().gap_1().justify_end().px_3().pb_2().child(
-                self.button("save-menu", self.t("保存", "Save"), Action::Save(false), cx)
-                    .ghost(),
+            let mut actions = row().flex_wrap().gap_1().justify_end().px_3().pb_2().when(
+                !self.has_pending_edits(),
+                |el| {
+                    el.child(
+                        self.button("save-menu", self.t("保存", "Save"), Action::Save(false), cx)
+                            .ghost(),
+                    )
+                },
             );
             if let Some(h) = self.host_preview(cx)
                 && !h.host.is_empty()
@@ -223,20 +238,31 @@ impl Panel {
                 row()
                     .id(id)
                     .cursor_pointer()
-                    .h(px(32.))
-                    .gap_1()
-                    .px_1()
+                    .h(px(36.))
+                    .border_1()
+                    .border_color(rgb(if open { BLUE } else { LINE }))
+                    .gap_2()
+                    .px_3()
                     .rounded(px(8.))
                     .hover(|s| s.bg(rgb(0x32384d)))
                     .active(|s| s.bg(rgb(0x32496c)))
-                    .child(div().flex_shrink_0().child(title))
+                    .child(glyph(
+                        if which == Pick::Theme {
+                            I::Palette
+                        } else {
+                            I::Delete
+                        },
+                        15.,
+                        MUTED,
+                    ))
+                    .child(div().flex_shrink_0().text_color(rgb(MUTED)).child(title))
                     .child(
                         hint(value)
                             .min_w_0()
                             .truncate()
                             .flex_1()
                             .text_right()
-                            .text_color(rgb(if open { SKY } else { TEXT })),
+                            .text_color(rgb(if open { SKY } else { MUTED })),
                     )
                     .child(glyph(
                         if open { I::ChevronUp } else { I::ChevronDown },
@@ -249,10 +275,10 @@ impl Panel {
     }
 
     pub(super) fn host_editor(&self, d: &Draft, all: &[Record], cx: &Context<Self>) -> Div {
-        let personal = section().child(
+        let personal = section().py(px(15.)).child(
             row()
                 .gap_3()
-                .child(glyph(I::CircleUserRound, 21., TEXT))
+                .child(termferry_icons::glyph(I::Vault, rgb(TEXT), 17.))
                 .child(self.t("个人", "Personal")),
         );
         let os_open = d.picker == Some(Pick::Os);
@@ -264,28 +290,20 @@ impl Panel {
             d.base.os_icon.clone()
         };
         let address = section()
+            .child(caption(self.t("地址", "Address")))
             .child(
                 row()
+                    .gap(px(10.))
                     .child(
-                        frame()
+                        row()
                             .id("os")
-                            .border_color(rgb(if os_open { BLUE } else { LINE }))
-                            .active(|s| s.bg(rgb(0x32496c)))
-                            .w(px(52.))
-                            .gap_1()
-                            .justify_center()
-                            .flex_shrink_0()
+                            .role(gpui_kit::Role::Button)
+                            .aria_label(self.t("选择系统图标", "Choose OS icon"))
                             .cursor_pointer()
-                            .child(termferry_icons::badge(&slug, 23.))
-                            .child(glyph(
-                                if os_open {
-                                    I::ChevronUp
-                                } else {
-                                    I::ChevronDown
-                                },
-                                12.,
-                                MUTED,
-                            ))
+                            .flex_shrink_0()
+                            .hover(|s| s.opacity(0.82))
+                            .active(|s| s.opacity(0.65))
+                            .child(termferry_icons::badge(&slug, 36.))
                             .on_click(
                                 cx.listener(|p, _, w, cx| p.run(Action::Pick(Pick::Os), w, cx)),
                             ),
@@ -303,15 +321,14 @@ impl Panel {
             .child(d.entry("tags", self.t("标签", "Tags")))
             .child(self.setting(d, Pick::Backspace, cx));
         let port = self.t("端口", "Port");
-        let ssh = section().child(
+        let ssh = section().pt(px(15.)).gap(px(14.)).child(
             row()
-                .child(glyph(I::SquareTerminal, 19., TEXT))
-                .child(caption("SSH"))
-                .child(div().flex_1())
-                .child(hint(port))
-                .child(d.entry("port", port).w(px(78.))),
+                .child(caption(self.t("SSH 端口", "SSH on")))
+                .child(d.entry("port", port).w(px(78.)))
+                .when(!self.zh, |el| el.child("port")),
         );
-        let mut credentials = section()
+        let mut credentials = ssh
+            .child(div().w_full().h(px(1.)).bg(rgb(RAISED)))
             .child(caption(self.t("凭据", "Credentials")))
             .child(d.entry("username", self.t("用户名", "Username")));
         if d.inline {
@@ -373,7 +390,6 @@ impl Panel {
             .child(personal)
             .child(address)
             .child(general)
-            .child(ssh)
             .child(credentials)
             .child(advanced)
             .child(section().child(d.multiline(self.t("备注", "Notes"), 84.)))

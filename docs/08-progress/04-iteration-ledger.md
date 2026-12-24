@@ -171,6 +171,10 @@ TF-50 [第二轮构建](https://github.com/xjfyt/TermFerry/actions/runs/51296465
 
 TF-10 在本机保存关闭确认开关，默认关闭。设置侧栏和主菜单补齐图标。偏好升级、关闭范围和文件保护单测通过。macOS 隔离资料验证本地终端的关闭、应用退出、启用确认及取消。Windows 与 Linux 按[通用回归](../05-maintenance/02-desktop-checklist.md)复测。
 
+### 14、主机详情抽屉
+
+TF-10 整理[主机编辑](../04-modules/06-editing.md)字段与固定操作区。编辑器 8 项单测通过，macOS 隔离资料实测修改名称、卡片预览、单独保存和重新打开连接。
+
 ---
 
 [文档中心](../README.md)

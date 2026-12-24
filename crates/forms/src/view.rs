@@ -1,3 +1,4 @@
+use gpui_kit::prelude::FluentBuilder;
 mod credentials;
 mod host;
 mod keys;
@@ -107,7 +108,7 @@ impl Panel {
     fn title(&self) -> &'static str {
         match &self.page {
             Page::Host(None) => self.t("新建主机", "New host"),
-            Page::Host(Some(_)) => self.t("编辑主机", "Edit host"),
+            Page::Host(Some(_)) => self.t("主机详情", "Host details"),
             Page::Group(None) => self.t("新建分组", "New group"),
             Page::Group(Some(_)) => self.t("编辑分组", "Edit group"),
             Page::Keys => self.t("密钥与身份", "Keychain"),
@@ -208,37 +209,42 @@ impl Panel {
             Pick::Startup => I::Terminal,
             _ => unreachable!(),
         };
-        let mut result = column().gap_1().child(hint(label)).child(
-            row()
-                .id(key)
-                .rounded(px(9.))
-                .bg(rgb(if which == Pick::Host {
-                    BASE
-                } else {
-                    host::CARD
-                }))
-                .h(px(36.))
-                .border_1()
-                .border_color(rgb(if open { BLUE } else { host::LINE }))
-                .px_3()
-                .cursor_pointer()
-                .hover(|s| s.border_color(rgb(SKY)).bg(rgb(0x32384d)))
-                .active(|s| s.bg(rgb(0x32496c)))
-                .child(glyph(symbol, 15., if open { SKY } else { MUTED }))
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .truncate()
-                        .child(selected.to_owned()),
-                )
-                .child(glyph(
-                    if open { I::ChevronUp } else { I::ChevronDown },
-                    14.,
-                    MUTED,
-                ))
-                .on_click(cx.listener(move |p, _, w, cx| p.run(Action::Pick(which), w, cx))),
-        );
+        let mut result = column()
+            .gap_1()
+            .when(which != Pick::Group, |el| el.child(hint(label)))
+            .child(
+                row()
+                    .id(key)
+                    .role(gpui_kit::Role::Button)
+                    .aria_label(label)
+                    .rounded(px(9.))
+                    .bg(rgb(if which == Pick::Host {
+                        BASE
+                    } else {
+                        host::CARD
+                    }))
+                    .h(px(36.))
+                    .border_1()
+                    .border_color(rgb(if open { BLUE } else { host::LINE }))
+                    .px_3()
+                    .cursor_pointer()
+                    .hover(|s| s.border_color(rgb(SKY)).bg(rgb(0x32384d)))
+                    .active(|s| s.bg(rgb(0x32496c)))
+                    .child(glyph(symbol, 15., if open { SKY } else { MUTED }))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .child(selected.to_owned()),
+                    )
+                    .child(glyph(
+                        if open { I::ChevronUp } else { I::ChevronDown },
+                        14.,
+                        MUTED,
+                    ))
+                    .on_click(cx.listener(move |p, _, w, cx| p.run(Action::Pick(which), w, cx))),
+            );
         if d.picker == Some(which) {
             let mut choices = column()
                 .id(format!("choose-{key}"))
@@ -505,11 +511,26 @@ impl Panel {
             .border_color(rgb(RAISED))
             .flex_shrink_0();
         if matches!(self.page, Page::Host(_)) {
-            buttons = buttons
-                .bg(rgb(host::CARD))
-                .border_color(rgb(host::LINE))
-                .p(px(15.))
-                .gap_2();
+            let label = if self.retry && self.has_pending_edits() {
+                self.t("保存并重试", "Save and retry")
+            } else if self.retry {
+                self.t("重新连接", "Start over")
+            } else if self.has_pending_edits() {
+                self.t("保存并连接", "Save and connect")
+            } else {
+                self.t("连接", "Connect")
+            };
+            return row()
+                .flex_shrink_0()
+                .px(px(15.))
+                .py(px(20.))
+                .bg(rgb(BASE))
+                .child(
+                    accent(self.button("connect", label, Action::Save(true), cx), cx)
+                        .w_full()
+                        .h(px(36.))
+                        .rounded(px(10.)),
+                );
         } else if let Some(old) = &d.original {
             buttons = buttons.child(
                 self.button(
@@ -542,19 +563,7 @@ impl Panel {
             return buttons;
         }
         let save = self.button("save", self.t("保存", "Save"), Action::Save(false), cx);
-        if matches!(self.page, Page::Host(_)) {
-            buttons.child(save.secondary().h(px(36.)).px_4()).child(
-                accent(
-                    self.button("connect", self.t("连接", "Connect"), Action::Save(true), cx),
-                    cx,
-                )
-                .w(px(108.))
-                .h(px(36.))
-                .rounded(px(9.)),
-            )
-        } else {
-            buttons.child(accent(save, cx))
-        }
+        buttons.child(accent(save, cx))
     }
 }
 
