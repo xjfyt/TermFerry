@@ -295,16 +295,7 @@ impl Desktop {
         {
             return;
         }
-        if self.tabs[i]
-            .panes
-            .iter()
-            .enumerate()
-            .any(|(idx, p)| pane.is_none_or(|k| idx == k) && !p.term.read(cx).exited())
-        {
-            self.confirm_session(i, pane, w, cx);
-        } else {
-            self.close_term(i, pane, w, cx)
-        }
+        self.confirm_session(i, pane, w, cx);
     }
 
     pub(super) fn close_term(

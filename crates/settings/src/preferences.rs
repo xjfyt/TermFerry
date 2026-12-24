@@ -194,6 +194,16 @@ impl Settings {
             ))
             .child(toggle(
                 cx,
+                "confirm-close",
+                self.t(
+                    "断开会话或退出应用前确认",
+                    "Confirm before closing sessions or quitting",
+                ),
+                p.confirm_close,
+                |p| &mut p.confirm_close,
+            ))
+            .child(toggle(
+                cx,
                 "copy-select",
                 self.t(
                     "选中复制和右键粘贴",

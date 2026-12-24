@@ -3,7 +3,7 @@
 > **对应代码** — [API 路由](../../apps/server/src/main.rs)、[设备](../../apps/server/src/devices.rs)、[同步](../../apps/server/src/sync.rs)、[网关授权](../../crates/web/src/api.rs)
 >
 > **维护提示** — 路由、字段、权限、错误和兼容规则变化时更新
-> **最后验证** — 2026-12-23（依据实现核对，跨版本兼容性待验证）
+> **最后验证** — 2026-12-24（桌面端改动与 macOS 隔离验证，范围见迭代台账）
 
 **CURRENT**。下表使用绝对路由。身份来自服务端验证的会话。所有设备、库与操作 ID 使用 UUID，记录 ID 使用不透明字符串。请求的 JSON 体上限为 1 MiB。
 
@@ -42,6 +42,8 @@ Web 使用 HttpOnly、SameSite=Lax 的 `tf_session` Cookie，HTTPS 时设置 Sec
 | `GET /v1/vaults/{id}/snapshot` | after、until 和 epoch 均可选 | 截至高水位每记录仅最新一条，含删除标记 |
 
 记录 ID 长度 1 至 128 字节，仅 ASCII 字母、数字、短横线和下划线。ciphertext 最多 786432 字节。创建从基础版本零开始，更新使用该记录上次 revision。幂等键为库、设备和 operation_id。重复相同载荷返回原回执，载荷变化拒绝。删除时在同一事务中撤销对应 Web 目标。当前追加保留记录，尚无自动日志压缩。
+
+[本地偏好](../../crates/model/src/lib.rs)的布尔字段 `confirm_close` 缺省为 `false`。旧资料自动补默认值，沿用设备本地存储，不进入同步接口或网页授权。
 
 加密记录版本仍为 1。主机数据新增可选字符串 `detected_os`，缺省兼容旧记录，空字符串表示已清除识别结果。非空的 `os_icon` 始终优先。桌面端按[同步规则](../04-modules/03-sync.md)合并指纹和图标，沿用原有 HTTP 接口。
 

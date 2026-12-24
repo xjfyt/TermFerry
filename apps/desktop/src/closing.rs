@@ -25,6 +25,10 @@ impl Impact {
         self == Self::default()
     }
 
+    fn needs_review(self, confirm_close: bool) -> bool {
+        self.dirty || self.transfers > 0 || self.operation || (confirm_close && !self.idle())
+    }
+
     fn details(self, zh: bool) -> Vec<String> {
         let mut lines = Vec::new();
         if self.dirty {
@@ -191,7 +195,7 @@ impl Desktop {
             return false;
         }
         let impact = self.impact(Target::App, cx);
-        if impact.idle() {
+        if !impact.needs_review(self.prefs.confirm_close) {
             return true;
         }
         self.review_close(Target::App, impact, w, cx);
@@ -206,7 +210,12 @@ impl Desktop {
         cx: &mut Cx,
     ) {
         let target = Target::Session(i, pane);
-        self.review_close(target, self.impact(target, cx), w, cx)
+        let impact = self.impact(target, cx);
+        if impact.needs_review(self.prefs.confirm_close) {
+            self.review_close(target, impact, w, cx)
+        } else {
+            self.close_term(i, pane, w, cx)
+        }
     }
 
     fn review_close(&mut self, target: Target, impact: Impact, w: &mut Window, cx: &mut Cx) {
@@ -428,7 +437,7 @@ impl Desktop {
             col()
                 .text_size(px(13.))
                 .line_height(px(21.))
-                .text_color(rgb(0xbac2d6))
+                .text_color(rgb(MUTED))
                 .children(lines.into_iter().map(|line| div().child(line))),
         );
         let stay = close_button(
@@ -458,7 +467,7 @@ impl Desktop {
             .aria_label(title)
             .aria_description(description)
             .w(px(390.))
-            .rounded(px(20.))
+            .rounded(px(15.))
             .border_1()
             .border_color(rgba(0xffffff1e))
             .bg(rgb(SIDE))
@@ -501,7 +510,7 @@ fn close_button(
     let (bg, hover, fg) = if danger {
         (0x653c49, 0x834354, 0xffd6da)
     } else {
-        (0x3b4256, 0x495269, TEXT)
+        (0x303748, RAISED, TEXT)
     };
     row()
         .id(id)
@@ -510,9 +519,9 @@ fn close_button(
         .aria_selected(selected)
         .justify_center()
         .min_w(px(82.))
-        .h(px(34.))
+        .h(px(36.))
         .px(px(14.))
-        .rounded(px(11.))
+        .rounded(px(10.))
         .cursor_pointer()
         .bg(rgb(bg))
         .text_color(rgb(fg))
@@ -531,6 +540,38 @@ fn close_button(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[::core::prelude::v1::test]
+    fn review_is_optional_for_sessions_but_preserves_data_loss_guards() {
+        let idle = Impact::default();
+        assert!(!idle.needs_review(true));
+        let live = Impact {
+            ssh: 1,
+            local: 1,
+            tunnels: 1,
+            pending: 1,
+            monitors: 1,
+            ..idle
+        };
+        assert!(!live.needs_review(false));
+        assert!(live.needs_review(true));
+        for impact in [
+            Impact {
+                dirty: true,
+                ..idle
+            },
+            Impact {
+                transfers: 1,
+                ..idle
+            },
+            Impact {
+                operation: true,
+                ..idle
+            },
+        ] {
+            assert!(impact.needs_review(false));
+        }
+    }
+
     #[::core::prelude::v1::test]
     fn only_relevant_consequences_are_listed() {
         assert!(Impact::default().idle());

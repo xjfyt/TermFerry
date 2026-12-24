@@ -59,7 +59,7 @@ impl Desktop {
         let mac = cfg!(target_os = "macos");
         let mut panel = col()
             .id("main-menu")
-            .w(px(248.))
+            .w(px(270.))
             .p(px(6.))
             .gap(px(2.))
             .rounded(px(14.))
@@ -69,17 +69,23 @@ impl Desktop {
             .shadow_lg()
             .on_mouse_down_out(cx.listener(|this, _, w, cx| this.cancel(w, cx)));
         for (i, item) in ITEMS.into_iter().enumerate() {
-            let (name, cmd, ctrl) = match item {
-                Item::Hosts => (self.t("连接管理", "Connections"), "⌘ J", "Ctrl+1"),
-                Item::Files => ("SFTP", "", "Ctrl+2"),
-                Item::Settings => (self.t("设置", "Settings"), "⌘ ,", "Ctrl+,"),
+            let (icon, name, cmd, ctrl) = match item {
+                Item::Hosts => (I::Vault, self.t("连接管理", "Connections"), "⌘ J", "Ctrl+1"),
+                Item::Files => (I::FolderOpen, "SFTP", "", "Ctrl+2"),
+                Item::Settings => (I::Settings, self.t("设置", "Settings"), "⌘ ,", "Ctrl+,"),
                 Item::Local => (
+                    I::SquareTerminal,
                     self.t("新建本地终端", "New local terminal"),
                     "⌘ L",
                     "Ctrl+Shift+L",
                 ),
-                Item::Palette => (self.t("命令面板", "Command palette"), "⌘ K", "Ctrl+Shift+K"),
-                Item::Quit => (self.t("退出", "Quit"), "⌘ Q", "Ctrl+Shift+Q"),
+                Item::Palette => (
+                    I::Command,
+                    self.t("命令面板", "Command palette"),
+                    "⌘ K",
+                    "Ctrl+Shift+K",
+                ),
+                Item::Quit => (I::LogOut, self.t("退出", "Quit"), "⌘ Q", "Ctrl+Shift+Q"),
             };
             if matches!(item, Item::Local | Item::Quit) {
                 panel = panel.child(div().h(px(1.)).mx_2().my_1().bg(rgb(RAISED)));
@@ -97,6 +103,7 @@ impl Desktop {
                     .when(i == index, |s| s.bg(rgb(RAISED)))
                     .hover(|s| s.bg(rgb(RAISED)))
                     .active(|s| s.bg(rgb(0x435071)))
+                    .child(glyph(icon, 16., if i == index { TEXT } else { MUTED }))
                     .child(name)
                     .child(div().flex_1())
                     .child(

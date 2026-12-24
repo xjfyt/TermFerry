@@ -178,6 +178,7 @@ pub struct Preferences {
     pub font: String,
     pub font_size: u16,
     pub reconnect: bool,
+    pub confirm_close: bool,
     pub theme: String,
     pub app_theme: String,
     pub scrollback: usize,
@@ -203,6 +204,7 @@ impl Default for Preferences {
             font: "Source Code Pro".into(),
             font_size: 20,
             reconnect: true,
+            confirm_close: false,
             theme: "homebrew".into(),
             app_theme: "dark".into(),
             scrollback: 40_000,
@@ -231,6 +233,17 @@ impl Default for Preferences {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn close_confirmation_is_opt_in_for_new_and_upgraded_profiles() {
+        let mut prefs: Preferences = serde_json::from_str(r#"{"reconnect":false}"#).unwrap();
+        assert!(!Preferences::default().confirm_close);
+        assert!(!prefs.confirm_close && !prefs.reconnect && prefs.confirm_delete);
+        prefs.confirm_close = true;
+        assert_eq!(
+            serde_json::from_str::<Preferences>(&serde_json::to_string(&prefs).unwrap()).unwrap(),
+            prefs
+        );
+    }
     #[test]
     fn identities_preserve_public_keys_and_accept_older_snapshots() {
         let mut identity: Identity =

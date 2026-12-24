@@ -5,6 +5,7 @@ mod publication;
 mod web;
 
 use anyhow::Result;
+use gpui_kit::assets::IconName as I;
 use gpui_kit::{
     Animation, AnimationExt, Context, Div, Entity, EventEmitter, FontWeight, ScrollHandle,
     SpringAnimation, SpringConfig, Stateful, Window,
@@ -459,7 +460,7 @@ fn section() -> Div {
     column().w_full().flex_shrink_0().gap(px(30.))
 }
 
-fn nav_link(id: &'static str, label: &'static str, selected: bool) -> Stateful<Div> {
+fn nav_link(id: &'static str, label: &'static str, icon: I, selected: bool) -> Stateful<Div> {
     row()
         .id(id)
         .role(gpui_kit::Role::Button)
@@ -467,12 +468,19 @@ fn nav_link(id: &'static str, label: &'static str, selected: bool) -> Stateful<D
         .w_full()
         .flex_shrink_0()
         .h(px(36.))
-        .px(px(15.))
+        .px(px(12.))
         .rounded(px(10.))
         .cursor_pointer()
         .when(!selected, |el| el.hover(|style| style.bg(rgb(HOVER))))
         .active(|el| el.bg(rgb(PRESSED)))
-        .child(label)
+        .gap(px(11.))
+        .text_color(rgb(if selected { TEXT } else { MUTED }))
+        .child(termferry_icons::glyph(
+            icon,
+            rgb(if selected { TEXT } else { MUTED }),
+            17.,
+        ))
+        .child(div().min_w_0().truncate().child(label))
 }
 
 impl Render for Settings {
@@ -491,21 +499,42 @@ impl Render for Settings {
             .relative()
             .bg(rgb(SIDE));
         let links = [
-            ("account", Tab::Sync, self.t("账户与同步", "Account & sync")),
-            ("devices", Tab::Devices, self.t("设备", "Devices")),
-            ("terminal", Tab::Terminal, self.t("终端", "Terminal")),
-            ("sftp", Tab::Sftp, "SFTP"),
-            ("logs", Tab::Logs, self.t("日志", "Logs")),
-            ("keys", Tab::Shortcuts, self.t("快捷键", "Shortcuts")),
+            (
+                "account",
+                Tab::Sync,
+                I::CircleUserRound,
+                self.t("账户与同步", "Account & sync"),
+            ),
+            (
+                "devices",
+                Tab::Devices,
+                I::MonitorSmartphone,
+                self.t("设备", "Devices"),
+            ),
+            (
+                "terminal",
+                Tab::Terminal,
+                I::SquareTerminal,
+                self.t("终端", "Terminal"),
+            ),
+            ("sftp", Tab::Sftp, I::FolderOpen, "SFTP"),
+            ("logs", Tab::Logs, I::Clock, self.t("日志", "Logs")),
+            (
+                "keys",
+                Tab::Shortcuts,
+                I::Keyboard,
+                self.t("快捷键", "Shortcuts"),
+            ),
             (
                 "appearance",
                 Tab::Appearance,
+                I::Palette,
                 self.t("外观与语言", "Appearance"),
             ),
-            ("web", Tab::Web, "Web SSH"),
+            ("web", Tab::Web, I::Globe, "Web SSH"),
         ];
         // Animate in row units so a resize changes the geometry without retargeting the spring.
-        if let Some(index) = links.iter().position(|(_, tab, _)| *tab == self.tab) {
+        if let Some(index) = links.iter().position(|(_, tab, _, _)| *tab == self.tab) {
             bar = bar.child(
                 div()
                     .absolute()
@@ -521,9 +550,9 @@ impl Render for Settings {
                     ),
             );
         }
-        for (id, tab, label) in links {
+        for (id, tab, icon, label) in links {
             bar = bar.child(
-                nav_link(id, label, self.tab == tab)
+                nav_link(id, label, icon, self.tab == tab)
                     .when(tab == Tab::Appearance, |el| {
                         el.child(div().flex_1()).child(caption(
                             match self.pref.app_theme.as_str() {
@@ -547,30 +576,34 @@ impl Render for Settings {
                 .flex_shrink_0()
                 .bg(rgb(RAISED)),
         );
-        for (id, label, url) in [
+        for (id, icon, label, url) in [
             (
                 "docs",
+                I::BookOpen,
                 self.t("文档", "Documentation"),
                 "https://github.com/xjfyt/TermFerry/tree/main/docs",
             ),
             (
                 "feature",
+                I::Lightbulb,
                 self.t("建议新功能", "Request a feature"),
                 "https://github.com/xjfyt/TermFerry/issues/new?title=Feature%3A%20",
             ),
             (
                 "feedback",
+                I::Bug,
                 self.t("反馈问题", "Report a bug"),
                 "https://github.com/xjfyt/TermFerry/issues/new",
             ),
             (
                 "releases",
+                I::ScrollText,
                 self.t("更新记录", "Changelog"),
                 "https://github.com/xjfyt/TermFerry/releases",
             ),
         ] {
             bar = bar.child(
-                nav_link(id, label, false)
+                nav_link(id, label, icon, false)
                     .child(div().flex_1())
                     .child(caption("↗").text_size(px(16.)))
                     .on_click(move |_, _, cx| cx.open_url(url)),
@@ -578,11 +611,13 @@ impl Render for Settings {
         }
         bar = bar.child(
             row()
-                .px(px(15.))
+                .px(px(12.))
                 .h(px(36.))
                 .flex_shrink_0()
-                .justify_between()
+                .gap(px(11.))
+                .child(termferry_icons::glyph(I::Info, rgb(MUTED), 17.))
                 .child(caption(self.t("版本", "Version")))
+                .child(div().flex_1())
                 .child(caption(env!("CARGO_PKG_VERSION"))),
         );
         let page = column()
