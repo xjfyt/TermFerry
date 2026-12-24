@@ -11,6 +11,7 @@ fn tool(id: &'static str, symbol: I, label: &'static str) -> Stateful<Div> {
         .justify_center()
         .cursor_pointer()
         .hover(|s| s.bg(rgb(RAISED)))
+        .active(|s| s.bg(rgb(0x32496c)).relative().top(px(1.)).opacity(0.82))
         .tooltip(chrome::tip(label))
         .child(glyph(symbol, 17., TEXT))
 }
@@ -58,6 +59,7 @@ impl Desktop {
                 }
             }));
         let mut bar = row()
+            .relative()
             .h(px(BAR))
             .flex_shrink_0()
             .px_3()
@@ -71,6 +73,17 @@ impl Desktop {
                 ("next", I::ArrowRight, self.t("前进", "Forward")),
                 ("reload", I::RefreshCw, self.t("刷新", "Reload")),
             ] {
+                if (key == "back" && !b.history.0) || (key == "next" && !b.history.1) {
+                    bar = bar.child(
+                        row()
+                            .justify_center()
+                            .size(px(31.))
+                            .flex_shrink_0()
+                            .opacity(0.34)
+                            .child(glyph(icon, 17., MUTED)),
+                    );
+                    continue;
+                }
                 bar = bar.child(tool(key, icon, label).on_click(cx.listener(
                     move |s, _, w, cx| {
                         if let Some(b) = s.browsers.iter_mut().find(|b| b.id == id) {
@@ -100,7 +113,18 @@ impl Desktop {
                         .aria_label(self.t("服务地址", "Service URL"))
                         .appearance(false)
                         .cleanable(true)
-                        .prefix(glyph(I::Globe, 16., MUTED)),
+                        .prefix(glyph(
+                            if b.location.as_ref().is_some_and(|url| {
+                                url.scheme() == "https"
+                                    && url.as_str() == b.address.read(cx).value().as_ref()
+                            }) {
+                                I::Lock
+                            } else {
+                                I::Globe
+                            },
+                            16.,
+                            MUTED,
+                        )),
                 ),
         );
         if current.is_some() {
@@ -143,14 +167,16 @@ impl Desktop {
         );
         if live {
             bar = bar
-                .child(
-                    tool(
-                        "external",
-                        I::ExternalLink,
-                        self.t("用系统浏览器打开", "Open in system browser"),
+                .when(!b.link.as_ref().is_some_and(|l| l.proxy), |bar| {
+                    bar.child(
+                        tool(
+                            "external",
+                            I::ExternalLink,
+                            self.t("用系统浏览器打开", "Open in system browser"),
+                        )
+                        .on_click(cx.listener(move |s, _, w, cx| s.browse(id, true, w, cx))),
                     )
-                    .on_click(cx.listener(move |s, _, w, cx| s.browse(id, true, w, cx))),
-                )
+                })
                 .child(
                     tool(
                         "stop-site",
@@ -175,6 +201,35 @@ impl Desktop {
             )
             .on_click(cx.listener(|s, _, w, cx| s.new_browser(None, w, cx))),
         );
+        if b.loading && !b.picking && !b.failed {
+            // Keep animation inside GPUI chrome. Native page bounds do not
+            // move when loading starts or finishes.
+            bar = bar.child(
+                div()
+                    .absolute()
+                    .bottom_0()
+                    .left_0()
+                    .w_full()
+                    .h(px(3.))
+                    .overflow_hidden()
+                    .bg(rgb(0x303951))
+                    .child(
+                        div()
+                            .absolute()
+                            .h_full()
+                            .w(relative(0.3))
+                            .rounded_full()
+                            .bg(rgb(0x60b9ff))
+                            .with_animation(
+                                ("browser-loading", id),
+                                Animation::new(Duration::from_millis(1150))
+                                    .repeat_synced()
+                                    .with_max_fps(30.),
+                                |el, t| el.left(relative(1.3 * t - 0.3)),
+                            ),
+                    ),
+            );
+        }
         let mut status = row()
             .h(px(STATUS))
             .px_4()
@@ -191,25 +246,89 @@ impl Desktop {
         if let Some(link) = &b.link {
             status = status
                 .child(div().text_color(rgb(MINT)).child(if link.proxy {
-                    "SSH · SOCKS5"
+                    self.t("SSH · 远端网络", "SSH · Remote network")
                 } else {
-                    "SSH · TCP"
+                    self.t("SSH · 端口转发", "SSH · Port forward")
                 }))
-                .child(link.tunnel.addr().to_string());
+                .child(
+                    div().min_w_0().truncate().child(
+                        current
+                            .map(Host::display_name)
+                            .unwrap_or_default()
+                            .to_owned(),
+                    ),
+                );
         } else {
             status = status.child(self.t("尚未连接", "Disconnected"));
         }
-        if let Some(notice) = b.notice {
-            status = status.child(div().text_color(rgb(AMBER)).child(notice));
-        } else if live {
-            status = status.child(div().flex_1()).child(self.t(
-                "关闭标签即断开临时隧道",
-                "Closing this tab stops its tunnel",
-            ));
+        if let Some(target) = &b.popup {
+            status = status
+                .child(div().flex_1())
+                .child(
+                    div()
+                        .min_w_0()
+                        .truncate()
+                        .text_color(rgb(TEXT))
+                        .child(format!(
+                            "{}  {}",
+                            self.t("新窗口", "New window"),
+                            target.origin().ascii_serialization()
+                        )),
+                )
+                .child(
+                    row()
+                        .id("continue-popup")
+                        .cursor_pointer()
+                        .text_color(rgb(ACCENT))
+                        .hover(|s| s.underline())
+                        .child(self.t("在此标签打开", "Open here"))
+                        .on_click(cx.listener(move |s, _, w, cx| {
+                            if let Some(b) = s.browsers.iter_mut().find(|b| b.id == id)
+                                && let Some(url) = b.popup.take()
+                            {
+                                w.focus(&s.root, cx);
+                                b.notice = None;
+                                b.navigate(Navigation::Load(url));
+                                cx.notify();
+                            }
+                        })),
+                )
+                .child(
+                    tool("dismiss-popup", I::X, self.t("忽略", "Dismiss")).on_click(cx.listener(
+                        move |s, _, _, cx| {
+                            if let Some(b) = s.browsers.iter_mut().find(|b| b.id == id) {
+                                b.popup = None;
+                                cx.notify();
+                            }
+                        },
+                    )),
+                );
+        } else if let Some(notice) = b.notice {
+            status = status.child(
+                div()
+                    .min_w_0()
+                    .truncate()
+                    .text_color(rgb(AMBER))
+                    .child(notice),
+            );
+        } else if b.loading {
+            status = status.child(div().flex_1()).child(
+                div()
+                    .text_color(rgb(ACCENT))
+                    .child(self.t("正在加载…", "Loading…")),
+            );
+        } else if let Some(link) = &b.link {
+            status = status
+                .child(div().flex_1())
+                .child(link.tunnel.addr().to_string());
         }
         let mut root = col().size_full().child(bar);
         if b.picking {
-            root = root.child(self.browser_hosts(Some(b), &b.filter, cx));
+            root = root.child(self.browser_hosts(Some(b), &b.filter, cx).with_animation(
+                ("browser-picker", id),
+                enter(185),
+                |el, t| el.relative().top(px((1. - t) * 9.)).opacity(t),
+            ));
         } else if b.failed {
             root = root.child(
                 col()
@@ -217,22 +336,25 @@ impl Desktop {
                     .items_center()
                     .justify_center()
                     .gap_3()
-                    .child(glyph(I::Globe, 32., MUTED))
+                    .child(row().justify_center().size(px(54.)).rounded(px(16.)).bg(rgb(0x403542)).child(glyph(I::CircleAlert, 26., AMBER)))
+                    .child(div().text_color(rgb(MUTED)).child(b.link.as_ref().map(|l|l.remote.origin().ascii_serialization()).unwrap_or_default()))
                     .child(
                         div()
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_size(px(18.))
-                            .child(self.t("网页尚未加载完成", "Page hasn’t loaded")),
+                            .child(self.t("网页加载失败", "Could not load page")),
                     )
-                    .child(div().text_color(rgb(MUTED)).child(self.t(
-                        "请检查服务地址、端口和证书。也可以修改上方地址后按回车。",
-                        "Check the address, port and certificate, or edit the URL and press Enter.",
-                    )))
+                    .child(div().text_color(rgb(MUTED)).child(if b.link.as_ref().is_some_and(|l|l.proxy){
+                        self.t("请检查远端主机能否解析并访问此网站，以及证书是否有效。","Check DNS, network access from the SSH host and the site certificate.")
+                    }else{self.t("请检查远端服务是否启动、监听端口和证书是否正确。","Check the remote service, listening port and certificate.")}))
                     .child(
-                        button("retry-site", I::RefreshCw, self.t("重新加载", "Try again"))
-                            .bg(rgb(0x32496c))
-                            .on_click(cx.listener(move |s, _, w, cx| s.browse(id, false, w, cx))),
-                    ),
+                        row().gap_3()
+                        .child(button("edit-site", I::Globe, self.t("修改地址", "Edit address"))
+                            .on_click(cx.listener(move |s,_,w,cx|{s.browser_key(id,"l",true,w,cx);})))
+                        .child(button("retry-site", I::RefreshCw, self.t("重新加载", "Try again"))
+                            .bg(rgb(0x2267b4))
+                            .on_click(cx.listener(move |s, _, w, cx| s.browse(id, false, w, cx)))),
+                    ).with_animation(("browser-failed",id),enter(200),|el,t|el.relative().top(px((1.-t)*10.)).opacity(t)),
             );
         } else if !live || b.external || !EMBEDDED {
             let mut body = col()
@@ -246,7 +368,10 @@ impl Desktop {
                         .justify_center()
                         .bg(rgb(SIDE))
                         .rounded(px(17.))
-                        .child(glyph(I::Globe, 29., ACCENT)),
+                        .child(glyph(I::Globe, 29., ACCENT))
+                        .with_animation(("site-globe", id), enter(320), |el, t| {
+                            el.relative().top(px(10. * (1. - t))).opacity(t)
+                        }),
                 )
                 .child(
                     div()
@@ -261,10 +386,50 @@ impl Desktop {
                     )
                 } else {
                     self.t(
-                        "输入端口或网址，从所选 SSH 主机访问服务。",
-                        "Enter a port or URL to open a service from this SSH host.",
+                        "输入端口访问远端服务，或输入域名通过这台主机浏览网站。",
+                        "Enter a service port or browse a website through this SSH host.",
                     )
                 }));
+            if !live {
+                let mut examples = row().gap_2().mt_2();
+                for (index, (icon, label, sample)) in [
+                    (I::Server, self.t("远端端口", "Remote port"), "8080"),
+                    (I::Globe, self.t("网站", "Website"), "https://example.org"),
+                ]
+                .into_iter()
+                .enumerate()
+                {
+                    examples = examples.child(
+                        row()
+                            .id(("site-example", index))
+                            .role(Role::Button)
+                            .aria_label(format!("{label} {sample}"))
+                            .cursor_pointer()
+                            .px_3()
+                            .py_2()
+                            .rounded(px(10.))
+                            .bg(rgb(SIDE))
+                            .hover(|s| s.bg(rgb(RAISED)))
+                            .active(|s| s.relative().top(px(1.)))
+                            .text_size(px(13.))
+                            .child(glyph(icon, 15., ACCENT))
+                            .child(label)
+                            .child(div().text_color(rgb(MUTED)).child(sample))
+                            .on_click(cx.listener(move |s, _, w, cx| {
+                                if let Some(b) = s.browsers.iter_mut().find(|b| b.id == id) {
+                                    b.notice = None;
+                                    b.set_address(sample, w, cx);
+                                    b.address.update(cx, |a, cx| {
+                                        a.focus(w, cx);
+                                        a.select_all(w, cx)
+                                    });
+                                    cx.notify();
+                                }
+                            })),
+                    );
+                }
+                body = body.child(examples);
+            }
             if live {
                 body = body.child(
                     button(
@@ -304,7 +469,11 @@ impl Desktop {
                 }
                 body = body.child(links);
             }
-            root = root.child(body);
+            root = root.child(
+                body.with_animation(("browser-start", id), enter(215), |el, t| {
+                    el.relative().top(px((1. - t) * 12.)).opacity(t)
+                }),
+            );
         } else {
             root = root.child(div().flex_1());
         }
@@ -375,6 +544,7 @@ impl Desktop {
                     .cursor_pointer()
                     .bg(rgb(SIDE))
                     .hover(|s| s.bg(rgb(RAISED)))
+                    .active(|s| s.bg(rgb(0x32496c)).relative().top(px(1.)))
                     .child(termferry_icons::badge(&self.os_for(h), 36.))
                     .child(
                         col()
@@ -405,7 +575,7 @@ impl Desktop {
                             if b.host != key {
                                 b.stop();
                                 if !b.host.is_empty() {
-                                    b.set_address("http://127.0.0.1:8080/", w, cx);
+                                    b.set_address("", w, cx);
                                 }
                                 b.host = key.clone();
                             }

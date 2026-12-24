@@ -18,6 +18,10 @@ pub(super) struct Tab {
     filter: Field,
     picking: bool,
     failed: bool,
+    loading: bool,
+    history: (bool, bool),
+    popup: Option<url::Url>,
+    pub location: Option<url::Url>,
     notice: Option<&'static str>,
     #[cfg(any(target_os = "macos", windows))]
     native: Option<native::Native>,
@@ -34,11 +38,19 @@ impl Tab {
         self.link = None;
         self.external = false;
         self.failed = false;
+        self.loading = false;
+        self.history = (false, false);
+        self.popup = None;
+        self.location = None;
     }
     fn navigate(&mut self, op: Navigation) -> bool {
         self.failed = false;
+        self.popup = None;
         #[cfg(any(target_os = "macos", windows))]
-        return self.native.as_ref().is_some_and(|n| n.navigate(op));
+        {
+            self.loading = self.native.as_ref().is_some_and(|n| n.navigate(op));
+            self.loading
+        }
         #[cfg(not(any(target_os = "macos", windows)))]
         {
             if let Navigation::Load(url) = op {
@@ -134,7 +146,7 @@ impl Desktop {
             return;
         }
         let mut host = String::new();
-        let mut address = "http://127.0.0.1:8080/".to_owned();
+        let mut address = String::new();
         if let Some(id) = rule
             && let Some(r) = self.records.iter().find(|r| r.id == id)
             && let Data::Forward(f) = &r.data
@@ -158,7 +170,10 @@ impl Desktop {
         let address = cx.new(|cx| {
             InputState::new(w, cx)
                 .default_value(address)
-                .placeholder("http://127.0.0.1:8080/")
+                .placeholder(self.t(
+                    "输入端口或网址，如 8080 或 example.org",
+                    "Enter a port or website, e.g. 8080 or example.org",
+                ))
         });
         let filter = cx.new(|cx| {
             InputState::new(w, cx)
@@ -188,6 +203,10 @@ impl Desktop {
             filter,
             picking,
             failed: false,
+            loading: false,
+            history: (false, false),
+            popup: None,
+            location: None,
             notice: None,
             link: None,
             external: false,
@@ -274,6 +293,7 @@ impl Desktop {
         b.stop();
         b.host = pending.id.clone();
         b.external = external;
+        b.loading = EMBEDDED && !external;
         b.set_address(link.remote.as_str(), w, cx);
         b.link = Some(link);
         if self.view == View::Connecting(pending.attempt) {
@@ -284,6 +304,61 @@ impl Desktop {
             self.restore_focus(w, cx);
         }
         cx.notify();
+    }
+
+    pub(super) fn browser_key(
+        &mut self,
+        id: usize,
+        key: &str,
+        cmd: bool,
+        w: &mut Window,
+        cx: &mut Cx,
+    ) -> bool {
+        let Some(b) = self.browsers.iter_mut().find(|b| b.id == id) else {
+            return false;
+        };
+        if b.address.read(cx).is_composing() || b.filter.read(cx).is_composing() {
+            return false;
+        }
+        match (cmd, key) {
+            (true, "l") => {
+                b.picking = false;
+                b.address.update(cx, |a, cx| {
+                    a.focus(w, cx);
+                    a.select_all(w, cx)
+                });
+            }
+            (true, "d") if !b.host.is_empty() => b.toggle_favorite(&self.store, self.prefs.zh, cx),
+            (true, "r") if b.failed => self.browse(id, false, w, cx),
+            (true, "r" | "[" | "]") if !b.external && b.link.is_some() && EMBEDDED => {
+                let action = match key {
+                    "[" if b.history.0 => Navigation::Back,
+                    "]" if b.history.1 => Navigation::Forward,
+                    "r" => Navigation::Refresh,
+                    _ => return false,
+                };
+                b.picking = false;
+                b.notice = None;
+                w.focus(&self.root, cx);
+                b.navigate(action);
+            }
+            (false, "escape") => {
+                if b.picking && !b.host.is_empty() {
+                    b.picking = false;
+                } else if b.popup.is_some() {
+                    b.popup = None;
+                } else if let Some(url) = &b.location {
+                    b.set_address(url.as_str(), w, cx);
+                } else {
+                    return false;
+                }
+                b.notice = None;
+                w.focus(&self.root, cx);
+            }
+            _ => return false,
+        }
+        cx.notify();
+        true
     }
 
     pub(super) fn tick_browsers(&mut self, w: &mut Window, cx: &mut Cx) {
@@ -303,32 +378,52 @@ impl Desktop {
                 continue;
             }
             #[cfg(any(target_os = "macos", windows))]
-            if let (Some(n), Some(link)) = (&b.native, &b.link) {
-                let (loaded, notice) = n.poll();
-                if let Some(raw) = loaded
-                    && let Some(url) = route::display_address(&link.engine, &link.remote, &raw)
+            if let (Some(n), Some(link)) = (&mut b.native, &b.link) {
+                let update = n.poll();
+                if b.loading != update.loading {
+                    b.loading = update.loading;
+                    cx.notify();
+                }
+                if let Some(history) = update.history
+                    && b.history != history
+                {
+                    b.history = history;
+                    cx.notify();
+                }
+                if let Some(raw) = update.location
+                    && let Some(url) =
+                        route::display_address(&link.engine, &link.remote, link.proxy, &raw)
                 {
                     b.failed = false;
+                    b.location = Some(url.clone());
+                    b.popup = None;
                     if !b.address.focus_handle(cx).is_focused(w) {
                         b.set_address(url.as_str(), w, cx);
                     }
                     b.notice = None;
                     cx.notify();
                 }
-                if let Some(notice) = notice {
+                if let Some(popup) = update.popup {
+                    b.popup = Some(popup);
+                    cx.notify();
+                }
+                if let Some(notice) = update.notice {
                     if matches!(notice, native::Notice::Timeout) {
-                        b.failed = true;
+                        b.failed = b.location.is_none();
+                        if let Some(current) = &b.location
+                            && !b.address.focus_handle(cx).is_focused(w)
+                        {
+                            b.set_address(current.as_str(), w, cx);
+                        }
                     }
                     b.notice = Some(match notice {
-                        native::Notice::Blocked => tr(
-                            zh,
-                            "已阻止弹窗或跨站跳转",
-                            "Popup or cross-site navigation blocked",
-                        ),
+                        native::Notice::Blocked => {
+                            tr(zh, "已阻止不受支持的跳转", "Unsupported navigation blocked")
+                        }
                         native::Notice::Timeout => tr(
                             zh,
-                            "未完成加载，请检查服务端口和证书",
-                            "Check service port and certificate",
+                            "加载未完成，请检查远端网络或网址",
+                            "Check the remote network or URL",
                         ),
                     });
                     cx.notify();
@@ -362,6 +457,7 @@ impl Desktop {
                         Ok(native) => b.native = Some(native),
                         Err(_) => {
                             b.external = true;
+                            b.loading = false;
                             b.notice = Some(tr(
                                 self.prefs.zh,
                                 "网页引擎不可用，可使用系统浏览器",

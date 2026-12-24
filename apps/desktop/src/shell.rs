@@ -333,6 +333,18 @@ impl Desktop {
             } else {
                 return;
             }
+        } else if let View::Browser(id) = self.view
+            && !m.alt
+            && !(cfg!(target_os = "macos") && m.shift)
+            && self.browser_key(
+                id,
+                &k.key,
+                m.platform || (!cfg!(target_os = "macos") && m.control),
+                w,
+                cx,
+            )
+        {
+            // Handled by the browser before shared workspace shortcuts.
         } else if cmd {
             match k.key.as_str() {
                 "k" if cfg!(target_os = "macos") && m.shift => {
@@ -677,7 +689,11 @@ impl Render for Desktop {
                     body = body.child(self.hosts(w, cx))
                 } else if self.side == Side::Browser {
                     if let Some(search) = &self.browser_search {
-                        body = body.child(self.browser_hosts(None, search, cx))
+                        body = body.child(self.browser_hosts(None, search, cx).with_animation(
+                            "browser-home",
+                            enter(190),
+                            |el, t| el.relative().left(px(12. * (1. - t))).opacity(t),
+                        ))
                     }
                 } else if self.side == Side::Dashboard {
                     body = body.child(self.dashboard_view(w, cx).with_animation(

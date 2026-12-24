@@ -501,11 +501,16 @@ impl Desktop {
                     continue;
                 };
                 let selected = self.view == view;
-                let label = self
-                    .records
-                    .iter()
-                    .find(|r| r.id == b.host)
-                    .map(|r| r.label())
+                let label = b
+                    .location
+                    .as_ref()
+                    .and_then(|url| url.host_str())
+                    .or_else(|| {
+                        self.records
+                            .iter()
+                            .find(|r| r.id == b.host)
+                            .map(|r| r.label())
+                    })
                     .unwrap_or_else(|| self.t("浏览器", "Browser"))
                     .to_owned();
                 tabs = tabs.child(
