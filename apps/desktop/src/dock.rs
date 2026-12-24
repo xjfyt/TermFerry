@@ -42,7 +42,7 @@ pub(super) struct Dock {
     sizes: [f32; 4],
     pub(super) preview: Option<Edge>,
 }
-const DEFAULT: [f32; 4] = [320., 345., 266., 266.];
+const DEFAULT: [f32; 4] = [320., 345., 306., 306.];
 impl Default for Dock {
     fn default() -> Self {
         Self {
@@ -118,6 +118,12 @@ impl Desktop {
             Tool::Monitor => self.t("资源监控", "Resources"),
             _ => self.t("会话工具", "Session tools"),
         };
+        let title = if matches!(tool, Tool::Directory | Tool::Monitor) {
+            let tab = &self.tabs[i];
+            format!("{} · {}", label, tab.panes[tab.active].name(self.prefs.zh))
+        } else {
+            label.to_owned()
+        };
         let mut header = row()
             .gap_0()
             .px_1()
@@ -142,7 +148,7 @@ impl Desktop {
                             .text_color(t.fg)
                             .truncate()
                             .text_size(px(12.))
-                            .child(label),
+                            .child(title),
                     )
                     .on_drag(MoveTool(tool, label), |d, _, _, cx| cx.new(|_| d.clone())),
             );
@@ -185,6 +191,11 @@ impl Desktop {
     }
 
     fn append_edge(&self, mut layout: Div, i: usize, edge: Edge, cx: &Cx) -> Div {
+        // Keep remote channels and list state while the picker uses the
+        // available space. The owner check still closes them on host change.
+        if self.pane_preview.is_some() {
+            return layout;
+        }
         let Some(tool) = self
             .tool
             .into_iter()

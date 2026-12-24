@@ -11,7 +11,6 @@ static SAMPLE_SLOTS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(
 pub(super) struct Monitor {
     session: ssh::Session,
     zh: bool,
-    pub(super) wide: bool,
     previous: Option<ResourceSample>,
     history: VecDeque<Metrics>,
     failure: Option<bool>,
@@ -33,7 +32,6 @@ impl Monitor {
         let mut panel = Self {
             session,
             zh,
-            wide: false,
             previous: None,
             history: VecDeque::new(),
             failure: None,
@@ -438,7 +436,13 @@ fn item(name: &'static str, value: String) -> Div {
 }
 
 fn tile() -> Div {
+    // This monitor can also appear in the narrow dashboard detail view.
+    // Let its actual container width choose one, two or three columns.
     col()
+        .flex_basis(relative(0.31))
+        .min_w(px(246.))
+        .max_w_full()
+        .flex_grow(1.)
         .flex_shrink_0()
         .rounded(px(12.))
         .bg(rgb(BG))
@@ -550,9 +554,11 @@ impl Render for Monitor {
             || "—".into(),
             |[a, b, c]| format!("{a:.2}   {b:.2}   {c:.2}"),
         );
-        let content = col()
+        let content = div()
+            .flex()
+            .flex_wrap()
+            .w_full()
             .flex_shrink_0()
-            .when(self.wide, |d| d.grid().grid_cols(3))
             .gap_2()
             .child(
                 card("CPU", pct(m.cpu_percent), ACCENT)

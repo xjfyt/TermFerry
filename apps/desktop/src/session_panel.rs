@@ -62,15 +62,10 @@ impl Desktop {
     pub(super) fn adjust_panels(&self, w: &Window, cx: &mut Cx) {
         for panel in &self.session_panels {
             let wide = self.dock.edge(panel.tool).wide() && w.viewport_size().width >= px(680.);
-            match &panel.body {
-                Body::Files(view, _) if view.read(cx).wide() != wide => {
-                    view.update(cx, |v, cx| v.set_wide(wide, cx))
-                }
-                Body::Resources(view) if view.read(cx).wide != wide => view.update(cx, |v, cx| {
-                    v.wide = wide;
-                    cx.notify();
-                }),
-                _ => {}
+            if let Body::Files(view, _) = &panel.body
+                && view.read(cx).wide() != wide
+            {
+                view.update(cx, |v, cx| v.set_wide(wide, cx));
             }
         }
     }

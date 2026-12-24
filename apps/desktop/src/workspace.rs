@@ -406,7 +406,6 @@ impl Desktop {
         }
         self.pane_preview = (self.pane_preview != Some(vertical)).then_some(vertical);
         self.tool = None;
-        self.session_panels.clear();
         self.zoomed = false;
         if self.pane_preview.is_some() {
             let hint = self.t("搜索其他主机", "Search other hosts");
@@ -473,7 +472,14 @@ impl Desktop {
                                     dock::Edge::Right
                                 },
                             );
-                            this.toggle_tool(tool, w, cx);
+                            if this.session_open(tool) {
+                                this.pane_preview = None;
+                                this.adjust_panels(w, cx);
+                                this.restore_focus(w, cx);
+                                cx.notify();
+                            } else {
+                                this.toggle_tool(tool, w, cx);
+                            }
                         })),
                 );
             }
@@ -642,10 +648,37 @@ impl Desktop {
         cx.notify();
     }
 
+    fn resize_split(
+        &mut self,
+        i: usize,
+        point: Point<Pixels>,
+        bounds: Bounds<Pixels>,
+        cx: &mut Cx,
+    ) {
+        let Some(tab) = self.tabs.get_mut(i) else {
+            return;
+        };
+        if tab.panes.len() != 2 {
+            return;
+        }
+        let pos = point - bounds.origin;
+        let f = if tab.vertical {
+            pos.y / bounds.size.height
+        } else {
+            pos.x / bounds.size.width
+        };
+        if f.is_finite() {
+            tab.fraction = f.clamp(0.16, 0.84);
+            cx.notify()
+        }
+    }
+
     pub(super) fn workspace(&self, i: usize, cx: &Cx) -> Div {
         let tab = &self.tabs[i];
         let t = self.tone(i);
         let divided = tab.panes.len() > 1 && !self.zoomed;
+        let measured = std::rc::Rc::new(std::cell::Cell::new(None));
+        let split_bounds = measured.clone();
         let mut panes = div()
             .id("workspace")
             .size_full()
@@ -655,21 +688,11 @@ impl Desktop {
             .min_w_0()
             .bg(t.bg)
             .on_drag_move(cx.listener(move |this, e: &DragMoveEvent<Resize>, _, cx| {
-                let Some(tab) = this.tabs.get_mut(i) else {
-                    return;
-                };
-                if tab.panes.len() != 2 {
-                    return;
-                }
-                let pos = e.event.position - e.bounds.origin;
-                let f = if tab.vertical {
-                    pos.y / e.bounds.size.height
-                } else {
-                    pos.x / e.bounds.size.width
-                };
-                if f.is_finite() {
-                    tab.fraction = f.clamp(0.16, 0.84);
-                    cx.notify()
+                this.resize_split(i, e.event.position, e.bounds, cx);
+            }))
+            .on_drop(cx.listener(move |this, _: &Resize, w, cx| {
+                if let Some(bounds) = split_bounds.get() {
+                    this.resize_split(i, w.mouse_position(), bounds, cx);
                 }
             }))
             .when(tab.vertical, |el| el.flex_col())
@@ -843,6 +866,7 @@ impl Desktop {
             );
         }
         let mut layout = div()
+            .on_children_prepainted(move |children, _, _| measured.set(children.first().copied()))
             .flex()
             .flex_1()
             .min_h_0()
