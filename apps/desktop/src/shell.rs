@@ -83,6 +83,9 @@ impl Desktop {
         self.host_menu = None;
         self.no_match = false;
         self.view = view;
+        if matches!(view, View::Browser(_)) {
+            self.scroll_tab(view);
+        }
         if let View::Connecting(id) = view {
             if self.attempt(id).is_none() {
                 self.view = View::Vault;
@@ -152,6 +155,7 @@ impl Desktop {
                     cx.notify()
                 }
             }
+            Event::Browser(rule) => this.new_browser(Some(rule), w, cx),
             Event::Forward(id) => this.toggle_forward(id, w, cx),
         })
         .detach();
@@ -375,6 +379,14 @@ impl Desktop {
                         s.select_all(w, cx)
                     })
                 }
+                "f" if self.view == View::Vault && self.side == Side::Browser => {
+                    if let Some(search) = &self.browser_search {
+                        search.update(cx, |f, cx| {
+                            f.focus(w, cx);
+                            f.select_all(w, cx)
+                        });
+                    }
+                }
                 "f" if self.view == View::Vault && self.side == Side::Dashboard => {
                     self.dashboard.search.update(cx, |f, cx| {
                         f.focus(w, cx);
@@ -392,7 +404,9 @@ impl Desktop {
                 "w" if e.is_held => {}
                 "w" if matches!(self.view, View::Connecting(_)) => self.cancel(w, cx),
                 "w" => {
-                    if let View::Terminal(i) = self.view {
+                    if let View::Browser(id) = self.view {
+                        self.close_browser(id, w, cx)
+                    } else if let View::Terminal(i) = self.view {
                         self.request_close(i, None, w, cx)
                     } else if self.view == View::Launcher {
                         self.leave_launcher(w, cx)
@@ -471,6 +485,7 @@ impl Desktop {
                 I::ArrowRightLeft,
                 self.t("端口转发", "Port Forwarding"),
             ),
+            (None, Side::Browser, I::Globe, self.t("浏览器", "Browser")),
             (
                 Some(Page::Snippets),
                 Side::Snippets,
@@ -546,6 +561,8 @@ impl Desktop {
                     .on_click(cx.listener(move |this, _, w, cx| {
                         if side == Side::Dashboard {
                             this.show_dashboard(w, cx)
+                        } else if side == Side::Browser {
+                            this.show_browser(w, cx)
                         } else if let Some(p) = page.as_ref() {
                             this.open(p.clone(), w, cx)
                         } else {
@@ -608,7 +625,9 @@ impl Render for Desktop {
         } else {
             self.view
         };
+        self.show_browser_surface(visible, w);
         let title = match visible {
+            View::Browser(_) => self.t("浏览器 — TermFerry", "Browser — TermFerry").into(),
             View::Settings => self.t("设置 — TermFerry", "Settings — TermFerry").into(),
             View::Terminal(i) => format!("{} — TermFerry", self.tabs[i].label(self.prefs.zh)),
             View::Connecting(id) => self
@@ -624,6 +643,7 @@ impl Render for Desktop {
             self.session_title = title;
         }
         let body = match visible {
+            View::Browser(id) => self.browser_view(id, cx).into_any_element(),
             View::Connecting(id) => self.connection_view(id, w, cx).into_any_element(),
             View::Launcher => self
                 .launcher(w, cx, false)
@@ -655,6 +675,10 @@ impl Render for Desktop {
                 let mut body = div().flex().size_full().child(self.side_bar(cx));
                 if self.side == Side::Hosts {
                     body = body.child(self.hosts(w, cx))
+                } else if self.side == Side::Browser {
+                    if let Some(search) = &self.browser_search {
+                        body = body.child(self.browser_hosts(None, search, cx))
+                    }
                 } else if self.side == Side::Dashboard {
                     body = body.child(self.dashboard_view(w, cx).with_animation(
                         "dashboard-enter",

@@ -496,6 +496,68 @@ impl Desktop {
             .overflow_x_scroll()
             .gap(px(5.));
         for view in views {
+            if let View::Browser(id) = view {
+                let Some(b) = self.browsers.iter().find(|b| b.id == id) else {
+                    continue;
+                };
+                let selected = self.view == view;
+                let label = self
+                    .records
+                    .iter()
+                    .find(|r| r.id == b.host)
+                    .map(|r| r.label())
+                    .unwrap_or_else(|| self.t("浏览器", "Browser"))
+                    .to_owned();
+                tabs = tabs.child(
+                    row()
+                        .id(("browser-tab", id))
+                        .role(Role::Button)
+                        .aria_label(label.clone())
+                        .h(px(30.))
+                        .w(px(width))
+                        .px_2()
+                        .gap(px(6.))
+                        .rounded(px(10.))
+                        .flex_shrink_0()
+                        .cursor_pointer()
+                        .bg(if selected {
+                            tone.selected
+                        } else {
+                            tone.surface
+                        })
+                        .text_color(if selected { tone.fg } else { tone.muted })
+                        .hover(move |s| s.bg(if selected { tone.selected } else { tone.hover }))
+                        .on_mouse_down(
+                            MouseButton::Middle,
+                            cx.listener(move |s, _, w, cx| s.close_browser(id, w, cx)),
+                        )
+                        .on_click(cx.listener(move |s, _, w, cx| s.select(view, w, cx)))
+                        .child(glyph(
+                            I::Globe,
+                            16.,
+                            if b.link.is_some() { MINT } else { ACCENT },
+                        ))
+                        .child(div().min_w_0().flex_1().truncate().child(label))
+                        .child(
+                            control(
+                                ("close-browser", id),
+                                I::X,
+                                self.t("关闭浏览器", "Close browser"),
+                                tone,
+                                false,
+                            )
+                            .size(px(21.))
+                            .rounded(px(7.))
+                            .on_click(cx.listener(
+                                move |s, _, w, cx| {
+                                    cx.stop_propagation();
+                                    s.close_browser(id, w, cx)
+                                },
+                            )),
+                        ),
+                );
+                continue;
+            }
             if let View::Connecting(id) = view {
                 let Some(p) = self.attempt(id) else { continue };
                 let selected = self.view == view;
@@ -866,13 +928,26 @@ impl Desktop {
     }
     // Network completion must not reshuffle tab positions or number shortcuts.
     pub(super) fn tab_views(&self) -> Vec<View> {
-        ordered_views(
+        let mut views = ordered_views(
             self.tabs.iter().map(|t| t.order),
             self.pending
                 .iter()
                 .filter(|p| p.file_panel().is_none())
                 .map(|p| (p.order, p.attempt)),
-        )
+        );
+        for b in &self.browsers {
+            if self.pending.iter().any(|p| p.browser() == Some(b.id)) {
+                continue;
+            }
+            let at = views.partition_point(|v| match *v {
+                View::Browser(id) => id < b.id,
+                View::Connecting(id) => self.attempt(id).is_some_and(|p| p.order < b.id),
+                View::Terminal(i) => self.tabs[i].order < b.id,
+                _ => false,
+            });
+            views.insert(at, View::Browser(b.id));
+        }
+        views
     }
     pub(super) fn tab_view(&self, index: usize) -> Option<View> {
         self.tab_views().get(index).copied()

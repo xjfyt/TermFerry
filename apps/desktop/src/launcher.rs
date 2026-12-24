@@ -9,6 +9,7 @@ enum Launch {
     Focus(EntityId),
     Local,
     Dashboard,
+    Browser,
     Page(Page),
     View(View),
 }
@@ -83,6 +84,7 @@ impl Desktop {
                 let aliases = match &action {
                     Launch::View(View::Settings) => "settings account synchronization 账户 同步",
                     Launch::Page(Page::KnownHosts) => "known hosts 已知主机 指纹",
+                    Launch::Browser => "http https web browser 浏览器 网页",
                     Launch::Dashboard => "monitor monitoring 服务器 监控",
                     Launch::Page(Page::Keys) => "identity identities key 密钥",
                     Launch::Page(Page::Host(None)) => "add server 添加 服务器",
@@ -149,6 +151,7 @@ impl Desktop {
                 shortcut("⌘ P", "Ctrl Shift P"),
                 Launch::Page(Page::Forwards),
             );
+            command("浏览器", "Browser", I::Globe, "", Launch::Browser);
             command(
                 "主机指纹",
                 "Host fingerprints",
@@ -376,6 +379,7 @@ impl Desktop {
                     self.select(View::Terminal(index), w, cx);
                 }
             }
+            Launch::Browser => self.show_browser(w, cx),
             Launch::Dashboard => self.show_dashboard(w, cx),
             Launch::Local => self.spawn_local(Placement::New, w, cx),
             Launch::Page(page) => self.open(page.clone(), w, cx),

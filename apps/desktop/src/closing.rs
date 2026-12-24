@@ -163,7 +163,8 @@ impl Desktop {
             let files = self.files.read(cx);
             state.transfers = files.transfer_count();
             state.operation = files.has_file_operation();
-            state.tunnels = self.tunnels.values().filter(|t| !t.is_finished()).count();
+            state.tunnels = self.tunnels.values().filter(|t| !t.is_finished()).count()
+                + self.browsers.iter().filter(|b| b.link.is_some()).count();
             state.monitors = self.dashboard.count();
             state.pending = self.pending.iter().filter(|p| p.error.is_none()).count();
             state.dirty = self

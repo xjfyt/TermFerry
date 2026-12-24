@@ -7,6 +7,7 @@ pub(super) enum Placement {
     Files(FilePanel),
     Monitor,
     Forward(String, Forward),
+    Browser(usize, Box<url::Url>, bool),
     Split(usize, bool),
     Replace(usize, usize),
 }

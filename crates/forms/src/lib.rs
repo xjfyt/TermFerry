@@ -31,6 +31,7 @@ pub enum Event {
     Connect(String),
     Paste(String),
     Forward(String),
+    Browser(String),
 }
 
 impl EventEmitter<Event> for Panel {}

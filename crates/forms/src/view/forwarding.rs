@@ -120,6 +120,15 @@ impl Panel {
         } else {
             head = head.child(hint(self.t("运行中", "Active")).text_color(rgb(SUCCESS)));
         }
+        if f.kind == ForwardKind::Local && via.is_some() {
+            head = head.child(action(
+                "browse",
+                I::Globe,
+                self.t("在浏览器中预览", "Preview in browser"),
+                Action::Emit(Event::Browser(id.clone())),
+                SKY,
+            ));
+        }
         head = head.child(
             action(
                 "toggle",

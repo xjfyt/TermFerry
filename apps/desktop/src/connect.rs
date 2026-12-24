@@ -20,6 +20,7 @@ enum Connected {
     Files(FilePanel, ssh::Session),
     Monitor(ssh::Session),
     Tunnel(String, ssh::Tunnel, ssh::Session),
+    Browser(usize, Box<browser::Link>, bool),
 }
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Trust {
@@ -69,7 +70,7 @@ struct Prompt {
 pub(super) struct Pending {
     pub(super) host: Host,
     jump: Option<Host>,
-    id: String,
+    pub(super) id: String,
     target: Placement,
     worker: JoinHandle<()>,
     background_monitor: bool,
@@ -116,6 +117,14 @@ impl Prompt {
 }
 
 impl Pending {
+    pub(super) fn browser(&self) -> Option<usize> {
+        if let Placement::Browser(id, ..) = self.target {
+            Some(id)
+        } else {
+            None
+        }
+    }
+
     pub(super) fn file_panel(&self) -> Option<FilePanel> {
         match self.target {
             Placement::Files(side) => Some(side),
@@ -468,6 +477,14 @@ impl Request {
         match self.target {
             Placement::Monitor => Ok(Connected::Monitor(session)),
             Placement::Files(side) => Ok(Connected::Files(side, session)),
+            Placement::Browser(id, url, external) => {
+                let _ = tx.send(Update::Stage(Stage {
+                    phase: Phase::Forward,
+                    is_jump: false,
+                }));
+                let link = browser::Link::open(&session, *url, external).await?;
+                Ok(Connected::Browser(id, Box::new(link), external))
+            }
             Placement::Forward(id, rule) => {
                 let _ = tx.send(Update::Stage(Stage {
                     phase: Phase::Forward,
@@ -578,6 +595,7 @@ impl Desktop {
                 && match (&p.target, &target) {
                     (Placement::Files(a), Placement::Files(b)) => a == b,
                     (Placement::Monitor, Placement::Monitor) => p.id == id,
+                    (Placement::Browser(a, ..), Placement::Browser(b, ..)) => a == b,
                     (Placement::Forward(a, _), Placement::Forward(b, _)) => a == b,
                     _ => false,
                 }
@@ -661,7 +679,11 @@ impl Desktop {
         };
         self.pending.push(Pending {
             attempt,
-            order: attempt,
+            order: if let Placement::Browser(id, ..) = target {
+                id
+            } else {
+                attempt
+            },
             anchor,
             origin: self.view,
             origin_side: self.side,
@@ -822,6 +844,11 @@ impl Desktop {
 
     fn return_from_attempt(&mut self, p: &Pending, w: &mut Window, cx: &mut Cx) {
         if self.view != View::Connecting(p.attempt) {
+            return;
+        }
+        if let Some(id) = p.browser() {
+            self.view = View::Browser(id);
+            self.restore_focus(w, cx);
             return;
         }
         if self.settings.is_some()
@@ -1173,6 +1200,9 @@ impl Desktop {
                                 self.last_tab = idx;
                             }
                         }
+                    }
+                    Ok(Connected::Browser(id, link, external)) => {
+                        self.browser_ready(id, &p, *link, external, w, cx);
                     }
                     Ok(Connected::Monitor(session)) => {
                         self.detect_remote_os(&p.host, &session);

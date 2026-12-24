@@ -20,6 +20,7 @@ use termferry_vault::Store;
 use tokio::task::JoinHandle;
 
 mod app_menu;
+mod browser;
 mod chrome;
 mod closing;
 mod connect;
@@ -95,6 +96,7 @@ enum View {
     Settings,
     Terminal(usize),
     Connecting(usize),
+    Browser(usize),
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -103,6 +105,7 @@ enum Side {
     Dashboard,
     Keys,
     Forwards,
+    Browser,
     Snippets,
     Known,
     Logs,
@@ -125,6 +128,8 @@ struct Desktop {
     prefs: termferry_settings::Preferences,
     view: View,
     side: Side,
+    browsers: Vec<browser::Tab>,
+    browser_search: Option<Field>,
     dashboard: dashboard::Dashboard,
     files: Entity<Files>,
     settings: Option<Entity<Settings>>,
@@ -397,6 +402,8 @@ impl Desktop {
             records: vec![],
             view: View::Vault,
             side: Side::Hosts,
+            browsers: Vec::new(),
+            browser_search: None,
             settings: None,
             settings_return: None,
             panel: None,
@@ -453,6 +460,7 @@ impl Desktop {
                 self.restore_focus(w, cx);
             }
         }
+        self.tick_browsers(w, cx);
         let previous = self.tunnels.len();
         self.tunnels.retain(|_, t| !t.is_finished());
         if previous != self.tunnels.len() {
