@@ -154,7 +154,8 @@ impl Files {
             if index > 0 {
                 bar = bar
                     .child(
-                        div()
+                        row()
+                            .gap_1()
                             .id(("crumb", index))
                             .min_w_0()
                             .max_w(px(if compact { 66. } else { 102. }))
@@ -162,11 +163,11 @@ impl Files {
                             .py_1()
                             .rounded(px(6.))
                             .cursor_pointer()
-                            .text_color(rgb(MUTED))
+                            .text_color(rgb(TEXT))
                             .hover(|s| s.bg(rgb(RAISED)).text_color(rgb(TEXT)))
                             .active(|s| s.bg(rgb(SELECTED)))
-                            .truncate()
-                            .child(label)
+                            .child(icons::folder(16.))
+                            .child(div().truncate().child(label))
                             .on_click(cx.listener(move |this, _, w, cx| {
                                 cx.stop_propagation();
                                 this.load(side, path.clone(), false, w, cx);
@@ -174,7 +175,14 @@ impl Files {
                     )
                     .child(tinted(I::ChevronRight, MUTED, 12.));
             } else {
-                bar = bar.child(div().min_w(px(32.)).px_1().truncate().child(label));
+                bar = bar.child(
+                    row()
+                        .gap_1()
+                        .min_w(px(44.))
+                        .px_1()
+                        .child(icons::folder(16.))
+                        .child(div().truncate().child(label)),
+                );
             }
         }
         bar.into_any_element()
@@ -309,7 +317,7 @@ impl Files {
             .child(tinted(I::ChevronDown, MUTED, 14.));
         let title = row()
             .gap_1()
-            .h(px(38.))
+            .h(px(44.))
             .child(title)
             .when(!compact || !self.view.search[side as usize], |el| {
                 el.child(div().flex_1())
@@ -322,12 +330,17 @@ impl Files {
                     }),
                 ),
             );
-        let mut head = col().flex_shrink_0().px_3().py_1().child(title);
+        let mut head = col()
+            .flex_shrink_0()
+            .bg(rgb(PANEL))
+            .px_3()
+            .py_2()
+            .child(title);
         let folder = pane.listing.path.clone();
         head = head.child(
             row()
                 .gap(px(2.))
-                .h(px(33.))
+                .h(px(39.))
                 .child(self.history_button(side, false, cx))
                 .child(self.history_button(side, true, cx))
                 .child(self.breadcrumbs(side, compact, cx))

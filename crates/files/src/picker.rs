@@ -6,6 +6,7 @@ use termferry_model::{Host, Record, RecordData};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Stage {
+    Welcome,
     Select,
     Connecting,
     Files,
@@ -117,7 +118,7 @@ impl HostPicker {
         })
         .detach();
         Self {
-            stage: Stage::Select,
+            stage: Stage::Welcome,
             catalog: Arc::default(),
             group: None,
             search,

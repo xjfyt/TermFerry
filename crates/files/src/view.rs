@@ -1,7 +1,10 @@
 use super::*;
 
+mod details;
 pub(crate) mod directory;
 mod host_picker;
+mod icons;
+use details::*;
 mod menu;
 mod navigation;
 
@@ -150,10 +153,6 @@ pub fn size(n: u64) -> String {
     }
 }
 
-fn date_width(compact: bool) -> f32 {
-    if compact { 58. } else { 112. }
-}
-
 fn modified(ns: u64) -> String {
     if ns == 0 {
         return "—".into();
@@ -161,7 +160,7 @@ fn modified(ns: u64) -> String {
     chrono::DateTime::from_timestamp((ns / 1_000_000_000) as i64, 0)
         .map(|dt| {
             dt.with_timezone(&chrono::Local)
-                .format("%y-%m-%d %H:%M")
+                .format("%Y-%m-%d %H:%M")
                 .to_string()
         })
         .unwrap_or_default()
@@ -208,6 +207,7 @@ impl Files {
         side: Panel,
         i: usize,
         compact: bool,
+        w: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let pane = self.pane(side);
@@ -224,34 +224,27 @@ impl Files {
             serial,
             folder: pane.listing.path.clone(),
         };
-        let (shape, tint) = match meta.kind {
-            Kind::Dir => (I::Folder, AMBER),
-            Kind::File => (I::File, BLUE),
-            Kind::Link => (I::ExternalLink, MUTED),
-            Kind::Other => (I::Ban, MUTED),
-        };
         let enabled = matches!(meta.kind, Kind::File | Kind::Dir);
-        let amount = match meta.kind {
-            Kind::File => size(meta.size),
-            Kind::Link => self.tr("链接", "Link").into(),
-            _ => "—".into(),
+        let amount = if meta.kind == Kind::File {
+            size(meta.size)
+        } else {
+            "—".into()
         };
         let timestamp = modified(meta.modified);
-        let mode = meta
-            .mode
-            .map(|bits| format!("   ·   {:04o}", bits & 0o7777))
-            .unwrap_or_default();
+        let mode = permissions(meta.kind, meta.mode, entry.marker);
+        let kind = kind_name(entry, self.zh);
         let selected = pane.selected == Some(i);
         let detail_color = if selected { TEXT } else { MUTED };
         row()
             .id(("file", i))
             .group("file-row")
+            .when(compact, |s| s.gap_1().px_1())
             .tooltip(hint(format!(
-                "{name}   ·   {amount}   ·   {timestamp}{mode}"
+                "{name}   ·   {kind}   ·   {amount}   ·   {timestamp}   ·   {mode}"
             )))
             .w_full()
-            .h(px(36.))
-            .px_2()
+            .h(px(ROW_HEIGHT))
+            .when(!compact, |s| s.px_3())
             .rounded(px(9.))
             .when(selected, |s| {
                 s.bg(rgb(SELECTED)).font_weight(FontWeight::MEDIUM)
@@ -284,29 +277,21 @@ impl Files {
                         cx.notify();
                     }))
             })
-            .child(tinted(shape, tint, 16.))
-            .child(div().min_w_0().flex_1().truncate().child(name))
-            .child(
-                muted()
-                    .text_color(rgb(detail_color))
-                    .w(px(78.))
-                    .text_right()
-                    .child(amount),
-            )
-            .child(
-                muted()
-                    .text_color(rgb(detail_color))
-                    .w(px(date_width(compact)))
-                    .text_right()
-                    .child(if compact {
-                        timestamp
-                            .split_once(' ')
-                            .map(|(date, _)| date.to_owned())
-                            .unwrap_or(timestamp)
-                    } else {
-                        timestamp
-                    }),
-            )
+            .child(icons::entry(&name, meta.kind, w, cx))
+            .child(name_cell(name, mode))
+            .child(detail_cell(
+                date_width(compact),
+                if compact {
+                    timestamp.split_whitespace().next().unwrap_or("—").into()
+                } else {
+                    timestamp
+                },
+                detail_color,
+            ))
+            .child(detail_cell(size_width(compact), amount, detail_color))
+            .when(!compact, |r| {
+                r.child(detail_cell(KIND_WIDTH, kind, detail_color))
+            })
             .child(div().w(px(24.)).flex_shrink_0().when(enabled, |cell| {
                 cell.child(
                     tool(
@@ -335,6 +320,30 @@ impl Files {
             .into_any_element()
     }
 
+    // Navigation only. This row never enters the action or transfer index.
+    fn parent_row(&self, side: Panel, compact: bool, cx: &mut Context<Self>) -> Stateful<Div> {
+        let pane = self.pane(side);
+        let serial = pane.serial;
+        let path = pane.kind().parent(&pane.listing.path);
+        row()
+            .id("parent-directory")
+            .w_full()
+            .h(px(ROW_HEIGHT))
+            .flex_shrink_0()
+            .px_3()
+            .when(compact, |s| s.px_1().gap_1())
+            .cursor_pointer()
+            .rounded(px(9.))
+            .hover(|s| s.bg(rgb(PANEL)))
+            .child(icons::folder(20.))
+            .child("..")
+            .on_click(cx.listener(move |this, _, w, cx| {
+                if this.pane(side).serial == serial {
+                    this.load(side, path.clone(), false, w, cx);
+                }
+            }))
+    }
+
     fn render_list(&self, side: Panel, compact: bool, cx: &mut Context<Self>) -> AnyElement {
         let pane = self.pane(side);
         let filter = pane.filter.read(cx).value().to_lowercase();
@@ -348,51 +357,58 @@ impl Files {
                 .then_some(i)
             })
             .collect::<Vec<_>>();
-        if pane.sort != Sort::Name {
-            matches.sort_by_key(|&i| {
-                let meta = entries[i].meta;
-                if pane.sort == Sort::Modified {
-                    meta.modified
-                } else {
-                    meta.size
-                }
-            });
+        match pane.sort {
+            Sort::Name => (),
+            Sort::Kind => matches.sort_by_cached_key(|&i| kind_name(&entries[i], self.zh)),
+            Sort::Modified => matches.sort_by_key(|&i| entries[i].meta.modified),
+            Sort::Size => matches.sort_by_key(|&i| entries[i].meta.size),
         }
         if pane.reverse {
             matches.reverse();
         }
         let count = matches.len();
         let mut headings = row()
-            .px_3()
+            .px_4()
+            .when(compact, |s| s.gap_1().px_2())
             .text_size(px(12.))
-            .text_color(rgb(MUTED))
-            .mb_1()
+            .font_weight(FontWeight::SEMIBOLD)
+            .text_color(rgb(TEXT))
             .border_b_1()
             .border_color(rgb(BORDER))
-            .h(px(31.))
+            .h(px(44.))
             .flex_shrink_0();
         for (sort, name, width) in [
             (Sort::Name, self.tr("名称", "Name"), 0.),
-            (Sort::Size, self.tr("大小", "Size"), 78.),
             (
                 Sort::Modified,
                 if compact {
                     self.tr("日期", "Date")
                 } else {
-                    self.tr("修改时间", "Modified")
+                    self.tr("修改时间", "Date Modified")
                 },
                 date_width(compact),
             ),
+            (Sort::Size, self.tr("大小", "Size"), size_width(compact)),
+            (Sort::Kind, self.tr("类型", "Kind"), KIND_WIDTH),
         ] {
+            if compact && sort == Sort::Kind {
+                continue;
+            }
             let heading = row()
                 .id(("sort", sort as usize))
-                .h(px(26.))
-                .rounded(px(7.))
+                .h_full()
+                .gap_1()
                 .cursor_pointer()
                 .hover(|s| s.bg(rgb(RAISED)).text_color(rgb(TEXT)))
                 .active(|s| s.bg(rgb(SELECTED)).relative().top(px(1.)).opacity(0.84))
                 .when(width == 0., |s| s.flex_1())
-                .when(width > 0., |s| s.w(px(width)).justify_end())
+                .when(width > 0., |s| {
+                    s.w(px(width))
+                        .flex_shrink_0()
+                        .border_l_1()
+                        .border_color(rgb(BORDER))
+                        .pl_2()
+                })
                 .child(name)
                 .when(sort == Sort::Name && !compact, |s| {
                     s.child(muted().child(count.to_string()))
@@ -416,6 +432,8 @@ impl Files {
                 }));
             headings = headings.child(heading);
         }
+        let parent = pane.kind().parent(&pane.listing.path);
+        let up = usize::from(filter.is_empty() && pane.ready() && parent != pane.listing.path);
         let list = if count == 0 {
             let msg = if pane.loading {
                 self.tr("读取目录中…", "Loading…")
@@ -446,11 +464,15 @@ impl Files {
         } else {
             uniform_list(
                 ("entries", pane.serial),
-                count,
-                cx.processor(move |this, range: Range<usize>, _, cx| {
+                count + up,
+                cx.processor(move |this, range: Range<usize>, w, cx| {
                     range
-                        .filter_map(|idx| matches.get(idx))
-                        .map(|&i| this.render_entry(side, i, compact, cx))
+                        .map(|idx| {
+                            if idx < up {
+                                return this.parent_row(side, compact, cx).into_any_element();
+                            }
+                            this.render_entry(side, matches[idx - up], compact, w, cx)
+                        })
                         .collect()
                 }),
             )
@@ -462,6 +484,9 @@ impl Files {
         col()
             .flex_1()
             .child(headings)
+            .when(count == 0 && up > 0, |c| {
+                c.child(div().px_1().child(self.parent_row(side, compact, cx)))
+            })
             .child(enter(
                 ("directory", pane.serial * 2 + usize::from(pane.loading)),
                 div().flex_1().min_h_0().px_1().child(list),
@@ -838,7 +863,12 @@ impl Render for Files {
                         this.view.fraction = Some(value.clamp(min, 1. - min));
                         cx.notify();
                     }))
-                    .child(self.render_pane(Panel::Left, width * f < px(430.), cx))
+                    .on_drop(cx.listener(|this, _: &Divider, w, cx| {
+                        let width = w.viewport_size().width.max(px(1.));
+                        this.view.fraction = Some(w.mouse_position().x / width);
+                        cx.notify();
+                    }))
+                    .child(self.render_pane(Panel::Left, width * f < px(540.), cx))
                     .child(
                         div()
                             .id("sftp-divider")
@@ -859,7 +889,7 @@ impl Render for Files {
                             }))
                             .child(div().w(px(1.)).h_full().bg(rgb(BORDER))),
                     )
-                    .child(self.render_pane(Panel::Right, width * (1. - f) < px(430.), cx)),
+                    .child(self.render_pane(Panel::Right, width * (1. - f) < px(540.), cx)),
             )
             .when(status, |bar| {
                 bar.child(enter(

@@ -90,6 +90,10 @@ impl Files {
     ) -> bool {
         let pane = self.pane(side);
         let picker = &pane.picker;
+        if picker.stage == Stage::Welcome && key == "f" && self.can_switch_host(side) {
+            self.select_host(side, w, cx);
+            return true;
+        }
         if picker.stage == Stage::Connecting && key == "escape" {
             cx.emit(Event::Cancel(side));
             return true;
@@ -115,6 +119,59 @@ impl Files {
     pub(super) fn render_picker(&self, side: Panel, cx: &mut Context<Self>) -> AnyElement {
         let pane = self.pane(side);
         let picker = &pane.picker;
+        if picker.stage == Stage::Welcome {
+            return col()
+                .size_full()
+                .items_center()
+                .justify_center()
+                .gap_4()
+                .px_4()
+                .child(
+                    row()
+                        .size(px(60.))
+                        .justify_center()
+                        .rounded(px(15.))
+                        .bg(rgb(PANEL))
+                        .border_1()
+                        .border_color(rgb(BORDER))
+                        .child(tinted(I::Folder, TEXT, 24.)),
+                )
+                .child(
+                    div()
+                        .mt_3()
+                        .text_size(px(18.))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(self.tr("连接主机", "Connect to host")),
+                )
+                .child(
+                    div()
+                        .max_w(px(262.))
+                        .text_center()
+                        .text_color(rgb(MUTED))
+                        .text_size(px(14.))
+                        .line_height(px(21.))
+                        .child(self.tr(
+                            "选择已保存的主机，用 SFTP 管理文件。",
+                            "Choose a saved host to manage its files over SFTP.",
+                        )),
+                )
+                .child(
+                    button_base(
+                        "select-host",
+                        I::Server,
+                        self.tr("选择主机", "Select host"),
+                        TEXT,
+                    )
+                    .cursor_pointer()
+                    .mt_1()
+                    .h(px(36.))
+                    .px_4()
+                    .bg(rgb(RAISED))
+                    .hover(|s| s.bg(rgb(SELECTED)))
+                    .on_click(cx.listener(move |this, _, w, cx| this.select_host(side, w, cx))),
+                )
+                .into_any_element();
+        }
         if picker.stage == Stage::Connecting {
             return enter(
                 "sftp-opening",

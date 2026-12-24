@@ -5,10 +5,12 @@ fn main() {
         "macos" => {
             build
                 .file("native/drag_macos.m")
+                .file("native/icon_macos.m")
                 .flag("-fobjc-arc")
                 .flag("-fblocks")
                 .compile("tf_drag");
             println!("cargo:rustc-link-lib=framework=AppKit");
+            println!("cargo:rustc-link-lib=framework=UniformTypeIdentifiers");
         }
         "windows" => {
             build
@@ -16,8 +18,9 @@ fn main() {
                 .std("c++17")
                 .flag_if_supported("/EHsc")
                 .file("native/drag_windows.cpp")
+                .file("native/icon_windows.cpp")
                 .compile("tf_drag");
-            for lib in ["ole32", "shell32", "uuid", "user32"] {
+            for lib in ["ole32", "shell32", "uuid", "user32", "gdi32"] {
                 println!("cargo:rustc-link-lib={lib}");
             }
         }

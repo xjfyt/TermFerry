@@ -166,8 +166,33 @@ pub async fn remote_stat(sftp: &SftpSession, path: &str) -> Result<Option<Stamp>
     }
 }
 
+#[cfg(target_os = "macos")]
+fn mode_marker(path: &Path) -> Option<char> {
+    unsafe extern "C" {
+        fn tf_mode_marker(path: *const std::ffi::c_char) -> std::ffi::c_int;
+    }
+    let path = std::ffi::CString::new(path.as_os_str().as_encoded_bytes()).ok()?;
+    // SAFETY: the path is NUL terminated and only borrowed during this call.
+    let code = unsafe { tf_mode_marker(path.as_ptr()) };
+    char::from_u32(code as u32).filter(|c| matches!(c, '@' | '+'))
+}
+
+async fn local_details(
+    path: std::path::PathBuf,
+) -> std::io::Result<(std::fs::Metadata, Option<char>)> {
+    #[cfg(target_os = "macos")]
+    return tokio::task::spawn_blocking(move || {
+        let meta = std::fs::symlink_metadata(&path)?;
+        Ok((meta, mode_marker(&path)))
+    })
+    .await?;
+    #[cfg(not(target_os = "macos"))]
+    Ok((fs::symlink_metadata(path).await?, None))
+}
+
 #[derive(Clone, Debug)]
 pub struct Entry {
+    pub marker: Option<char>,
     pub hidden: bool,
     pub name: String,
     pub meta: Stamp,
@@ -194,6 +219,7 @@ pub async fn list(sftp: Option<&SftpSession>, path: String) -> Result<Listing> {
                 && safe_name(name)
             {
                 entries.push(Entry {
+                    marker: None,
                     name: name.into(),
                     hidden: name.starts_with('.'),
                     meta: f.metadata().into(),
@@ -210,10 +236,11 @@ pub async fn list(sftp: Option<&SftpSession>, path: String) -> Result<Listing> {
             let name = f.file_name();
             if let Some(name) = name.to_str()
                 && safe_name(name)
-                && let Ok(meta) = fs::symlink_metadata(f.path()).await
+                && let Ok((meta, marker)) = local_details(f.path()).await
             {
                 entries.push(Entry {
                     name: name.into(),
+                    marker,
                     hidden: name.starts_with('.') || {
                         #[cfg(windows)]
                         {

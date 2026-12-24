@@ -349,7 +349,7 @@ impl Directory {
             .cursor_pointer()
             .bg(rgb(BG))
             .hover(|s| s.bg(rgb(RAISED)))
-            .child(tinted(I::FolderOpen, AMBER, 15.))
+            .child(icons::folder(17.))
             .child(
                 div()
                     .truncate()
@@ -374,7 +374,7 @@ impl Directory {
             .into_any_element()
     }
 
-    fn entry(&self, i: usize, cx: &mut Context<Self>) -> AnyElement {
+    fn entry(&self, i: usize, w: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let Content::Ready(listing, visible) = &self.content else {
             return div().into_any_element();
         };
@@ -393,36 +393,48 @@ impl Directory {
         };
         let serial = self.route.serial;
         let folder = entry.meta.kind == Kind::Dir;
-        let (glyph, tint, action, label) = if folder {
-            (
-                I::Folder,
-                AMBER,
-                I::ChevronRight,
-                self.tr("打开目录", "Open folder"),
-            )
+        let (action, label) = if folder {
+            (I::ChevronRight, self.tr("打开目录", "Open folder"))
         } else {
-            let glyph = if entry.meta.kind == Kind::Link {
-                I::ExternalLink
-            } else {
-                I::File
-            };
-            (glyph, BLUE, I::Copy, self.tr("复制路径", "Copy path"))
+            (I::Copy, self.tr("复制路径", "Copy path"))
+        };
+        let meta = entry.meta;
+        let mode = permissions(meta.kind, meta.mode, entry.marker);
+        let timestamp = modified(meta.modified);
+        let kind = kind_name(entry, self.zh);
+        let amount = if meta.kind == Kind::File {
+            size(meta.size)
+        } else {
+            "—".into()
+        };
+        let detail = if self.wide {
+            mode.clone()
+        } else {
+            format!("{mode}   ·   {timestamp}")
         };
         row()
             .id(("file", index))
             .w_full()
-            .h(px(32.))
+            .h(px(ROW_HEIGHT))
             .px_2()
             .rounded(px(8.))
             .cursor_pointer()
             .hover(|s| s.bg(rgb(RAISED)))
             .active(|s| s.bg(rgb(SELECTED)))
-            .tooltip(hint(format!("{label} · {path}")))
-            .child(tinted(glyph, tint, 15.))
-            .child(div().flex_1().truncate().child(entry.name.clone()))
-            .when(entry.meta.kind == Kind::File, |el| {
-                el.child(muted().child(size(entry.meta.size)))
+            .tooltip(hint(format!(
+                "{label} · {path} · {mode} · {timestamp} · {kind}"
+            )))
+            .child(icons::entry(&entry.name, meta.kind, w, cx))
+            .child(name_cell(entry.name.clone(), detail))
+            .when(self.wide, |r| {
+                r.child(detail_cell(date_width(false), timestamp, MUTED))
             })
+            .child(detail_cell(
+                if self.wide { SIZE_WIDTH } else { 72. },
+                amount,
+                MUTED,
+            ))
+            .when(self.wide, |r| r.child(detail_cell(KIND_WIDTH, kind, MUTED)))
             .child(tinted(action, MUTED, 13.))
             .on_click(cx.listener(move |this, _, _, cx| {
                 if this.route.serial != serial {
@@ -454,8 +466,8 @@ impl Directory {
                     return uniform_list(
                         ("sidebar-entries", self.route.serial),
                         count,
-                        cx.processor(move |this, range: Range<usize>, _, cx| {
-                            range.map(|i| this.entry(i, cx)).collect()
+                        cx.processor(move |this, range: Range<usize>, w, cx| {
+                            range.map(|i| this.entry(i, w, cx)).collect()
                         }),
                     )
                     .size_full()

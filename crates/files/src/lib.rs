@@ -67,6 +67,7 @@ enum Sort {
     Name,
     Size,
     Modified,
+    Kind,
 }
 
 impl Pane {
