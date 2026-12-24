@@ -181,6 +181,10 @@ TF-10 [SSH 连接页](../04-modules/02-terminal.md)与 [SFTP](../04-modules/05-f
 
 锁定依赖构建桌面端通过，5 个变更包通过 Clippy。桌面、模型、设置、表单、图标、文件和 SSH 共 95 项常规测试通过。另用临时密钥单独运行只读 SFTP 联调用例通过。本次仅验证 macOS 源码构建，未打包、安装或发布。Windows 与 Linux 待按[桌面清单](../05-maintenance/02-desktop-checklist.md)复核。
 
+### 16、终端目录跟随
+
+TF-10 [目录观察器](../04-modules/02-terminal.md)兼容常见提示符，保留结构化报告优先级。终端和文件包测试通过，覆盖带颜色、中文路径、失败跳转及备用屏幕。
+
 ---
 
 [文档中心](../README.md)

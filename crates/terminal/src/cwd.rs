@@ -1,4 +1,4 @@
-//! Passive observer of SSH output. Never interpret prompt text or send probes.
+//! Passive observer of SSH output. Prefer structured reports. Never send probes.
 //! Any program on the PTY can emit these sequences, including a nested shell.
 const OSC7: &[u8] = b"7;";
 const ITERM: &[u8] = b"1337;CurrentDir=";
@@ -10,6 +10,7 @@ const MAX_REPORT: usize = MAX_PATH * 3 + 512;
 pub(super) struct Tracker {
     pub(super) path: Option<String>,
     pub(super) revision: u64,
+    explicit: bool,
     state: State,
     report: Vec<u8>,
 }
@@ -79,13 +80,74 @@ impl Tracker {
     }
 
     fn finish(&mut self) {
-        if let Some(path) = parse_report(&self.report)
-            && self.path.as_ref() != Some(&path)
+        if let Some(path) = parse_report(&self.report) {
+            self.explicit = true;
+            self.set(path);
+        }
+    }
+
+    // Read the completed prompt from the rendered grid, after ANSI, edits
+    // and split UTF-8 have been applied. Never guess from typed commands.
+    pub(super) fn observe_prompt(&mut self, term: &super::Term<super::Responses>) {
+        use super::{Column, Dimensions, GridPoint, TermMode};
+        use alacritty_terminal::term::cell::Flags;
+        if self.explicit || term.mode().contains(TermMode::ALT_SCREEN) {
+            return;
+        }
+        let grid = term.grid();
+        let mut end = grid.cursor.point;
+        if end.column.0 < 2 || grid[end].c != ' ' {
+            return;
+        }
+        end.column.0 -= 1;
+        if grid[end].c != ' ' {
+            return;
+        }
+        end.column.0 -= 1;
+        if !matches!(grid[end].c, '#' | '$' | '%') {
+            return;
+        }
+        let mut first = end.line;
+        while first > grid.topmost_line()
+            && grid[first - 1i32][grid.last_column()]
+                .flags
+                .contains(Flags::WRAPLINE)
         {
+            first -= 1i32;
+            if (end.line - first).0 as usize * grid.columns() > MAX_PATH + 512 {
+                return;
+            }
+        }
+        let line = term.bounds_to_string(GridPoint::new(first, Column(0)), end);
+        if let Some(path) = prompt_path(&line) {
+            self.set(path.to_owned());
+        }
+    }
+
+    fn set(&mut self, path: String) {
+        if self.path.as_ref() != Some(&path) {
             self.path = Some(path);
             self.revision = self.revision.saturating_add(1);
         }
     }
+}
+
+fn prompt_path(line: &str) -> Option<&str> {
+    let line = line.strip_suffix(['#', '$', '%'])?;
+    let line = line
+        .strip_suffix(']')
+        .and_then(|s| s.strip_prefix('['))
+        .unwrap_or(line);
+    let (login, path) = line.split_once(':').or_else(|| line.split_once(' '))?;
+    let (user, host) = login.split_once('@')?;
+    if [user, host]
+        .iter()
+        .any(|s| s.is_empty() || !s.chars().all(|c| c.is_alphanumeric() || "._-".contains(c)))
+    {
+        return None;
+    }
+    let absolute = path.strip_prefix('~').unwrap_or(path);
+    (path == "~" || valid_absolute(absolute)).then_some(path)
 }
 
 fn parse_report(report: &[u8]) -> Option<String> {
@@ -100,17 +162,17 @@ fn parse_report(report: &[u8]) -> Option<String> {
             value.to_owned()
         }
     };
-    if path.len() > MAX_PATH
+    valid_absolute(&path).then_some(path)
+}
+
+fn valid_absolute(path: &str) -> bool {
+    !(path.len() > MAX_PATH
         || !path.starts_with('/')
         || path.starts_with("//")
         || path.split('/').any(|s| matches!(s, "." | ".."))
         || path.chars().any(|c| {
             c.is_control() || matches!(c, '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
-        })
-    {
-        return None;
-    }
-    Some(path)
+        }))
 }
 
 fn decode_file_path(uri: &str) -> Option<String> {
@@ -151,6 +213,32 @@ fn decode_file_path(uri: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn shell_prompt_follows_confirmed_directory_only() {
+        let mut tracker = Tracker::default();
+        for (line, expected) in [
+            ("root@lab:~# ", "~"),
+            ("root@lab:~# cd /\r\nroot@lab:/# ", "/"),
+            (
+                "root@lab:/# cd /bad\r\nno such directory\r\nroot@lab:/# ",
+                "/",
+            ),
+            ("\x1b[32mroot@lab\x1b[0m:/home# ", "/home"),
+            ("dev@lab:~/工作 目录$ ", "~/工作 目录"),
+            ("dev@lab:~/工作 目录$ cd /bad", "~/工作 目录"),
+            ("[dev@lab /var]$ ", "/var"),
+            ("\x1b[?1049hdev@lab:/tmp$ ", "/var"),
+            ("dev@lab:/../tmp$ ", "/var"),
+        ] {
+            let (term, _) = super::super::grid_tests::replay(line.as_bytes(), 60);
+            tracker.observe_prompt(&term);
+            assert_eq!(tracker.path.as_deref(), Some(expected), "{line}");
+        }
+        tracker.advance(b"\x1b]7;/actual\x07");
+        tracker.observe_prompt(&super::super::grid_tests::replay(b"root@lab:/tmp# ", 40).0);
+        assert_eq!(tracker.path.as_deref(), Some("/actual"));
+    }
 
     #[test]
     fn report_survives_every_packet_boundary() {

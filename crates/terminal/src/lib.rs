@@ -135,6 +135,9 @@ impl Terminal {
                         }
                         packet = output.try_recv().ok();
                     }
+                    if let Some(cwd) = &mut view.cwd {
+                        cwd.observe_prompt(&view.term);
+                    }
                     cx.notify();
                     view.parser.sync_timeout().sync_timeout()
                 });
@@ -271,7 +274,7 @@ impl Terminal {
         cx.notify();
     }
 
-    /// Last absolute path reported by the SSH PTY. Treat it as untrusted data
+    /// Last SSH directory (absolute or relative to ~). Treat it as untrusted data
     /// for this connection only, never as a command or local filesystem path.
     pub fn remote_cwd(&self) -> Option<&str> {
         self.cwd.as_ref()?.path.as_deref()

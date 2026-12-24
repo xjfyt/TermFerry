@@ -28,6 +28,14 @@ fn typed_path(base: &str, value: &str) -> Option<String> {
     })
 }
 
+fn reported_path(path: &str) -> Option<String> {
+    if path == "~" || path.starts_with("~/") {
+        typed_path("/", path)
+    } else {
+        valid_path(path).then(|| path.to_owned())
+    }
+}
+
 struct Route {
     cwd: Option<String>,
     follow: bool,
@@ -37,7 +45,7 @@ struct Route {
 
 impl Route {
     fn new(cwd: Option<String>) -> Self {
-        let cwd = cwd.filter(|p| valid_path(p));
+        let cwd = cwd.as_deref().and_then(reported_path);
         let target = cwd.clone().unwrap_or_else(|| ".".into());
         Self {
             cwd,
@@ -48,10 +56,13 @@ impl Route {
     }
 
     fn report(&mut self, path: &str) -> bool {
-        if !valid_path(path) || self.cwd.as_deref() == Some(path) {
+        let Some(path) = reported_path(path) else {
+            return false;
+        };
+        if self.cwd.as_ref() == Some(&path) {
             return false;
         }
-        self.cwd = Some(path.to_owned());
+        self.cwd = Some(path);
         self.follow
     }
 
@@ -189,7 +200,7 @@ impl Directory {
 
     pub fn report_cwd(&mut self, path: &str, cx: &mut Context<Self>) {
         if self.route.report(path) {
-            self.load(path.to_owned(), cx);
+            self.load(self.route.cwd.clone().unwrap(), cx);
         }
     }
 
@@ -481,8 +492,8 @@ impl Directory {
         col().flex_shrink_0().bg(rgb(BG)).rounded(px(10.)).p_3().gap_2()
             .text_size(px(12.)).text_color(rgb(MUTED))
             .child(self.tr(
-                "终端通过 OSC 7 报告目录。选择当前 Shell，复制并检查命令后在远端运行。仅对当前 Shell 生效，手动浏览会暂停跟随。",
-                "Follow uses OSC 7. Copy the command for your shell, review it and run it remotely. It lasts for this shell only. Browsing pauses follow.",
+                "自动识别常见的 user@host:路径 提示符。自定义提示符可用 OSC 7。选择当前 Shell，复制并检查命令后在远端运行。仅对当前 Shell 生效，手动浏览会暂停跟随。",
+                "Custom prompt? Enable OSC 7 for precise tracking. Copy the command for your shell, review it and run it remotely. It lasts for this shell only. Browsing pauses follow.",
             ))
             .child(row()
                 .child(btn("bash", I::Copy, "Bash")
@@ -615,6 +626,10 @@ mod tests {
 
     #[test]
     fn typed_paths_use_remote_separators_and_keep_spaces() {
+        assert_eq!(Route::new(Some("~/work".into())).target, "./work");
+        let mut route = Route::new(Some("/home".into()));
+        assert!(route.report("~"));
+        assert_eq!(route.cwd.as_deref(), Some("."));
         use super::typed_path;
         assert_eq!(typed_path("/", "first").as_deref(), Some("/first"));
         assert_eq!(
