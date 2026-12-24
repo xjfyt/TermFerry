@@ -3,7 +3,7 @@
 > **维护提示** — 事项开始、验证、阻塞、完成或发布时更新
 > **最后验证** — 2026-12-24（桌面端改动与 macOS 隔离验证，范围见迭代台账）
 
-**CURRENT · 0.3.3 客户端构建**。编号保持稳定，计划中出现的版本是范围标签，不代表已有版本或安装包。
+**CURRENT · 0.4.0 客户端构建**。编号保持稳定，计划中出现的版本是范围标签，不代表已有版本或安装包。
 
 ## 一、事项与依赖
 
@@ -102,7 +102,7 @@ TF-20 在未绑定服务时预填可修改的服务器地址，已有配置继�
 
 本地 macOS arm64 通过 92 项 Rust 测试，默认跳过 7 项。新增测试覆盖首次登录的预填值、自建地址与本机回环地址。严格 Clippy、桌面开发构建、控制台 4 项测试与生产构建通过。
 
-TF-02 通过 [Actions](https://github.com/xjfyt/TermFerry/actions/workflows/ci.yml) 生成客户端制品。当前正式版仍为 [0.3.0](https://github.com/xjfyt/TermFerry/releases/tag/v0.3.0)。
+TF-02 通过 [Actions](https://github.com/xjfyt/TermFerry/actions/workflows/ci.yml) 生成客户端制品。该条记录时的正式版为 [0.3.0](https://github.com/xjfyt/TermFerry/releases/tag/v0.3.0)。
 
 ### 3、并行连接与主机管理优化
 
@@ -220,6 +220,10 @@ TF-10 [浏览器](../11-hosts/01-desktop/01-overview.md)独立选主机、管理
 ### 25、远端网络浏览与跨域登录
 
 TF-10 [桌面浏览器](../11-hosts/01-desktop/01-overview.md)支持裸域名、跨站导航、登录回跳与新窗口确认，增加快捷键和加载动画。macOS 通过隔离 SSH 测试服务访问公网 HTTPS 示例站，核对双域名跳转后原站 Cookie、延迟响应、窗口链接、端口简写和标签关闭。四包 68 项测试、Clippy 和 arm64 打包校验通过。需要独立主机的 SFTP 测试未运行。未用真实账号登录，Windows、旧版 macOS 和 Linux 留待真机复核。
+
+### 26、0.4.0 全平台构建与发布
+
+TF-50 按[构建与打包](../06-build/00-overview.md)统一 13 个 Rust 包和网页控制台的版本，更新下载入口。本地 macOS arm64 通过格式、严格 Clippy、163 项 Rust 测试、12 项控制台测试、控制台生产构建、3 项打包脚本测试和文档检查。9 项外部环境测试默认跳过，数据库和登录集成由 CI 另跑，独立主机 SFTP 测试需另验。提交时尚未触发远端构建，成功运行、发行文件与校验表以 [0.4.0 版本页](https://github.com/xjfyt/TermFerry/releases/tag/v0.4.0)为准。未做发行签名、公证或全平台真机验收。
 
 ---
 

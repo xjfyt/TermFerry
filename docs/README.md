@@ -1,11 +1,11 @@
 # TermFerry 文档中心
 
 > **维护提示** — 新增主题、调整路径或计划状态时更新
-> **最后验证** — 2026-12-22（实现阶段目录复核）
+> **最后验证** — 2026-12-24（版本下载入口复核）
 
 ## 一、按任务阅读
 
-当前版本为 [TermFerry 0.3.0](https://github.com/xjfyt/TermFerry/releases/tag/v0.3.0)，桌面包未做发行签名。`CURRENT` 表示当前需求或首选计划有效，`DRAFT` 表示方案待验证。实际进度以台账为准。
+[下载最新版 TermFerry](https://github.com/xjfyt/TermFerry/releases/latest)。桌面包未做发行签名。`CURRENT` 表示当前需求或首选计划有效，`DRAFT` 表示方案待验证。实际进度以台账为准。
 
 | 分区 | 入口 | 使用场景 |
 |---|---|---|

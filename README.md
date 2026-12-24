@@ -1,7 +1,7 @@
 # TermFerry
 
 > **维护提示** — 更新入口、平台、分发方式或验证状态时同步本页
-> **最后验证** — 2026-12-23（0.3.3 发布候选，验证范围见迭代台账）
+> **最后验证** — 2026-12-24（0.4.0 发布候选，验证范围见迭代台账）
 
 <img src="assets/TermFerry.png" alt="TermFerry" width="104">
 
@@ -9,7 +9,7 @@ TermFerry 是一款原生 SSH 与 SFTP 桌面客户端。主机配置可以保�
 
 Native SSH and SFTP with self-hosted sync, device approval and browser SSH. Built with Rust, GPUI and GPUI Kit. The desktop runs independently of the server. Use the [build instructions](docs/02-getting-started/02-run.md) or [GitHub Actions](https://github.com/xjfyt/TermFerry/actions/workflows/ci.yml) for unsigned development builds.
 
-**[下载 TermFerry 0.3.0](https://github.com/xjfyt/TermFerry/releases/tag/v0.3.0) · MIT**。桌面包未做发行签名或公证。首轮只使用测试主机和独立凭据。还没有经过独立安全评审、四平台真机验收或长期数据恢复验证。发布状态见[迭代台账](docs/08-progress/04-iteration-ledger.md)。
+**[下载最新版 TermFerry](https://github.com/xjfyt/TermFerry/releases/latest) · MIT**。桌面包未做发行签名或公证。首轮只使用测试主机和独立凭据。还没有经过独立安全评审、四平台真机验收或长期数据恢复验证。发布状态见[迭代台账](docs/08-progress/04-iteration-ledger.md)。
 
 ## 一、先在本机试用
 
@@ -20,6 +20,8 @@ cargo run --locked -p termferry-desktop
 ```
 
 本机资料自动解锁。请分开保管数据库与设备解锁文件，详见[本机资料与同步](docs/04-modules/03-sync.md)。支持中文、英语、主机与分组、身份、标签和分屏、本地终端、文件传输、命令片段、SSH Config 导入及转发。
+
+在「连接管理 → [浏览器](docs/11-hosts/01-desktop/01-overview.md)」选择 SSH 主机，输入 `8080` 即可预览该主机上的服务，无需额外开放公网端口。macOS 14 及以上和装有 WebView2 的 Windows 还可通过该主机访问内网与公网网站。旧版 macOS 和 Linux 仅支持固定转发。
 
 在「连接管理 → 仪表盘」逐台、按组或按搜索结果批量开启 Linux 资源监控。竖版主机卡片展示 CPU、内存、磁盘、网络和可用的 GPU。可在详情中查看进程。
 
