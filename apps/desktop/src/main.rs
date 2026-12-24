@@ -138,6 +138,7 @@ struct Desktop {
     host_scroll: ScrollHandle,
     recent: Vec<String>,
     recent_sort: bool,
+    card_order: hosts::CardOrder,
     launch: Field,
     launch_index: usize,
     launch_scroll: ScrollHandle,
@@ -353,7 +354,15 @@ impl Desktop {
         } else {
             Vec::new()
         };
+        let card_order = hosts::CardOrder::read(
+            &store
+                .preference("desktop.card_order")
+                .ok()
+                .flatten()
+                .unwrap_or_default(),
+        );
         let mut this = Self {
+            card_order,
             dashboard: dashboard::Dashboard::new(prefs.zh, window, cx),
             store,
             sync,

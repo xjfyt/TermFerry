@@ -13,6 +13,7 @@ enum Choice {
     Host,
     Group,
     Import,
+    Manual,
     Filter(Option<String>),
     Sort { descending: bool, recent: bool },
     Connect(String, Placement),
@@ -41,6 +42,81 @@ impl Render for HostDrag {
             .child(icon(I::Server))
             .child(self.1.clone())
     }
+}
+
+#[derive(Clone)]
+struct GroupDrag(String, String);
+impl Render for GroupDrag {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        row()
+            .p_2()
+            .bg(rgb(RAISED))
+            .rounded_md()
+            .text_color(rgb(TEXT))
+            .child(termferry_icons::group_badge(23.))
+            .child(self.1.clone())
+    }
+}
+
+// Keep stable IDs, never card indices, so resizing or filtering cannot change
+// which record is moved. Group membership is a separate, explicit drop.
+#[derive(Default)]
+pub(super) struct CardOrder {
+    manual: bool,
+    ranks: HashMap<String, usize>,
+}
+impl CardOrder {
+    pub(super) fn read(value: &str) -> Self {
+        let mut lines = value.lines();
+        Self {
+            manual: lines.next() == Some("manual"),
+            ranks: lines
+                .enumerate()
+                .map(|(i, key)| (key.to_owned(), i))
+                .collect(),
+        }
+    }
+
+    fn rank(&self, id: &str) -> usize {
+        self.ranks.get(id).copied().unwrap_or(usize::MAX)
+    }
+
+    fn save(&mut self, store: &Store, manual: bool, ids: &[&str]) -> anyhow::Result<()> {
+        let value = format!(
+            "{}\n{}",
+            if manual { "manual" } else { "auto" },
+            ids.join("\n")
+        );
+        store.set_preference("desktop.card_order", &value)?;
+        *self = Self::read(&value);
+        Ok(())
+    }
+
+    fn switch(&mut self, store: &Store, manual: bool) -> anyhow::Result<()> {
+        let mut keys: Vec<_> = self.ranks.iter().collect();
+        keys.sort_unstable_by_key(|(_, rank)| **rank);
+        let ids: Vec<_> = keys.into_iter().map(|(key, _)| key.clone()).collect();
+        self.save(
+            store,
+            manual,
+            &ids.iter().map(String::as_str).collect::<Vec<_>>(),
+        )
+    }
+}
+
+fn move_to<T: PartialEq>(items: &mut [T], from: &T, to: &T) -> bool {
+    let (Some(a), Some(b)) = (
+        items.iter().position(|k| k == from),
+        items.iter().position(|k| k == to),
+    ) else {
+        return false;
+    };
+    match a.cmp(&b) {
+        std::cmp::Ordering::Less => items[a..=b].rotate_left(1),
+        std::cmp::Ordering::Greater => items[b..=a].rotate_right(1),
+        _ => return false,
+    }
+    true
 }
 
 fn matches(h: &Host, query: &str, group: Option<&str>, tag: Option<&str>) -> bool {
@@ -133,8 +209,55 @@ impl Desktop {
                 matches(h, &query, tag_query, self.tag.as_deref()).then_some((r.id.as_str(), h))
             })
             .collect();
-        sort_hosts(&mut rows, &self.recent, self.recent_sort, self.descending);
+        self.order_hosts(&mut rows);
         rows
+    }
+
+    fn order_hosts(&self, rows: &mut [(&str, &Host)]) {
+        let auto = !self.card_order.manual;
+        sort_hosts(
+            rows,
+            &self.recent,
+            auto && self.recent_sort,
+            auto && self.descending,
+        );
+        if !auto {
+            rows.sort_by_key(|(key, _)| self.card_order.rank(key));
+        }
+    }
+
+    fn order_groups(&self, groups: &mut [&Record]) {
+        groups.sort_by_cached_key(|r| r.label().to_lowercase());
+        if self.card_order.manual {
+            groups.sort_by_key(|r| self.card_order.rank(&r.id));
+        } else if self.descending && !self.recent_sort {
+            groups.reverse()
+        }
+    }
+
+    fn reorder_cards(&mut self, source: &str, target: &str, cx: &mut Cx) {
+        let mut groups = Vec::new();
+        let mut hosts = Vec::new();
+        for r in &self.records {
+            match &r.data {
+                Data::Host(h) => hosts.push((r.id.as_str(), h)),
+                Data::Group(_) => groups.push(r),
+                _ => {}
+            }
+        }
+        self.order_hosts(&mut hosts);
+        self.order_groups(&mut groups);
+        let mut group_ids: Vec<_> = groups.iter().map(|r| r.id.as_str()).collect();
+        let mut host_ids: Vec<_> = hosts.iter().map(|(id, _)| *id).collect();
+        if !move_to(&mut host_ids, &source, &target) && !move_to(&mut group_ids, &source, &target) {
+            return;
+        }
+        group_ids.extend(host_ids);
+        if let Err(e) = self.card_order.save(&self.store, true, &group_ids) {
+            self.overlay = Overlay::Error(e.to_string());
+        }
+        self.selected = None;
+        cx.notify();
     }
 
     pub(super) fn step_selection(&mut self, back: bool, cx: &mut Cx) {
@@ -259,7 +382,17 @@ impl Desktop {
                 self.host_scroll.set_offset(Default::default());
                 self.tag = tag;
             }
+            Choice::Manual => {
+                if let Err(e) = self.card_order.switch(&self.store, true) {
+                    self.overlay = Overlay::Error(e.to_string());
+                }
+                self.selected = None;
+                self.host_scroll.set_offset(Default::default());
+            }
             Choice::Sort { descending, recent } => {
+                if let Err(e) = self.card_order.switch(&self.store, false) {
+                    self.overlay = Overlay::Error(e.to_string());
+                }
                 self.descending = descending;
                 self.recent_sort = recent;
                 self.selected = None;
@@ -361,6 +494,12 @@ impl Desktop {
                 (Anchor::TopRight, point(bounds.right() - px(49.), y), 220.)
             }
             HostMenu::Sort => {
+                items.push((
+                    I::List,
+                    self.t("手动排序", "Manual order").into(),
+                    Choice::Manual,
+                    self.card_order.manual,
+                ));
                 for (glyph, label, descending, recent) in [
                     (
                         I::ArrowDownAZ,
@@ -385,7 +524,9 @@ impl Desktop {
                         glyph,
                         label.into(),
                         Choice::Sort { descending, recent },
-                        self.recent_sort == recent && (recent || self.descending == descending),
+                        !self.card_order.manual
+                            && self.recent_sort == recent
+                            && (recent || self.descending == descending),
                     ));
                 }
                 (
@@ -712,7 +853,9 @@ impl Desktop {
                 self.toggle_menu(
                     button(
                         "sort",
-                        if self.recent_sort {
+                        if self.card_order.manual {
+                            I::List
+                        } else if self.recent_sort {
                             I::Clock
                         } else if self.descending {
                             I::ArrowUpAZ
@@ -814,10 +957,7 @@ impl Desktop {
                     && self.tag.is_none()
             })
             .collect();
-        groups.sort_by_cached_key(|r| r.label().to_lowercase());
-        if self.descending && !self.recent_sort {
-            groups.reverse()
-        }
+        self.order_groups(&mut groups);
         if !groups.is_empty() {
             let mut counts = HashMap::new();
             for record in &self.records {
@@ -836,8 +976,17 @@ impl Desktop {
                 let open = id.clone();
                 let edit = id.clone();
                 let count = counts.get(&id).copied().unwrap_or_default();
+                let target = id.clone();
                 cards = cards.child(
                     self.card(("group", idx), false)
+                        .on_drag(
+                            GroupDrag(id.clone(), record.label().to_owned()),
+                            |d, _, _, cx| cx.new(|_| d.clone()),
+                        )
+                        .on_drop(cx.listener(move |this, d: &GroupDrag, _, cx| {
+                            this.reorder_cards(&d.0, &target, cx)
+                        }))
+                        .drag_over::<GroupDrag>(|s, _, _, _| s.border_color(rgb(BLUE)))
                         .on_click(cx.listener(move |this, _, w, cx| {
                             this.go_group(Some(open.clone()), w, cx)
                         }))
@@ -920,6 +1069,7 @@ impl Desktop {
                 let id = (*id).to_string();
                 let edit = id.clone();
                 let menu = id.clone();
+                let target = id.clone();
                 cards = cards.child(
                     self.card(("host-card", idx), editing || self.selected == Some(idx))
                         .tooltip(chrome::tip(if h.display_name() == h.host {
@@ -931,6 +1081,10 @@ impl Desktop {
                         } else {
                             h.host.clone()
                         }))
+                        .on_drop(cx.listener(move |this, d: &HostDrag, _, cx| {
+                            this.reorder_cards(&d.0, &target, cx)
+                        }))
+                        .drag_over::<HostDrag>(|s, _, _, _| s.border_color(rgb(BLUE)))
                         .on_drag(HostDrag(id.clone(), name.clone()), |drag, _, _, cx| {
                             cx.new(|_| drag.clone())
                         })
@@ -1122,6 +1276,20 @@ impl Desktop {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[::core::prelude::v1::test]
+    fn reorder_uses_target_position_and_stable_ids() {
+        let mut items = ["a", "b", "c", "d"];
+        assert!(move_to(&mut items, &"a", &"c"));
+        assert_eq!(items, ["b", "c", "a", "d"]);
+        assert!(move_to(&mut items, &"d", &"b"));
+        assert_eq!(items, ["d", "b", "c", "a"]);
+        assert!(!move_to(&mut items, &"x", &"d"));
+        let order = CardOrder::read("manual\nd\nb\nc\na");
+        assert!(order.manual);
+        assert!(order.rank("d") < order.rank("b") && order.rank("a") < order.rank("new"));
+        assert!(!CardOrder::read("auto\nd").manual);
+    }
+
     #[::core::prelude::v1::test]
     fn group_section_reserves_all_rows_in_short_windows() {
         assert_eq!(section_height(0, 1, true), 0.);
