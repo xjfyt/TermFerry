@@ -85,6 +85,9 @@ def package_macos(src, work, destination, name, version):
             "CFBundleIconFile": "TermFerry.icns",
             "CFBundleLocalizations": ["en", "zh-Hans"],
             "NSHighResolutionCapable": True,
+            # SSH-hosted HTTP applications in WKWebView only. Preserve ATS
+            # defaults for the updater, account and sync network clients.
+            "NSAppTransportSecurity": {"NSAllowsArbitraryLoadsInWebContent": True},
             "LSApplicationCategoryType": "public.app-category.developer-tools",
         }, fp)
     run("plutil", "-lint", bundle / "Contents/Info.plist")

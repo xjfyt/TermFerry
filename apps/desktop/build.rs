@@ -1,4 +1,9 @@
 fn main() {
+    // Wry imports Network.framework proxy APIs added in macOS 14. The
+    // browser checks availability before requesting a per-view proxy.
+    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("macos") {
+        println!("cargo:rustc-link-arg=-Wl,-weak_framework,Network");
+    }
     #[cfg(windows)]
     {
         println!("cargo:rerun-if-changed=../../assets/TermFerry.ico");

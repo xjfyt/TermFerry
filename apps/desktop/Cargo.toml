@@ -7,6 +7,10 @@ edition.workspace = true
 license.workspace = true
 description = "TermFerry"
 
+[lib]
+name = "termferry_browser"
+path = "src/browser/engine.rs"
+
 [dependencies]
 termferry-icons = { path = "../../crates/icons" }
 gpui-kit = "=1.1.0"
@@ -19,6 +23,16 @@ termferry-settings = { path = "../../crates/settings" }
 termferry-terminal = { path = "../../crates/terminal" }
 tokio = { version = "1", features = ["rt-multi-thread", "sync", "time"] }
 anyhow = "1"
+url = "2"
+
+[target.'cfg(any(target_os = "macos", windows))'.dependencies]
+wry = { version = "=0.58.2", default-features = false, features = ["mac-proxy"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6"
+
+[target.'cfg(windows)'.dependencies]
+tempfile = "3"
 
 [target.'cfg(windows)'.build-dependencies]
 winresource = "0.1.31"

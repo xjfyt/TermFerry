@@ -69,6 +69,8 @@ Web 使用 HttpOnly、SameSite=Lax 的 `tf_session` Cookie，HTTPS 时设置 Sec
 
 服务层测试位于[测试文件](../../apps/server/src/tests.rs)。单元测试支持本地执行，数据库测试只在具备 CREATEDB 的隔离测试实例运行 `cargo test -p termferry-server -- --ignored`。不允许指向真实业务库。
 
+桌面浏览器的 `Link::open` 从现有 SSH 会话申请临时本地或动态转发。输入为目的 URL 和是否交给系统浏览器，输出为页面地址与隧道租约。只在桌面端使用，不创建转发记录，不新增网关接口。
+
 桌面转发规则保留 `host_id`，主机筛选词只在本机编辑时使用。转发状态由桌面 SSH 会话提供，未添加服务端启动接口。
 
 ---

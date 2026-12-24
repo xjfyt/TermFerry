@@ -4,7 +4,7 @@
 >
 > **维护提示** — 更换 Rust、运行器、安装包、镜像、签名或 CI 触发方式时更新
 >
-> **最后验证** — 2026-12-23（Windows 打包脚本与隔离样本，作业结果以对应提交的 Actions 日志为准）
+> **最后验证** — 2026-12-24（macOS arm64 本地构建和打包，其他目标以 Actions 日志为准）
 
 **CURRENT**。TermFerry 提供无发行签名的[版本下载](https://github.com/xjfyt/TermFerry/releases)。工作流只把制品保存在本次运行下，不会自动发布 Release、上传镜像仓库、登录测试机或获取生产凭据。部署步骤见[自建服务与恢复](01-deployment.md)。
 
@@ -43,6 +43,8 @@ python3 packaging/desktop.py
 - Windows 要求本机架构的 MSVC、Windows SDK 及资源工具。工作流查找 `fxc.exe` 并通过 `GPUI_FXC_PATH` 指定。即使着色器编译工具本身使用兼容模式，目标 Rust 和最终程序也必须是原生架构。详见 [GPUI Windows 指南](https://gpui.rs/docs/platforms/windows/)。
 - Linux 依赖见 [Ubuntu 安装列表](../../packaging/ubuntu.sh)与 [GPUI Linux 指南](https://gpui.rs/docs/platforms/linux/)。DEB 以 Ubuntu 24.04 amd64 为基线，其他发行版先核对动态库、Vulkan、输入法和系统密钥服务。
 - 服务端数据库测试只连接具有建库权限的隔离测试实例，指定 `DATABASE_URL` 后运行 `cargo test --locked -p termferry-server -p termferry-web -- --ignored`。禁止使用正式数据库。
+
+[桌面浏览器](../../apps/desktop/src/browser/engine.rs)按平台引入 Wry，不打包 Chromium。macOS 使用系统 WebKit，打包时仅为网页内容配置 HTTP 支持，保留证书检查。测试 HTTP 域名请使用带 Info.plist 的应用包。Network.framework 代理符号弱链接，在 macOS 14 起使用。Windows 内嵌显示需要 WebView2 Runtime，安装包不携带该运行时。Linux 使用系统浏览器，无需安装 WebKitGTK。
 
 ### 1、Windows 安装与卸载
 
