@@ -65,7 +65,8 @@ impl Pending {
     fn caption(&self, zh: bool) -> String {
         let host = &self.host;
         let protocol = match &self.target {
-            Placement::Files(_) => "SFTP",
+            Placement::Files(FilePanel::Left) => tr(zh, "SFTP · 左栏", "SFTP · Left pane"),
+            Placement::Files(FilePanel::Right) => tr(zh, "SFTP · 右栏", "SFTP · Right pane"),
             Placement::Monitor => tr(zh, "资源监控", "Monitoring"),
             Placement::Forward(..) => tr(zh, "端口转发", "Port forwarding"),
             _ => "SSH",
@@ -89,463 +90,432 @@ impl Pending {
     }
 }
 
-// A single clock drives all pulses on the active leg. The leg behind a
-// verified jump stays lit, and the next leg stays idle until its turn.
-fn path(mut scene: Div, from: f32, to: f32, active: bool, complete: bool, t: f32) -> Div {
-    scene = scene.child(
-        div()
-            .absolute()
-            .left(px(from))
-            .top(px(69.))
-            .w(px(to - from))
-            .h(px(2.))
-            .rounded_full()
-            .bg(rgb(if complete { MINT } else { RAISED })),
-    );
-    if active {
-        for i in 0..4 {
-            let phase = (t + 1. - i as f32 * 0.052).fract();
-            let size = 6. - i as f32;
-            let opacity = (std::f32::consts::PI * phase).sin() * (1. - i as f32 * 0.16);
-            scene = scene.child(
-                div()
-                    .absolute()
-                    .left(px(from + (to - from) * phase - size / 2.))
-                    .top(px(70. - size / 2.))
-                    .size(px(size))
-                    .rounded_full()
-                    .bg(rgb(ACCENT))
-                    .opacity(opacity),
-            );
-        }
-    }
-    scene
+const FAIL: u32 = 0xff616b;
+
+fn action(id: impl Into<ElementId>, label: &'static str, primary: bool) -> Stateful<Div> {
+    row()
+        .id(id)
+        .role(Role::Button)
+        .aria_label(label)
+        .cursor_pointer()
+        .justify_center()
+        .h(px(36.))
+        .flex_shrink_0()
+        .px(px(16.))
+        .rounded(px(10.))
+        .text_size(px(14.))
+        .font_weight(FontWeight::MEDIUM)
+        .bg(rgb(if primary { BLUE } else { 0x303748 }))
+        .text_color(if primary {
+            gpui_kit::rgb(0xffffff)
+        } else {
+            rgb(TEXT)
+        })
+        .hover(move |s| s.bg(rgb(if primary { 0x348ff0 } else { RAISED })))
+        .active(|s| s.opacity(0.78))
+        .child(label)
 }
 
-fn route(mut scene: Div, hop: Option<&str>, destination: &str, is_jump: bool, t: f32) -> Div {
-    let end = if hop.is_some() { 338. } else { 254. };
-    let active = if is_jump { 203. } else { end };
-    if hop.is_some() {
-        scene = path(scene, 85., 180., is_jump, !is_jump, t);
-        scene = path(scene, 226., end - 32., !is_jump, false, t);
-    } else {
-        scene = path(scene, 85., end - 32., true, false, t);
-    }
-    for phase in [t, (t + 0.5).fract()] {
-        let radius = if is_jump { 24. } else { 32. } + phase * 37.;
-        scene = scene.child(
-            div()
-                .absolute()
-                .left(px(active - radius))
-                .top(px(70. - radius))
-                .size(px(radius * 2.))
-                .rounded_full()
-                .bg(rgba(0x2196f322))
-                .border_1()
-                .border_color(rgba(0x2196f38c))
-                .opacity((1. - phase).powi(2)),
-        );
-    }
-    scene = scene.child(
-        row()
-            .absolute()
-            .left(px(39.))
-            .top(px(47.))
-            .size(px(46.))
-            .rounded(px(13.))
-            .bg(rgb(SIDE))
-            .border_1()
-            .border_color(rgb(RAISED))
-            .justify_center()
-            .child(glyph(I::SquareTerminal, 24., MUTED)),
-    );
-    if let Some(slug) = hop {
-        scene = scene.child(
-            termferry_icons::badge(slug, 46.)
-                .absolute()
-                .left(px(180.))
-                .top(px(47.)),
-        );
-        if !is_jump {
-            scene = scene.child(
-                row()
-                    .absolute()
-                    .left(px(212.))
-                    .top(px(79.))
-                    .size(px(20.))
-                    .rounded_full()
-                    .bg(rgb(SIDE))
-                    .border_1()
-                    .border_color(rgb(MINT))
-                    .justify_center()
-                    .child(glyph(I::Check, 12., MINT)),
-            );
+impl Stage {
+    fn status(self, zh: bool) -> String {
+        let label = self.phase.label(zh);
+        if self.is_jump {
+            format!("{} · {label}", tr(zh, "跳板机", "Jump host"))
+        } else {
+            label.into()
         }
     }
-    scene.child(
-        termferry_icons::badge(destination, 64.)
-            .absolute()
-            .left(px(end - 32.))
-            .top(px(38.))
-            .when(is_jump, |e| e.opacity(0.52)),
-    )
+}
+
+impl Pending {
+    pub(super) fn log_text(&self, zh: bool) -> String {
+        // Only local phase names and the connection error. Prompt content can
+        // contain server-supplied challenges and must never enter the log.
+        let mut lines: Vec<_> = self.history.iter().map(|stage| stage.status(zh)).collect();
+        if let Some(error) = &self.error {
+            lines.push(error.clone());
+        }
+        lines.join("\n")
+    }
+
+    fn rail(&self) -> Div {
+        let failed = self.error.is_some();
+        let challenge = self.prompt.as_ref().map(|q| &q.question.challenge);
+        let username = matches!(challenge, Some(Challenge::Username(_)))
+            && !self.prompt.as_ref().is_some_and(|q| q.keys_only);
+        let start = if username { I::UserRound } else { I::Plug };
+        let middle = match challenge {
+            Some(Challenge::Fingerprint(..)) => I::FingerprintPattern,
+            _ if matches!(
+                self.stage.phase,
+                Phase::KnownHosts | Phase::Probe | Phase::SaveKey
+            ) =>
+            {
+                I::FingerprintPattern
+            }
+            _ => I::KeyRound,
+        };
+        let step = match self.stage.phase {
+            Phase::KnownHosts | Phase::Probe if challenge.is_none() => 0,
+            Phase::Terminal | Phase::Forward => 2,
+            _ => 1,
+        };
+        let mut rail = row().gap_0().px_2().w_full();
+        let end = match self.target {
+            Placement::Forward(..) => I::ArrowRightLeft,
+            Placement::Files(_) => I::FolderOpen,
+            Placement::Monitor => I::LayoutDashboard,
+            _ => I::Terminal,
+        };
+        for (index, icon) in [start, middle, end].into_iter().enumerate() {
+            if (failed || username) && index == 1 {
+                continue;
+            }
+            let color = if failed {
+                FAIL
+            } else if index <= step {
+                BLUE
+            } else {
+                0x535763
+            };
+            if index > 0 {
+                rail = rail.child(div().flex_1().h(px(4.)).bg(rgb(color)));
+            }
+            let dot = row()
+                .justify_center()
+                .size(px(24.))
+                .rounded_full()
+                .bg(rgb(color))
+                .child(termferry_icons::glyph(icon, gpui_kit::rgb(0xffffff), 14.));
+            if !failed && challenge.is_none() && index == step {
+                rail = rail.child(
+                    dot.relative().with_animation(
+                        ("active-stage", self.attempt),
+                        Animation::new(Duration::from_millis(1100))
+                            .repeat_synced()
+                            .with_max_fps(30.),
+                        |el, t| {
+                            el.child(
+                                div()
+                                    .absolute()
+                                    .inset(px(-5. * t))
+                                    .rounded_full()
+                                    .border_2()
+                                    .border_color(rgb(BLUE))
+                                    .opacity(1. - t),
+                            )
+                        },
+                    ),
+                );
+            } else {
+                rail = rail.child(dot);
+            }
+        }
+        rail
+    }
 }
 
 impl Desktop {
-    pub(crate) fn connection_view(&self, id: usize, cx: &Cx) -> impl IntoElement {
+    pub(crate) fn connection_view(&self, id: usize, w: &Window, cx: &Cx) -> impl IntoElement {
         let mut page = col()
             .id(("connection-page", id))
-            .size_full()
+            .flex_1()
+            .h_full()
             .overflow_y_scroll()
-            .bg(rgb(BG))
-            .text_color(rgb(TEXT));
+            .bg(rgb(0x131727))
+            .text_color(rgb(TEXT))
+            .items_center();
         if let Some(p) = self.attempt(id) {
+            let top = ((f32::from(w.viewport_size().height) - 550.) * 0.28 + 22.).clamp(24., 92.);
             page = page.child(
                 col()
-                    .w_full()
-                    .min_h_full()
+                    .w(px(436.))
+                    .max_w_full()
+                    .px_5()
+                    .pt(px(top))
+                    .pb_8()
                     .flex_shrink_0()
-                    .py_5()
-                    .items_center()
-                    .justify_center()
+                    .gap(px(26.))
+                    .child(self.connection_header(p, cx))
+                    .child(p.rail())
                     .child(self.connection_body(p, cx)),
             );
         }
-        page
-    }
-    fn connection_body(&self, p: &Pending, cx: &Cx) -> Div {
-        let id = p.attempt;
-        let hop = p.jump.as_ref().map(|h| self.os_for(h));
-        let destination = self.os_for(&p.host);
-        let stage = p.stage;
-        let phase = stage.phase;
-        let status = if stage.is_jump {
-            format!(
-                "{} · {}",
-                self.t("跳板机", "Jump host"),
-                phase.label(self.prefs.zh)
-            )
-        } else {
-            phase.label(self.prefs.zh).into()
-        };
-        let running = p.error.is_none() && p.prompt.is_none();
-        let diagram = div()
-            .relative()
-            .w(px(if hop.is_some() { 406. } else { 324. }))
-            .h(px(140.))
-            .flex_shrink_0();
-        let diagram = if running {
-            diagram
-                .with_animation(
-                    ("ssh-route", id),
-                    Animation::new(Duration::from_millis(1550))
-                        .repeat_synced()
-                        .with_max_fps(48.),
-                    move |el, t| route(el, hop.as_deref(), &destination, stage.is_jump, t),
-                )
-                .into_any_element()
-        } else {
-            route(diagram, hop.as_deref(), &destination, stage.is_jump, 0.).into_any_element()
-        };
-        let body = col()
-            .w(px(540.))
-            .max_w_full()
-            .px_5()
-            .items_center()
-            .child(diagram)
-            .child(
-                div()
-                    .max_w_full()
-                    .truncate()
-                    .text_size(px(25.))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child(p.host.display_name().to_owned()),
-            )
-            .child(
-                div()
-                    .max_w_full()
-                    .truncate()
-                    .mt(px(7.))
-                    .text_size(px(14.))
-                    .text_color(rgb(MUTED))
-                    .child(p.caption(self.prefs.zh)),
-            );
-        if let Some(message) = &p.error {
-            return body
-                .child(
-                    col()
-                        .w_full()
-                        .mt_5()
-                        .p_4()
-                        .rounded(px(14.))
-                        .bg(rgb(SIDE))
-                        .gap_2()
-                        .child(
-                            row()
-                                .text_color(rgb(0xff8c9b))
-                                .child(glyph(I::X, 16., 0xff8c9b))
-                                .child(self.t("连接失败", "Connection failed")),
-                        )
-                        .child(div().text_size(px(13.)).child(message.clone())),
-                )
-                .child(
-                    row()
-                        .mt_4()
-                        .child(
-                            button(("close-error", id), I::X, self.t("关闭", "Close"))
-                                .role(Role::Button)
-                                .aria_label(self.t("关闭", "Close"))
-                                .on_click(cx.listener(move |this, _, w, cx| {
-                                    this.cancel_attempt(id, w, cx)
-                                })),
-                        )
-                        .child(
-                            button(("retry", id), I::RotateCw, self.t("重试", "Retry"))
-                                .role(Role::Button)
-                                .aria_label(self.t("重试", "Retry"))
-                                .bg(rgb(BLUE))
-                                .on_click(
-                                    cx.listener(move |this, _, w, cx| {
-                                        this.retry_attempt(id, w, cx)
-                                    }),
-                                ),
-                        ),
-                );
-        }
-        if let Some(prompt) = &p.prompt {
-            return body.child(self.challenge(id, prompt, cx).with_animation(
-                ("verify", id),
-                enter(165),
-                |el, t| {
-                    el.relative()
-                        .top(px(5. * (1. - t)))
-                        .opacity(0.55 + t * 0.45)
-                },
-            ));
-        }
-        body.child(
-            div()
-                .text_size(px(14.))
-                .text_color(rgb(ACCENT))
-                .mt(px(22.))
-                .child(status)
-                .with_animation(
-                    ("ssh-phase", phase as usize * 2 + usize::from(stage.is_jump)),
-                    enter(180),
-                    |el, p| {
-                        el.relative()
-                            .top(px(5. * (1. - p)))
-                            .opacity(0.55 + 0.45 * p)
-                    },
-                ),
-        )
-        .child(
-            row()
-                .id("cancel-connect")
-                .role(Role::Button)
-                .aria_label(self.t("取消连接", "Cancel connection"))
-                .h(px(34.))
-                .rounded(px(10.))
-                .px_4()
-                .mt(px(31.))
-                .bg(rgb(SIDE))
-                .border_1()
-                .border_color(rgb(RAISED))
-                .cursor_pointer()
-                .hover(|s| s.bg(rgb(RAISED)))
-                .active(|s| s.bg(rgb(0x32496c)))
-                .child(self.t("取消", "Cancel"))
-                .child(div().text_size(px(11.)).text_color(rgb(MUTED)).child("Esc"))
-                .on_click(cx.listener(move |this, _, w, cx| this.cancel_attempt(id, w, cx))),
+        div().flex().size_full().child(page).children(
+            self.panel
+                .clone()
+                .map(|panel| col().w(px(340.)).flex_shrink_0().h_full().child(panel)),
         )
     }
 
-    pub(crate) fn file_dialog(&self, p: &Pending, w: &Window, cx: &Cx) -> AnyElement {
-        let (Some(side), Some(prompt)) = (p.file_panel(), &p.prompt) else {
-            return div().into_any_element();
+    fn connection_header(&self, p: &Pending, cx: &Cx) -> Div {
+        let id = p.attempt;
+        let title = if p.error.is_some() {
+            if p.copied_log {
+                self.t("已复制", "Copied")
+            } else {
+                self.t("复制日志", "Copy logs")
+            }
+        } else if p.show_log {
+            self.t("隐藏日志", "Hide logs")
+        } else {
+            self.t("查看日志", "Show logs")
         };
-        let label = match side {
-            FilePanel::Left => self.t("SFTP · 左栏", "SFTP · Left pane"),
-            FilePanel::Right => self.t("SFTP · 右栏", "SFTP · Right pane"),
-        };
-        let name = p.host.display_name().to_owned();
-        let body = col()
-            .id(("file-credential", prompt.serial))
-            .role(Role::Dialog)
-            .aria_label(format!("{label} · {name}"))
-            .w(px(510.))
-            .max_h(w.viewport_size().height - px(76.))
-            .overflow_y_scroll()
-            .p_5()
-            .rounded(px(18.))
-            .border_1()
-            .border_color(rgba(0xffffff20))
-            .shadow_lg()
-            .bg(rgb(BG))
+        row()
+            .px_2()
+            .gap_4()
+            .w_full()
+            .child(termferry_icons::badge(&self.os_for(&p.host), 40.))
             .child(
-                row()
-                    .gap_3()
-                    .child(termferry_icons::badge(&self.os_for(&p.host), 37.))
+                col()
+                    .flex_1()
+                    .gap_1()
                     .child(
-                        col()
-                            .flex_1()
-                            .gap_1()
-                            .child(div().text_color(rgb(MUTED)).text_size(px(12.)).child(label))
-                            .child(
-                                div()
-                                    .truncate()
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_size(px(16.))
-                                    .child(name),
-                            ),
+                        div()
+                            .truncate()
+                            .font_weight(FontWeight::MEDIUM)
+                            .child(p.host.display_name().to_owned()),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(12.))
+                            .text_color(rgb(MUTED))
+                            .truncate()
+                            .child(p.caption(self.prefs.zh)),
                     ),
             )
-            .child(self.challenge(p.attempt, prompt, cx));
-        div()
-            .absolute()
-            .inset_0()
-            .occlude()
-            .flex()
-            .items_center()
-            .justify_center()
-            .bg(rgba(0x070b1890))
             .child(
-                body.with_animation(("file-auth", prompt.serial), enter(145), |el, p| {
-                    el.opacity(p).relative().top(px(6. * (1. - p)))
-                }),
+                action(("log-toggle", id), title, false).on_click(cx.listener(
+                    move |this, _, _, cx| {
+                        if let Some(p) = this.pending.iter_mut().find(|p| p.attempt == id) {
+                            if p.error.is_some() {
+                                cx.write_to_clipboard(ClipboardItem::new_string(
+                                    p.log_text(this.prefs.zh),
+                                ));
+                                p.copied_log = true;
+                            } else {
+                                p.show_log = !p.show_log;
+                            }
+                            cx.notify();
+                        }
+                    },
+                )),
             )
-            .into_any_element()
+    }
+
+    fn close_connection(&self, id: usize, cx: &Cx) -> Stateful<Div> {
+        action(("cancel-connect", id), self.t("关闭", "Close"), false)
+            .on_click(cx.listener(move |this, _, w, cx| this.cancel_attempt(id, w, cx)))
+    }
+
+    fn connection_body(&self, p: &Pending, cx: &Cx) -> Div {
+        let id = p.attempt;
+        let mut body = col().w_full().gap_5();
+        if p.error.is_some() {
+            body = body.child(
+                div()
+                    .text_color(rgb(FAIL))
+                    .text_size(px(16.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_center()
+                    .child(self.t("连接失败", "Connection failed")),
+            );
+        }
+        if p.error.is_some() || p.show_log {
+            body = body.child(
+                col()
+                    .id(("attempt-log", id))
+                    .w_full()
+                    .flex_shrink_0()
+                    .max_h(px(240.))
+                    .overflow_y_scroll()
+                    .bg(rgb(SIDE))
+                    .rounded(px(15.))
+                    .p_5()
+                    .line_height(px(22.))
+                    .child(p.log_text(self.prefs.zh)),
+            );
+        }
+        if p.error.is_some() {
+            return body.child(
+                row()
+                    .gap(px(10.))
+                    .mt_3()
+                    .child(self.close_connection(id, cx))
+                    .when(
+                        self.panel.is_none()
+                            && (p.id.is_empty() || self.records.iter().any(|r| r.id == p.id)),
+                        |el| {
+                            el.child(
+                                action(("edit-failed", id), self.t("编辑主机", "Edit host"), false)
+                                    .on_click(cx.listener(move |this, _, w, cx| {
+                                        this.edit_attempt(id, w, cx)
+                                    })),
+                            )
+                        },
+                    )
+                    .child(div().flex_1())
+                    .when(self.panel.is_none(), |el| {
+                        el.child(
+                            action(("retry", id), self.t("重新连接", "Start over"), true).on_click(
+                                cx.listener(move |this, _, w, cx| this.retry_attempt(id, w, cx)),
+                            ),
+                        )
+                    }),
+            );
+        }
+        if let Some(prompt) = &p.prompt {
+            return body.child(self.challenge(id, prompt, cx).with_animation(
+                ("verify", prompt.serial),
+                enter(145),
+                |el, t| el.opacity(t),
+            ));
+        }
+        body.items_center()
+            .child(
+                div()
+                    .text_color(rgb(MUTED))
+                    .child(p.stage.status(self.prefs.zh)),
+            )
+            .child(self.close_connection(id, cx))
     }
 
     fn challenge(&self, id: usize, prompt: &Prompt, cx: &Cx) -> Div {
         let serial = prompt.serial;
-        let challenge = &prompt.question.challenge;
-        let title = match challenge {
-            Challenge::Fingerprint(_) => self.t("核对主机指纹", "Verify host fingerprint"),
-            Challenge::Username => self.t("输入用户名", "Enter username"),
-            Challenge::Password => self.t("输入密码", "Enter password"),
-            Challenge::Interactive => self.t("交互式认证", "Interactive authentication"),
-        };
-        let mut body = col()
+        let mut body = col().w_full().flex_shrink_0().gap(px(18.));
+        let mut actions = row()
             .w_full()
-            .flex_shrink_0()
-            .mt_5()
-            .gap_3()
-            .child(
-                row().gap_2().child(glyph(I::KeyRound, 16., AMBER)).child(
+            .mt_3()
+            .gap(px(10.))
+            .child(self.close_connection(id, cx));
+        if let Challenge::Fingerprint(value, _) = &prompt.question.challenge {
+            let copy = if prompt.copied {
+                self.t("已复制", "Copied")
+            } else {
+                self.t("复制指纹", "Copy fingerprint")
+            };
+            body = body
+                .gap_5()
+                .child(
                     div()
+                        .text_size(px(18.))
                         .font_weight(FontWeight::SEMIBOLD)
-                        .text_size(px(16.))
-                        .child(title),
-                ),
-            )
-            .child(
-                div()
-                    .text_color(rgb(ACCENT))
-                    .child(prompt.question.description.clone()),
-            );
-        let verifying = matches!(challenge, Challenge::Fingerprint(_));
-        let action = if let Challenge::Fingerprint(value) = challenge {
-            let key = col()
-                .bg(rgb(SIDE))
-                .rounded(px(10.))
-                .p_3()
-                .gap_2()
+                        .child(self.t("确认连接此主机？", "Connect to this host?")),
+                )
+                .child(prompt.question.description.clone())
+                .child(self.t(
+                    "首次连接，请通过可信渠道核对主机指纹。",
+                    "First connection. Verify the host fingerprint through a trusted source.",
+                ))
                 .child(
-                    row()
-                        .child(self.t("首次连接", "First connection"))
-                        .child(div().flex_1())
+                    col()
+                        .gap_2()
                         .child(
-                            button(
-                                ("copy-fingerprint", serial),
-                                if prompt.copied { I::Check } else { I::Copy },
-                                if prompt.copied {
-                                    self.t("已复制", "Copied")
-                                } else {
-                                    self.t("复制指纹", "Copy fingerprint")
-                                },
-                            )
-                            .role(Role::Button)
-                            .aria_label(self.t("复制指纹", "Copy fingerprint"))
-                            .text_size(px(12.))
-                            .text_color(rgb(if prompt.copied { MINT } else { ACCENT }))
-                            .on_click(cx.listener(
-                                move |this, _, _, cx| {
-                                    if let Some(prompt) = this
-                                        .pending
-                                        .iter_mut()
-                                        .find(|p| p.attempt == id)
-                                        .and_then(|p| p.prompt.as_mut())
-                                        && prompt.serial == serial
-                                        && let Challenge::Fingerprint(value) =
-                                            &prompt.question.challenge
-                                    {
-                                        cx.write_to_clipboard(ClipboardItem::new_string(
-                                            value.clone(),
-                                        ));
-                                        prompt.copied = true;
-                                        cx.notify();
-                                    }
-                                },
-                            )),
+                            row()
+                                .child(
+                                    div()
+                                        .text_color(rgb(MUTED))
+                                        .child(self.t("主机指纹", "Host fingerprint")),
+                                )
+                                .child(div().flex_1())
+                                .child(
+                                    button(
+                                        ("copy-fingerprint", serial),
+                                        if prompt.copied { I::Check } else { I::Copy },
+                                        copy,
+                                    )
+                                    .role(Role::Button)
+                                    .aria_label(copy)
+                                    .text_color(rgb(ACCENT))
+                                    .on_click(cx.listener(
+                                        move |this, _, _, cx| {
+                                            if let Some(q) = this.question_mut(id, serial)
+                                                && let Challenge::Fingerprint(value, _) =
+                                                    &q.question.challenge
+                                            {
+                                                cx.write_to_clipboard(ClipboardItem::new_string(
+                                                    value.clone(),
+                                                ));
+                                                q.copied = true;
+                                                cx.notify();
+                                            }
+                                        },
+                                    )),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .font_family("monospace")
+                                .text_size(px(12.))
+                                .child(value.clone()),
                         ),
                 )
-                .child(
-                    div()
-                        .text_size(px(12.))
-                        .font_family("monospace")
-                        .child(value.clone()),
-                );
-            let notice=self.t(
-                "请通过可信渠道核对上方指纹。确认后将保存此指纹，并用于验证之后的连接。",
-                "Verify this fingerprint through a trusted source. It will be saved and checked on future connections.",
-            );
-            body = body.child(key).child(notice);
-            self.t("信任并继续", "Trust and continue")
-        } else {
-            self.t("继续", "Continue")
-        };
-        for ((label, _), field) in prompt.question.fields.iter().zip(&prompt.inputs) {
-            body = body.child(
-                col()
-                    .gap_1()
-                    .child(div().text_color(rgb(MUTED)).child(label.clone()))
-                    .child(Input::new(field)),
-            );
-        }
-        body.child(
-            row()
-                .justify_end()
-                .mt_1()
-                .child(
-                    button(("cancel-connect", serial), I::X, self.t("取消", "Cancel"))
-                        .role(Role::Button)
-                        .aria_label(self.t("取消", "Cancel"))
-                        .on_click(
-                            cx.listener(move |this, _, w, cx| this.cancel_attempt(id, w, cx)),
-                        ),
-                )
-                .child(
-                    row()
-                        .id(("answer", serial))
-                        .role(Role::Button)
-                        .aria_label(action)
-                        .cursor_pointer()
-                        .px_3()
-                        .h(px(33.))
-                        .rounded(px(10.))
-                        .bg(rgb(BLUE))
-                        .text_color(gpui_kit::rgb(0xffffff))
-                        .hover(|s| s.bg(rgb(0x438aff)))
-                        .active(|s| s.bg(rgb(0x2169d9)))
-                        .child(action)
+                .child(self.t(
+                    "要将此指纹保存到已知主机吗？",
+                    "Add this fingerprint to known hosts?",
+                ));
+            actions = actions.child(div().flex_1());
+            for (key, label, trust) in [
+                ("once", self.t("仅本次继续", "Continue once"), Trust::Once),
+                (
+                    "remember",
+                    self.t("保存并继续", "Add and continue"),
+                    Trust::Remember,
+                ),
+            ] {
+                actions = actions.child(
+                    action((key, serial), label, trust == Trust::Remember)
+                        .when(!self.prefs.zh, |el| el.px_3())
                         .on_click(cx.listener(move |this, e: &ClickEvent, w, cx| {
-                            // A double click must not accept the next pane's fingerprint.
-                            if !verifying || e.click_count() <= 1 {
-                                this.answer(id, serial, w, cx);
+                            if e.click_count() <= 1 {
+                                this.answer(id, serial, Some(trust), w, cx);
                             }
                         })),
-                ),
-        )
+                );
+            }
+        } else {
+            if !matches!(prompt.question.challenge, Challenge::Username(_))
+                || self.attempt(id).is_some_and(|p| p.jump.is_some())
+            {
+                body = body.child(
+                    div()
+                        .text_color(rgb(MUTED))
+                        .child(prompt.question.description.clone()),
+                );
+            }
+            for ((label, visible), field) in prompt.question.fields.iter().zip(&prompt.inputs) {
+                let input = Styled::h(Input::new(field).aria_label(label.clone()), px(36.))
+                    .rounded(px(10.))
+                    .bg(rgb(0x131727))
+                    .border_1()
+                    .border_color(rgb(RAISED));
+                if matches!(prompt.question.challenge, Challenge::Interactive(_)) {
+                    body = body.child(label.clone());
+                }
+                body = body.child(if *visible { input } else { input.mask_toggle() });
+            }
+            if let Some(search) = &prompt.search {
+                body = body.child(self.credential_list(id, prompt, search, cx));
+                if prompt.keys_only && self.view == View::Connecting(id) {
+                    actions = actions.child(
+                        action(("add-key", serial), self.t("添加密钥", "Add key"), false)
+                            .on_click(cx.listener(|this, _, w, cx| this.add_connection_key(w, cx))),
+                    );
+                }
+            }
+            let enabled = prompt.ready(&self.records, cx);
+            actions = actions.child(div().flex_1()).child(
+                action(("answer", serial), self.t("继续", "Continue"), enabled)
+                    .when(!enabled, |el| el.opacity(0.48).cursor_default())
+                    .when(enabled, |el| {
+                        el.on_click(cx.listener(move |this, e: &ClickEvent, w, cx| {
+                            if e.click_count() <= 1 {
+                                this.answer(id, serial, None, w, cx);
+                            }
+                        }))
+                    }),
+            );
+        }
+        body.child(actions)
     }
 }

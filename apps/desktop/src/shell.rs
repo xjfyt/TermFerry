@@ -229,8 +229,7 @@ impl Desktop {
         if let Some(p) = self.file_prompt()
             && !(cmd && k.key == "q")
         {
-            // The modal owns text input. Do not let global shortcuts reach a
-            // file pane or another connection while credentials are requested.
+            // The connection page owns text input while the file panes are hidden.
             if !p.composing(cx) && matches!(k.key.as_str(), "escape" | "tab") {
                 if k.key == "tab" {
                     p.cycle_question(m.shift, w, cx);
@@ -241,6 +240,22 @@ impl Desktop {
                 w.prevent_default();
             }
             return;
+        }
+        if let View::Connecting(id) = self.view
+            && let Some(p) = self.attempt(id)
+            && p.waiting_for_input()
+            && matches!(self.overlay, Overlay::None)
+            && self.tab_menu.is_none()
+        {
+            if p.composing(cx) {
+                return;
+            }
+            if k.key == "tab" && !cmd {
+                p.cycle_question(m.shift, w, cx);
+                cx.stop_propagation();
+                w.prevent_default();
+                return;
+            }
         }
         let search = self.search.focus_handle(cx).is_focused(w);
         let launch = self.launch.focus_handle(cx).is_focused(w);
@@ -373,11 +388,8 @@ impl Desktop {
                 "f" if matches!(self.view, View::Terminal(_)) => {
                     self.toggle_tool(Tool::Find, w, cx)
                 }
-                "w" if matches!(self.view, View::Connecting(_)) => {
-                    if !e.is_held {
-                        self.cancel(w, cx)
-                    }
-                }
+                "w" if e.is_held => {}
+                "w" if matches!(self.view, View::Connecting(_)) => self.cancel(w, cx),
                 "w" => {
                     if let View::Terminal(i) = self.view {
                         self.request_close(i, None, w, cx)
@@ -407,7 +419,9 @@ impl Desktop {
                     self.dashboard.escape(w, cx)
                 }
                 "escape" if search && self.panel.is_none() => self.escape_search(w, cx),
-                "escape" if matches!(self.view, View::Connecting(_)) => self.cancel(w, cx),
+                "escape" if matches!(self.view, View::Connecting(_)) && self.panel.is_none() => {
+                    self.cancel(w, cx)
+                }
                 "escape" if self.view == View::Launcher => self.leave_launcher(w, cx),
                 "escape" if self.pane_preview.is_some() => {
                     self.pane_preview = None;
@@ -419,7 +433,10 @@ impl Desktop {
                     self.hide_tool(w, cx)
                 }
                 // When a zoomed pane owns the keyboard, Escape must still reach Vim and other TUIs.
-                "escape" if self.view == View::Vault && self.panel.is_some() => {
+                "escape"
+                    if matches!(self.view, View::Vault | View::Connecting(_))
+                        && self.panel.is_some() =>
+                {
                     if let Some(panel) = &self.panel {
                         panel.update(cx, |p, cx| p.escape(w, cx))
                     }
@@ -605,7 +622,7 @@ impl Render for Desktop {
             self.session_title = title;
         }
         let body = match visible {
-            View::Connecting(id) => self.connection_view(id, cx).into_any_element(),
+            View::Connecting(id) => self.connection_view(id, w, cx).into_any_element(),
             View::Launcher => self
                 .launcher(w, cx, false)
                 .relative()
@@ -614,13 +631,19 @@ impl Render for Desktop {
                 })
                 .into_any_element(),
             View::Terminal(i) => self.workspace(i, cx).into_any_element(),
-            View::Files => div()
-                .size_full()
-                .child(self.files.clone())
-                .with_animation("files-enter", enter(195), |el, p| {
-                    el.relative().top(px(7. * (1. - p))).opacity(p)
-                })
-                .into_any_element(),
+            View::Files => {
+                if let Some(p) = self.waiting_file_prompt() {
+                    self.connection_view(p.attempt, w, cx).into_any_element()
+                } else {
+                    div()
+                        .size_full()
+                        .child(self.files.clone())
+                        .with_animation("files-enter", enter(195), |el, p| {
+                            el.relative().top(px(7. * (1. - p))).opacity(p)
+                        })
+                        .into_any_element()
+                }
+            }
             View::Settings => self
                 .settings
                 .clone()
@@ -682,9 +705,6 @@ impl Render for Desktop {
         }
         if self.settings.is_some() {
             return root;
-        }
-        if let Some(p) = self.file_prompt() {
-            return root.child(self.file_dialog(p, w, cx));
         }
         if let Some(menu) = &self.tab_menu
             && matches!(self.overlay, Overlay::None)

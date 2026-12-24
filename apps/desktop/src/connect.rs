@@ -9,6 +9,7 @@ use std::{
 use termferry_model::{AuthKind, Forward, ForwardKind, Identity, KnownHost, Log};
 use tokio::sync::{mpsc, oneshot};
 
+mod credentials;
 mod progress;
 use progress::{Phase, Stage};
 
@@ -20,18 +21,36 @@ enum Connected {
     Monitor(ssh::Session),
     Tunnel(String, ssh::Tunnel, ssh::Session),
 }
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Trust {
+    Once,
+    Remember,
+}
+
+impl Trust {
+    fn still_valid(self, fingerprint: &str, pins: &[String]) -> bool {
+        !fingerprint.is_empty()
+            && (self == Self::Once || !pins.is_empty())
+            && pins.iter().all(|pin| pin == fingerprint)
+    }
+}
+
+struct Login {
+    value: String,
+    identity: Option<Identity>,
+}
+
 enum Challenge {
-    Fingerprint(String),
-    Username,
-    Password,
-    Interactive,
+    Fingerprint(String, oneshot::Sender<Trust>),
+    Username(oneshot::Sender<Login>),
+    Password(oneshot::Sender<Login>),
+    Interactive(oneshot::Sender<Vec<String>>),
 }
 
 struct Question {
     challenge: Challenge,
     description: String,
     fields: Vec<(String, bool)>,
-    answer: oneshot::Sender<Vec<String>>,
 }
 enum Update {
     Stage(Stage),
@@ -43,6 +62,9 @@ struct Prompt {
     copied: bool,
     question: Question,
     inputs: Vec<Field>,
+    search: Option<Field>,
+    selected: Option<String>,
+    keys_only: bool,
 }
 pub(super) struct Pending {
     pub(super) host: Host,
@@ -59,7 +81,40 @@ pub(super) struct Pending {
     origin_side: Side,
     stage: Stage,
     prompt: Option<Prompt>,
+    history: Vec<Stage>,
+    show_log: bool,
+    copied_log: bool,
+    temporary_ids: Vec<String>,
 }
+fn credential<'a>(records: &'a [Record], key: &str) -> Option<&'a Identity> {
+    records.iter().find_map(|r| match &r.data {
+        Data::Identity(i) if r.id == key => Some(i),
+        _ => None,
+    })
+}
+
+impl Prompt {
+    fn ready(&self, records: &[Record], cx: &App) -> bool {
+        let selected = self
+            .selected
+            .as_deref()
+            .and_then(|key| credential(records, key));
+        if self.selected.is_some() && selected.is_none() {
+            return false;
+        }
+        match self.question.challenge {
+            Challenge::Username(_) => {
+                !self.inputs[0].read(cx).value().trim().is_empty()
+                    || selected.is_some_and(|i| !i.username.trim().is_empty())
+            }
+            Challenge::Password(_) => {
+                selected.is_some() || self.inputs[0].read(cx).text().len() != 0
+            }
+            _ => true,
+        }
+    }
+}
+
 impl Pending {
     pub(super) fn file_panel(&self) -> Option<FilePanel> {
         match self.target {
@@ -69,14 +124,18 @@ impl Pending {
     }
 
     pub(super) fn composing(&self, cx: &App) -> bool {
-        self.prompt
-            .as_ref()
-            .is_some_and(|prompt| prompt.inputs.iter().any(|i| i.read(cx).is_composing()))
+        self.prompt.as_ref().is_some_and(|prompt| {
+            prompt
+                .inputs
+                .iter()
+                .chain(&prompt.search)
+                .any(|i| i.read(cx).is_composing())
+        })
     }
 
     pub(super) fn cycle_question(&self, back: bool, w: &mut Window, cx: &mut Cx) {
         let Some(prompt) = &self.prompt else { return };
-        let fields = &prompt.inputs;
+        let fields: Vec<_> = prompt.inputs.iter().chain(&prompt.search).collect();
         let count = fields.len();
         if count > 0 {
             let next = fields
@@ -122,19 +181,18 @@ impl Drop for Pending {
     }
 }
 
-async fn ask(
+async fn ask<T>(
     tx: &Sender,
-    challenge: Challenge,
+    challenge: impl FnOnce(oneshot::Sender<T>) -> Challenge,
     description: String,
     fields: Vec<(String, bool)>,
-) -> Result<Vec<String>> {
+) -> Result<T> {
     let (answer, rx) = oneshot::channel();
     ensure!(
         tx.send(Update::Question(Question {
-            challenge,
+            challenge: challenge(answer),
             description,
             fields,
-            answer
         }))
         .is_ok(),
         "Cancelled"
@@ -253,80 +311,89 @@ impl Request {
                 "Conflicting host keys. Review Known Hosts."
             )
         );
-        let fingerprint = if let Some(saved) = known.pop() {
-            saved
+        let (fingerprint, trust) = if let Some(saved) = known.pop() {
+            (saved, Trust::Remember)
         } else {
             progress(Phase::Probe);
             let fingerprint = match via {
                 Some(jump) => jump.probe_via(&h.host, h.port).await?,
                 None => ssh::probe(&h.host, h.port).await?,
             };
-            ask(
+            let trust = ask(
                 tx,
-                Challenge::Fingerprint(fingerprint.clone()),
+                |reply| Challenge::Fingerprint(fingerprint.clone(), reply),
                 format!("{role} · {}:{}", h.host, h.port),
                 vec![],
             )
             .await?;
-            progress(Phase::SaveKey);
-            ensure!(
-                self.store.trust_host(KnownHost {
-                    host: h.host.clone(),
-                    port: h.port,
-                    fingerprint: fingerprint.clone()
-                })?,
-                "{}",
-                tr(
-                    zh,
-                    "主机指纹有变更，请重新连接并核对。",
-                    "Host keys changed. Reconnect to verify."
-                )
-            );
-            fingerprint
+            if trust == Trust::Remember {
+                progress(Phase::SaveKey);
+                ensure!(
+                    self.store.trust_host(KnownHost {
+                        host: h.host.clone(),
+                        port: h.port,
+                        fingerprint: fingerprint.clone()
+                    })?,
+                    "{}",
+                    tr(
+                        zh,
+                        "主机指纹有变更，请重新连接并核对。",
+                        "Host keys changed. Reconnect to verify."
+                    )
+                );
+            }
+            (fingerprint, trust)
         };
         progress(Phase::Identity);
-        let id = identity.unwrap_or_default();
+        // Ad hoc credentials belong to this attempt, never to the saved host's pool scope.
+        let mut temporary = identity.is_none() || trust == Trust::Once;
+        let mut id = identity.unwrap_or_default();
         let mut username = if h.username.is_empty() {
-            id.username
+            id.username.clone()
         } else {
             h.username
         };
         if username.is_empty() {
-            username = ask(
+            let login = ask(
                 tx,
                 Challenge::Username,
                 format!("{role} · {}:{}", h.host, h.port),
                 vec![(tr(zh, "用户名", "Username").into(), true)],
             )
-            .await?
-            .remove(0)
-            .trim()
-            .to_owned();
+            .await?;
+            if let Some(selected) = login.identity {
+                id = selected;
+            }
+            username = if login.value.trim().is_empty() {
+                id.username.clone()
+            } else {
+                login.value.trim().to_owned()
+            };
             ensure!(
-                !username.is_empty(),
+                !username.trim().is_empty(),
                 "{}",
                 tr(zh, "请输入用户名", "Username is required")
             );
         }
-        let passphrase = (!id.passphrase.is_empty()).then_some(id.passphrase);
-        let temporary = matches!(id.kind, AuthKind::Interactive)
-            || (matches!(id.kind, AuthKind::Password) && id.password.is_empty());
-        let auth = match id.kind {
-            AuthKind::Password => {
-                let password = if id.password.is_empty() {
-                    ask(
-                        tx,
-                        Challenge::Password,
-                        format!("{role} · {}@{}:{}", username, h.host, h.port),
-                        vec![(tr(zh, "密码", "Password").into(), false)],
-                    )
-                    .await?
-                    .remove(0)
-                } else {
-                    id.password
-                };
-                ssh::Auth::Password(password)
+        if id.kind == AuthKind::Password && id.password.is_empty() {
+            temporary = true;
+            let login = ask(
+                tx,
+                Challenge::Password,
+                format!("{role} · {}@{}:{}", username, h.host, h.port),
+                vec![(tr(zh, "密码", "Password").into(), false)],
+            )
+            .await?;
+            if let Some(selected) = login.identity {
+                id = selected;
+            } else {
+                id.password = login.value;
             }
+        }
+        let passphrase = (!id.passphrase.is_empty()).then_some(id.passphrase);
+        temporary |= matches!(id.kind, AuthKind::Interactive);
+        let auth = match id.kind {
+            AuthKind::Password => ssh::Auth::Password(id.password),
             AuthKind::Key => ssh::Auth::Key {
                 private_key: id.private_key,
                 passphrase,
@@ -344,13 +411,12 @@ impl Request {
                         let _ = answer.send(vec![]);
                     } else {
                         let _ = tx.send(Update::Question(Question {
-                            challenge: Challenge::Interactive,
+                            challenge: Challenge::Interactive(answer),
                             description: format!(
                                 "{login}\n{}\n{}",
                                 challenge.name, challenge.instructions
                             ),
                             fields: challenge.prompts,
-                            answer,
                         }));
                     }
                     rx
@@ -359,7 +425,7 @@ impl Request {
         };
         let current = pins()?;
         ensure!(
-            current.iter().all(|p| p == &fingerprint) && !current.is_empty(),
+            trust.still_valid(&fingerprint, &current),
             "{}",
             tr(
                 zh,
@@ -442,12 +508,11 @@ impl Desktop {
     fn resolve_route(&self, id: &str, host: &Host) -> Result<(Endpoint, Option<Endpoint>)> {
         let device = self.store.status().device_id;
         let endpoint = |key: &str, h: &Host| -> Result<Endpoint> {
-            let identity = h.identity_id.as_ref().and_then(|id| {
-                self.records.iter().find_map(|r| match &r.data {
-                    Data::Identity(person) if &r.id == id => Some(person.clone()),
-                    _ => None,
-                })
-            });
+            let identity = h
+                .identity_id
+                .as_deref()
+                .and_then(|id| credential(&self.records, id))
+                .cloned();
             ensure!(
                 h.identity_id.is_none() || identity.is_some(),
                 "{} · {}",
@@ -590,6 +655,10 @@ impl Desktop {
         let attempt = self.next_attempt;
         let zh = self.prefs.zh;
         let file_attempt = matches!(target, Placement::Files(_));
+        let stage = Stage {
+            phase: Phase::KnownHosts,
+            is_jump: jump_snapshot.is_some(),
+        };
         self.pending.push(Pending {
             attempt,
             order: attempt,
@@ -597,10 +666,11 @@ impl Desktop {
             origin: self.view,
             origin_side: self.side,
             error: None,
-            stage: Stage {
-                phase: Phase::KnownHosts,
-                is_jump: jump_snapshot.is_some(),
-            },
+            stage,
+            history: vec![stage],
+            show_log: false,
+            copied_log: false,
+            temporary_ids: vec![],
             host,
             jump: jump_snapshot,
             id,
@@ -686,6 +756,8 @@ impl Desktop {
             let changed_identity = std::iter::once(&p.host)
                 .chain(p.jump.iter())
                 .filter_map(|h| h.identity_id.as_deref())
+                .chain(p.temporary_ids.iter().map(String::as_str))
+                .chain(p.prompt.as_ref().and_then(|q| q.selected.as_deref()))
                 .any(|key| {
                     identity(&self.records, key).map(|i| &self.records[i])
                         != identity(records, key).map(|i| &records[i])
@@ -780,6 +852,15 @@ impl Desktop {
         let Some(slot) = self.pending.iter().position(|p| p.attempt == id) else {
             return;
         };
+        if self.view == View::Connecting(id)
+            && let Some(panel) = &self.panel
+        {
+            if panel.read(cx).has_pending_edits() {
+                panel.update(cx, |p, cx| p.escape(w, cx));
+                return;
+            }
+            self.panel = None;
+        }
         let p = self.pending.remove(slot);
         if let Some(side) = p.file_panel() {
             self.files
@@ -805,6 +886,47 @@ impl Desktop {
         self.restore_focus(w, cx);
         cx.notify()
     }
+    fn edit_attempt(&mut self, id: usize, w: &mut Window, cx: &mut Cx) {
+        if self.view != View::Connecting(id) || self.panel.is_some() {
+            return;
+        }
+        let Some(p) = self.attempt(id) else { return };
+        let key = (!p.id.is_empty()).then(|| p.id.clone());
+        let host = p.host.clone();
+        let panel =
+            cx.new(|cx| Panel::retry_host(key, &host, self.store.clone(), self.prefs.zh, w, cx));
+        cx.observe(&panel, |_, _, cx| cx.notify()).detach();
+        cx.subscribe_in(
+            &panel,
+            w,
+            move |this, _, event: &termferry_forms::Event, w, cx| {
+                if this.view != View::Connecting(id) {
+                    return;
+                }
+                match event {
+                    termferry_forms::Event::Changed => this.reload(cx),
+                    termferry_forms::Event::Close => {
+                        this.panel = None;
+                        this.restore_focus(w, cx);
+                        cx.notify();
+                    }
+                    termferry_forms::Event::Connect(key) => {
+                        this.panel = None;
+                        this.reload(cx);
+                        if let Some(p) = this.pending.iter_mut().find(|p| p.attempt == id) {
+                            p.id = key.clone();
+                        }
+                        this.retry_attempt(id, w, cx);
+                    }
+                    _ => {}
+                }
+            },
+        )
+        .detach();
+        self.panel = Some(panel);
+        cx.notify();
+    }
+
     fn retry_attempt(&mut self, id: usize, w: &mut Window, cx: &mut Cx) {
         if self.view != View::Connecting(id) {
             return;
@@ -845,7 +967,22 @@ impl Desktop {
             _ => Placement::New,
         }
     }
-    fn answer(&mut self, id: usize, serial: usize, w: &mut Window, cx: &mut Cx) {
+    fn question_mut(&mut self, id: usize, serial: usize) -> Option<&mut Prompt> {
+        self.pending
+            .iter_mut()
+            .find(|p| p.attempt == id)?
+            .prompt
+            .as_mut()
+            .filter(|q| q.serial == serial)
+    }
+    fn answer(
+        &mut self,
+        id: usize,
+        serial: usize,
+        trust: Option<Trust>,
+        w: &mut Window,
+        cx: &mut Cx,
+    ) {
         if (self.view != View::Connecting(id) && self.file_prompt().is_none_or(|p| p.attempt != id))
             || self.closing.is_some()
             || self.settings.is_some()
@@ -853,21 +990,46 @@ impl Desktop {
         {
             return;
         }
-        if let Some(prompt) = self
-            .pending
-            .iter_mut()
-            .find(|p| p.attempt == id && p.prompt.as_ref().is_some_and(|q| q.serial == serial))
-            .and_then(|p| p.prompt.take())
+        let Some(p) = self.pending.iter_mut().find(|p| p.attempt == id) else {
+            return;
+        };
+        let Some(prompt) = p.prompt.as_ref() else {
+            return;
+        };
+        if prompt.serial != serial
+            || p.composing(cx)
+            || !prompt.ready(&self.records, cx)
+            || matches!(prompt.question.challenge, Challenge::Fingerprint(..)) != trust.is_some()
         {
-            let answers = prompt
-                .inputs
-                .iter()
-                .map(|i| i.read(cx).value().to_string())
-                .collect();
-            let _ = prompt.question.answer.send(answers);
-            self.restore_focus(w, cx);
-            cx.notify();
+            return;
         }
+        let prompt = p.prompt.take().unwrap();
+        let mut answers: Vec<_> = prompt
+            .inputs
+            .iter()
+            .map(|i| i.read(cx).value().to_string())
+            .collect();
+        match prompt.question.challenge {
+            Challenge::Fingerprint(_, reply) => {
+                let _ = reply.send(trust.unwrap());
+            }
+            Challenge::Username(reply) | Challenge::Password(reply) => {
+                let identity = prompt.selected.and_then(|key| {
+                    let identity = credential(&self.records, &key)?.clone();
+                    p.temporary_ids.push(key);
+                    Some(identity)
+                });
+                let _ = reply.send(Login {
+                    value: answers.remove(0),
+                    identity,
+                });
+            }
+            Challenge::Interactive(reply) => {
+                let _ = reply.send(answers);
+            }
+        }
+        self.restore_focus(w, cx);
+        cx.notify();
     }
 
     fn handle_update(&mut self, slot: usize, update: Update, w: &mut Window, cx: &mut Cx) {
@@ -886,6 +1048,7 @@ impl Desktop {
                         return;
                     }
                     p.stage = stage;
+                    p.history.push(stage);
                 }
             }
             Update::Question(question) => {
@@ -899,6 +1062,14 @@ impl Desktop {
                             .masked(!*visible)
                     });
                     cx.subscribe_in(&field, w, move |this, field, ev: &InputEvent, w, cx| {
+                        if matches!(ev, InputEvent::Change) {
+                            if let Some(q) = this.question_mut(attempt, serial)
+                                && matches!(q.question.challenge, Challenge::Password(_))
+                            {
+                                q.selected = None;
+                            }
+                            cx.notify();
+                        }
                         if matches!(ev, InputEvent::PressEnter { .. })
                             && !field.read(cx).is_composing()
                         {
@@ -913,14 +1084,37 @@ impl Desktop {
                             if let Some(next) = prompt.inputs.get(idx + 1) {
                                 w.focus(&next.focus_handle(cx), cx)
                             } else {
-                                this.answer(attempt, serial, w, cx)
+                                this.answer(attempt, serial, None, w, cx)
                             }
                         }
                     })
                     .detach();
                     inputs.push(field);
                 }
+                let pending = &self.pending[slot];
+                let search = (pending.active_host().identity_id.is_none()
+                    && matches!(
+                        question.challenge,
+                        Challenge::Username(_) | Challenge::Password(_)
+                    ))
+                .then(|| {
+                    let placeholder = self.t("搜索身份或密钥", "Search identities or keys");
+                    let field = cx.new(|cx| InputState::new(w, cx).placeholder(placeholder));
+                    cx.subscribe(&field, move |this, _, ev: &InputEvent, cx| {
+                        if matches!(ev, InputEvent::Change)
+                            && let Some(q) = this.question_mut(attempt, serial)
+                        {
+                            q.selected = None;
+                            cx.notify();
+                        }
+                    })
+                    .detach();
+                    field
+                });
                 self.pending[slot].prompt = Some(Prompt {
+                    search,
+                    selected: None,
+                    keys_only: false,
                     serial,
                     question,
                     inputs,
@@ -1084,6 +1278,19 @@ impl Desktop {
 mod tests {
     use super::*;
     #[::core::prelude::v1::test]
+    fn trust_once_only_relaxes_the_storage_requirement() {
+        let same = ["approved".to_string()];
+        assert!(Trust::Once.still_valid("approved", &[]));
+        assert!(!Trust::Remember.still_valid("approved", &[]));
+        for trust in [Trust::Once, Trust::Remember] {
+            assert!(trust.still_valid("approved", &same));
+            assert!(!trust.still_valid("", &[]));
+            assert!(!trust.still_valid("other", &same));
+            assert!(!trust.still_valid("approved", &["approved".into(), "other".into()]));
+        }
+    }
+
+    #[::core::prelude::v1::test]
     fn file_questions_stay_on_their_own_pane_and_keep_arrival_order() {
         let runtime = tokio::runtime::Builder::new_current_thread()
             .build()
@@ -1105,14 +1312,20 @@ mod tests {
                 phase: Phase::Probe,
                 is_jump: false,
             },
+            history: vec![],
+            show_log: false,
+            copied_log: false,
+            temporary_ids: vec![],
             prompt: Some(Prompt {
+                search: None,
+                selected: None,
+                keys_only: false,
                 serial,
                 copied: false,
                 question: Question {
-                    challenge: Challenge::Fingerprint(String::new()),
+                    challenge: Challenge::Fingerprint(String::new(), oneshot::channel().0),
                     description: String::new(),
                     fields: vec![],
-                    answer: oneshot::channel().0,
                 },
                 inputs: vec![],
             }),
@@ -1123,6 +1336,8 @@ mod tests {
             attempt(Placement::Files(FilePanel::Right), 3, 2),
         ];
         let active = |pending: &[Pending]| next_file_prompt(pending).and_then(Pending::file_panel);
+        pending[2].prompt.as_mut().unwrap().question.description = "challenge-marker".into();
+        assert!(!pending[2].log_text(false).contains("challenge-marker"));
         assert_eq!(active(&pending), Some(FilePanel::Right));
         pending[2].prompt.take();
         assert_eq!(active(&pending), Some(FilePanel::Left));
@@ -1141,7 +1356,7 @@ mod tests {
                 let (b, mut bx) = mpsc::unbounded_channel();
                 let start = |tx: Sender| {
                     tokio::spawn(async move {
-                        ask(&tx, Challenge::Username, String::new(), vec![]).await
+                        ask(&tx, Challenge::Interactive, String::new(), vec![]).await
                     })
                 };
                 let first = start(a);
@@ -1152,7 +1367,10 @@ mod tests {
                 let Some(Update::Question(q2)) = bx.recv().await else {
                     panic!()
                 };
-                q2.answer.send(vec!["second".into()]).unwrap();
+                let Challenge::Interactive(reply) = q2.challenge else {
+                    panic!()
+                };
+                reply.send(vec!["second".into()]).unwrap();
                 assert_eq!(second.await.unwrap().unwrap(), ["second"]);
                 assert!(!first.is_finished());
                 drop(q1);
