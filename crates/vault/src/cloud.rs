@@ -34,6 +34,13 @@ pub(crate) struct RemoteDevice {
     delegated: bool,
     id: String,
     name: String,
+    #[serde(default)]
+    platform: String,
+    #[serde(default)]
+    arch: String,
+    #[serde(default)]
+    version: String,
+    last_active: Option<i64>,
     public_key: String,
     status: String,
     envelope: Option<String>,
@@ -409,6 +416,10 @@ impl Store {
             .map(|d| Device {
                 id: d.id,
                 name: d.name,
+                platform: d.platform,
+                arch: d.arch,
+                version: d.version,
+                last_active: d.last_active,
                 approved: d.status == "trusted",
                 revoked: d.status == "revoked",
                 pairing_code: pairing(&d.public_key),
@@ -494,6 +505,26 @@ impl Store {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn device_metadata_is_optional_for_older_servers() {
+        let mut value = serde_json::json!({
+            "id": "example", "name": "Laptop", "public_key": "",
+            "status": "trusted", "vault_id": "sample", "epoch": "one"
+        });
+        let legacy: RemoteDevice = serde_json::from_value(value.clone()).unwrap();
+        assert!(legacy.platform.is_empty() && legacy.arch.is_empty() && legacy.version.is_empty());
+        assert_eq!(legacy.last_active, None);
+        value["platform"] = "macos".into();
+        value["arch"] = "aarch64".into();
+        value["version"] = "1.0".into();
+        value["last_active"] = 1_700_000_000.into();
+        let current: RemoteDevice = serde_json::from_value(value).unwrap();
+        assert_eq!(current.platform, "macos");
+        assert_eq!(current.arch, "aarch64");
+        assert_eq!(current.version, "1.0");
+        assert_eq!(current.last_active, Some(1_700_000_000));
+    }
+
     #[test]
     fn desktop_server_requires_confidential_transport() {
         for good in ["http://127.0.0.1:8080", "https://sync.example.org"] {

@@ -1,4 +1,5 @@
 use super::*;
+mod devices;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 // Pre-fill the editable field only. Binding a vault to a server requires a successful login.
@@ -426,87 +427,16 @@ impl Settings {
         );
     }
 
-    pub(super) fn devices(&self, status: &Status, cx: &Context<Self>) -> Div {
-        let mut details = section()
-            .child(
-                row()
-                    .justify_between()
-                    .child(title(self.t("登录设备", "Devices")))
-                    .child(button(
-                        cx,
-                        "refresh-list",
-                        self.t("刷新", "Refresh"),
-                        RAISED,
-                        |s, _, cx| s.fetch_devices(cx),
-                    )),
-            )
-            .child(caption(if can_approve(status) {
-                self.t("批准新设备前，请在两台设备上逐字核对配对码。",
-                "Compare the pairing codes on both devices before approving.")
-            } else {
-                self.t("请在网页版「登录设备」管理托管同步授权。请撤销不再使用或无法识别的设备。",
-                "Manage sync approvals in Devices on the web. Revoke access for unused or unfamiliar devices.")
-            }));
-        for d in &self.devices {
-            let is_self = d.id == status.device_id;
-            let trusted = d.approved && !d.revoked;
-            let (state, color) = if d.revoked {
-                (self.t("已撤销", "Revoked"), DANGER)
-            } else if is_self {
-                (self.t("当前设备", "This device"), SUCCESS)
-            } else if trusted {
-                (self.t("已信任", "Trusted"), SUCCESS)
-            } else if can_approve(status) {
-                (self.t("待批准", "Pending"), MUTED)
-            } else {
-                (self.t("未就绪", "Not ready"), MUTED)
-            };
-            let mut item = card()
-                .child(
-                    row()
-                        .justify_between()
-                        .child(title(d.name.clone()).flex_1().min_w_0().truncate())
-                        .child(caption(state).text_color(rgb(color))),
-                )
-                .when(can_approve(status), |el| {
-                    el.child(code_box(&d.pairing_code))
-                });
-            if !d.revoked && !is_self {
-                let mut actions = row();
-                if !trusted && can_approve(status) {
-                    let device = d.clone();
-                    actions = actions.child(button(
-                        cx,
-                        format!("approve-{}", d.id),
-                        self.t("批准", "Approve"),
-                        PRIMARY,
-                        move |s, _, _| s.to_confirm = Some(Action::Approve(device.clone())),
-                    ));
-                }
-                let device = d.clone();
-                item = item.child(actions.child(button(
-                    cx,
-                    format!("revoke-{}", d.id),
-                    self.t("撤销", "Revoke"),
-                    RAISED,
-                    move |s, _, _| s.to_confirm = Some(Action::Revoke(device.clone())),
-                )));
-            }
-            details = details.child(item);
-        }
-        details
-    }
-
     pub(super) fn confirmation(&self, action: &Action, cx: &Context<Self>) -> Div {
         let mut view = card();
         let warning=match action {
             Action::Approve(d)=>{
-                view=view.child(title(d.name.clone())).child(code_box(&d.pairing_code));
+                view=view.child(title(self.t("批准这台设备？","Approve this device?"))).child(self.device_summary(d)).child(code_box(&d.pairing_code));
                 self.t("请与新设备上的配对码核对。一致才可继续。批准后，新设备将能解密同步数据。",
                     "Verify this exact pairing code on the new device. Approval allows the device to decrypt synced data.")
             }
             Action::Revoke(d)=>{
-                view=view.child(title(d.name.clone())).when(can_approve(&self.store.status()),|el|el.child(code_box(&d.pairing_code)));
+                view=view.child(title(self.t("撤销这台设备的访问权限？","Revoke access for this device?"))).child(self.device_summary(d)).when(can_approve(&self.store.status()),|el|el.child(code_box(&d.pairing_code)));
                 self.t("停止此设备后续同步。已下载的凭据仍可使用，如有需要请在服务器轮换密钥。",
                     "Stop further sync. Downloaded credentials remain usable. Rotate keys on affected servers if needed.")
             }
@@ -564,7 +494,11 @@ impl Settings {
                 .child(button(
                     cx,
                     "confirm",
-                    self.t("确认", "Confirm"),
+                    match action {
+                        Action::Approve(_) => self.t("确认批准", "Approve"),
+                        Action::Revoke(_) => self.t("确认撤销", "Revoke access"),
+                        _ => self.t("确认", "Confirm"),
+                    },
                     if destructive { ALERT } else { PRIMARY },
                     |s, _, cx| s.apply_action(cx),
                 ))

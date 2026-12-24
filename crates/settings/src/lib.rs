@@ -673,7 +673,11 @@ impl Render for Settings {
             .bg(rgb(SIDE))
             .text_color(rgb(TEXT))
             .text_size(px(14.));
-        let mut content = section().mx_auto().max_w(px(600.)).py(px(18. + 12. * room));
+        let max_width = if self.tab == Tab::Devices { 680. } else { 600. };
+        let mut content = section()
+            .mx_auto()
+            .max_w(px(max_width))
+            .py(px(18. + 12. * room));
         if let Some((text, err)) = &self.message {
             content = content.child(
                 caption(text.clone())

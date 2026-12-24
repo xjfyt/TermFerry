@@ -146,6 +146,11 @@ pub struct Conflict {
 
 #[derive(Clone)]
 pub struct Device {
+    pub platform: String,
+    pub arch: String,
+    pub version: String,
+    /// Server-reported activity, in Unix seconds. Older servers may omit it.
+    pub last_active: Option<i64>,
     pub id: String,
     pub name: String,
     pub approved: bool,

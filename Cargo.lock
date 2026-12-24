@@ -8802,6 +8802,7 @@ name = "termferry-settings"
 version = "0.3.3"
 dependencies = [
  "anyhow",
+ "chrono",
  "gpui-kit",
  "reqwest",
  "serde",

@@ -20,7 +20,7 @@ Web 使用 HttpOnly、SameSite=Lax 的 `tf_session` Cookie，HTTPS 时设置 Sec
 | `GET /v1/me`、`POST /v1/logout` | 已登录 | 查询 subject、kind、csrf、device_id，或销毁本次会话 |
 | `POST /v1/devices` | 桌面 SSO | 绑定本会话。首台仅可在空库显式初始化。重登检查原设备公钥及设备秘密 |
 | `GET /v1/devices/me` | 已绑定桌面 | 查询本人设备状态及专属密钥信封 |
-| `GET /v1/devices` | 本人 Web 或可信桌面 | 设备 ID、名称、平台、架构、版本、状态、活跃与同步时间（Unix 秒）。`managed_ready` 为真时 `auto_enroll` 表示自动授权设置。`request_active` 表示待批申请有效，`authorized` 表示已获限时重新登录许可。列表不含密钥信封 |
+| `GET /v1/devices` | 本人 Web 或可信桌面 | 设备 ID、名称、平台、架构、版本、状态、活跃与同步时间（Unix 秒）。`managed_ready` 为真时 `auto_enroll` 表示自动授权设置。`request_active` 表示待批申请有效，`authorized` 表示已获限时重新登录许可。桌面读取可选的 `platform`、`arch`、`version` 和 `last_active`，缺少时省略对应说明或用横线代替时间。列表不含密钥信封 |
 | `PATCH /v1/devices/{id}` | 同上 | name 为非空无控制字符文本，最长 192 字节 |
 | `POST /v1/devices/managed` | 持有主密钥的可信桌面 | 输入 `envelope`，首次委托记录子密钥。重复提交返回 409 |
 | `POST /v1/devices/enrollment` | 已完成委托的本人 Web | 输入布尔值 `auto_enroll`，修改新设备自动授权，成功返回 204 |
