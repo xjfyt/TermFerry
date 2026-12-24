@@ -24,6 +24,7 @@ mod chrome;
 mod closing;
 mod connect;
 mod dashboard;
+mod dock;
 mod hosts;
 mod launcher;
 mod tools;
@@ -149,9 +150,11 @@ struct Desktop {
     rename: Field,
     closed: Vec<Closed>,
     tool: Option<Tool>,
-    session_panel: Option<session_panel::SessionPanel>,
+    session_panels: Vec<session_panel::SessionPanel>,
+    dock: dock::Dock,
     snippet_filter: Field,
     pane_preview: Option<bool>,
+    split_filter: Field,
     zoomed: bool,
     session_title: String,
     press: Option<(Point<Pixels>, usize)>,
@@ -219,6 +222,24 @@ impl Desktop {
         let snippet_filter = cx.new(|cx| {
             InputState::new(window, cx).placeholder(tr(prefs.zh, "搜索片段", "Search snippets"))
         });
+        let split_filter = cx.new(|cx| InputState::new(window, cx));
+        cx.subscribe_in(
+            &split_filter,
+            window,
+            |this, _, event: &InputEvent, w, cx| match event {
+                InputEvent::Change => cx.notify(),
+                InputEvent::PressEnter { .. } if !this.split_filter.read(cx).is_composing() => {
+                    if let (Some(vertical), View::Terminal(i)) = (this.pane_preview, this.view)
+                        && let Some((key, _)) = this.split_hosts(cx).first()
+                    {
+                        let key = key.to_string();
+                        this.connect_id(&key, Placement::Split(i, vertical), w, cx);
+                    }
+                }
+                _ => {}
+            },
+        )
+        .detach();
         let rename = cx.new(|cx| InputState::new(window, cx));
         cx.subscribe_in(
             &rename,
@@ -404,9 +425,11 @@ impl Desktop {
             rename,
             closed: vec![],
             tool: None,
-            session_panel: None,
+            session_panels: Vec::new(),
+            dock: dock::Dock::default(),
             snippet_filter,
             pane_preview: None,
+            split_filter,
             zoomed: false,
             session_title: String::new(),
             press: None,
@@ -498,9 +521,7 @@ impl Desktop {
         let zh = self.prefs.zh;
         if previous.zh != zh {
             self.dashboard.set_language(zh, w, cx);
-            if matches!(self.tool, Some(Tool::Directory | Tool::Monitor)) {
-                self.hide_tool(w, cx);
-            }
+            self.session_panels.clear();
         }
         component::set_locale(if zh { "zh-CN" } else { "en" });
         self.search.update(cx, |field, cx| {

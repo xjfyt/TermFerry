@@ -100,7 +100,7 @@ pub(super) fn control(
 }
 
 const CAPTION_WIDTH: f32 = 42.;
-const HEADER_HEIGHT: f32 = 51.;
+pub(super) const HEADER_HEIGHT: f32 = 51.;
 
 fn caption_width(w: &Window) -> f32 {
     if cfg!(windows) && !w.is_fullscreen() {

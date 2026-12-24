@@ -6,6 +6,7 @@ use termferry_files::{Directory, OpenInSftp};
 
 pub(super) struct SessionPanel {
     owner: EntityId,
+    pub(super) tool: Tool,
     body: Body,
 }
 enum Body {
@@ -24,53 +25,81 @@ impl Desktop {
     }
 
     pub(super) fn sync_panel(&mut self, w: &mut Window, cx: &mut Cx) {
-        let Some(tool @ (Tool::Directory | Tool::Monitor)) = self.tool else {
-            self.session_panel = None;
-            return;
-        };
-        let Some(pane) = self.active_ssh(cx) else {
-            self.tool = None;
-            self.session_panel = None;
+        if !cx.has_active_drag() && self.dock.preview.take().is_some() {
             cx.notify();
+        }
+        if self.session_panels.is_empty() {
             return;
-        };
-        let owner = pane.term.entity_id();
-        let term = pane.term.clone();
-        let (id, _, session) = pane.remote.as_ref().unwrap();
-        let id = id.clone();
-        let session = session.clone();
-        let zh = self.prefs.zh;
-        if let Some(panel) = &mut self.session_panel {
-            if panel.owner != owner {
-                self.tool = None;
-                self.session_panel = None;
+        }
+        let owner = self.active_ssh(cx).map(|p| p.term.clone());
+        self.session_panels.retain_mut(|panel| {
+            let Some(term) = &owner else {
                 cx.notify();
-                return;
+                return false;
+            };
+            if panel.owner != term.entity_id() {
+                cx.notify();
+                return false;
             }
-            match (&mut panel.body, tool) {
-                (Body::Resources(_), Tool::Monitor) => return,
-                (Body::Files(view, last), Tool::Directory) => {
-                    let revision = term.read(cx).cwd_revision();
-                    if *last != revision {
-                        *last = revision;
-                        if let Some(path) = term.read(cx).remote_cwd().map(str::to_owned) {
-                            view.update(cx, |v, cx| v.report_cwd(&path, cx));
-                        }
+            if let Body::Files(view, last) = &mut panel.body {
+                let term = term.read(cx);
+                if *last != term.cwd_revision() {
+                    *last = term.cwd_revision();
+                    if let Some(path) = term.remote_cwd().map(str::to_owned) {
+                        view.update(cx, |v, cx| v.report_cwd(&path, cx));
                     }
-                    return;
                 }
-                _ => (),
+            }
+            true
+        });
+        self.adjust_panels(w, cx);
+    }
+
+    pub(super) fn session_open(&self, tool: Tool) -> bool {
+        self.session_panels.iter().any(|p| p.tool == tool)
+    }
+
+    pub(super) fn adjust_panels(&self, w: &Window, cx: &mut Cx) {
+        for panel in &self.session_panels {
+            let wide = self.dock.edge(panel.tool).wide() && w.viewport_size().width >= px(680.);
+            match &panel.body {
+                Body::Files(view, _) if view.read(cx).wide() != wide => {
+                    view.update(cx, |v, cx| v.set_wide(wide, cx))
+                }
+                Body::Resources(view) if view.read(cx).wide != wide => view.update(cx, |v, cx| {
+                    v.wide = wide;
+                    cx.notify();
+                }),
+                _ => {}
             }
         }
+    }
+
+    pub(super) fn toggle_session(&mut self, tool: Tool, w: &mut Window, cx: &mut Cx) {
+        self.sync_panel(w, cx);
+        if self.session_open(tool) {
+            self.session_panels.retain(|p| p.tool != tool);
+            self.restore_focus(w, cx);
+            cx.notify();
+            return;
+        }
+        let Some(pane) = self.active_ssh(cx) else {
+            return;
+        };
+        let term = pane.term.clone();
+        let owner = term.entity_id();
+        let (id, _, session) = pane.remote.as_ref().unwrap().clone();
+        let zh = self.prefs.zh;
         let body = if tool == Tool::Directory {
             let cwd = term.read(cx).remote_cwd().map(str::to_owned);
             let focus = term.focus_handle(cx);
             let view = cx.new(|cx| Directory::new(session, zh, cwd, focus, w, cx));
             cx.subscribe_in(&view, w, move |this, source, ev: &OpenInSftp, w, cx| {
-                let Some(panel) = &this.session_panel else {
-                    return;
-                };
-                if !matches!(&panel.body,Body::Files(v,_) if v == source) {
+                if !this
+                    .session_panels
+                    .iter()
+                    .any(|p| matches!(&p.body, Body::Files(v,_) if v==source))
+                {
                     return;
                 }
                 let Some(pane) = this.active_ssh(cx) else {
@@ -107,21 +136,22 @@ impl Desktop {
                     .unwrap_or_else(|| cx.new(|cx| Monitor::new(session, zh, cx))),
             )
         };
-        self.session_panel = Some(SessionPanel { owner, body });
+        self.session_panels.push(SessionPanel { owner, body, tool });
+        self.adjust_panels(w, cx);
+        self.restore_focus(w, cx);
         cx.notify();
     }
 
-    pub(super) fn render_session_panel(&self, pane: &workspace::Pane, cx: &Cx) -> Div {
+    pub(super) fn render_session_panel(&self, tool: Tool, pane: &workspace::Pane, cx: &Cx) -> Div {
         let panel = col()
-            .h_full()
-            .w(px(332.))
-            .flex_shrink_0()
-            .rounded(px(15.))
+            .size_full()
             .overflow_hidden()
             .bg(rgb(SIDE))
             .text_color(rgb(TEXT));
-        if let Some(active) = &self.session_panel
-            && active.owner == pane.term.entity_id()
+        if let Some(active) = self
+            .session_panels
+            .iter()
+            .find(|p| p.tool == tool && p.owner == pane.term.entity_id())
             && !pane.term.read(cx).exited()
         {
             match &active.body {

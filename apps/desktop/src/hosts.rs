@@ -213,7 +213,7 @@ impl Desktop {
         rows
     }
 
-    fn order_hosts(&self, rows: &mut [(&str, &Host)]) {
+    pub(super) fn order_hosts(&self, rows: &mut [(&str, &Host)]) {
         let auto = !self.card_order.manual;
         sort_hosts(
             rows,

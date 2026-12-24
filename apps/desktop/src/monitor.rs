@@ -11,6 +11,7 @@ static SAMPLE_SLOTS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(
 pub(super) struct Monitor {
     session: ssh::Session,
     zh: bool,
+    pub(super) wide: bool,
     previous: Option<ResourceSample>,
     history: VecDeque<Metrics>,
     failure: Option<bool>,
@@ -32,6 +33,7 @@ impl Monitor {
         let mut panel = Self {
             session,
             zh,
+            wide: false,
             previous: None,
             history: VecDeque::new(),
             failure: None,
@@ -167,6 +169,7 @@ impl Monitor {
             },
         )
         .w_full()
+        .flex_shrink_0()
         .h(px(32.))
     }
 
@@ -199,6 +202,7 @@ impl Monitor {
         div()
             .relative()
             .h(px(32.))
+            .flex_shrink_0()
             .child(self.plot(first, peak, ACCENT))
             .child(
                 div()
@@ -547,10 +551,9 @@ impl Render for Monitor {
             |[a, b, c]| format!("{a:.2}   {b:.2}   {c:.2}"),
         );
         let content = col()
-            .id("metrics")
-            .flex_1()
+            .flex_shrink_0()
+            .when(self.wide, |d| d.grid().grid_cols(3))
             .gap_2()
-            .overflow_y_scroll()
             .child(
                 card("CPU", pct(m.cpu_percent), ACCENT)
                     .child(self.plot(|m| m.cpu_percent, 100., ACCENT))
@@ -611,7 +614,13 @@ impl Render for Monitor {
             ))
             .child(self.process_table(cx))
             .child(self.system_info(m, cx));
-        panel.child(content)
+        panel.child(
+            col()
+                .id("metrics")
+                .flex_1()
+                .overflow_y_scroll()
+                .child(content),
+        )
     }
 }
 

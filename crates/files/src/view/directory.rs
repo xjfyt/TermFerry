@@ -128,6 +128,7 @@ async fn browse(
 
 pub struct Directory {
     zh: bool,
+    wide: bool,
     route: Route,
     content: Content,
     requests: watch::Sender<(usize, String)>,
@@ -185,6 +186,7 @@ impl Directory {
         .detach();
         Self {
             zh,
+            wide: false,
             route,
             field,
             terminal_focus,
@@ -196,6 +198,14 @@ impl Directory {
             hidden: false,
             copied: None,
         }
+    }
+
+    pub fn wide(&self) -> bool {
+        self.wide
+    }
+    pub fn set_wide(&mut self, wide: bool, cx: &mut Context<Self>) {
+        self.wide = wide;
+        cx.notify();
     }
 
     pub fn report_cwd(&mut self, path: &str, cx: &mut Context<Self>) {
@@ -581,12 +591,19 @@ impl Render for Directory {
             .overflow_hidden()
             .p_2()
             .gap_2()
-            .rounded(px(15.))
             .bg(rgb(PANEL))
             .text_color(rgb(TEXT))
             .text_size(px(13.))
-            .child(self.header(cx))
-            .child(self.address(cx))
+            .when(self.wide, |d| {
+                d.child(
+                    row()
+                        .child(div().w(px(300.)).child(self.header(cx)))
+                        .child(div().min_w_0().flex_1().child(self.address(cx))),
+                )
+            })
+            .when(!self.wide, |d| {
+                d.child(self.header(cx)).child(self.address(cx))
+            })
             .child(col().flex_1().overflow_hidden().child(self.browser(cx)))
             .when(self.help, |el| {
                 el.child(enter("follow-help", self.help_panel(cx)))

@@ -36,7 +36,7 @@ impl Desktop {
                         I::FolderOpen,
                         format!("{files}   {}", if mac { "⌘⇧E" } else { "Ctrl Shift E" }),
                         t,
-                        self.tool == Some(Tool::Directory),
+                        self.session_open(Tool::Directory),
                     )
                     .on_click(
                         cx.listener(|this, _, w, cx| this.toggle_tool(Tool::Directory, w, cx)),
@@ -48,7 +48,7 @@ impl Desktop {
                         I::ChartPie,
                         format!("{stats}   {}", if mac { "⌘⇧M" } else { "Ctrl Shift M" }),
                         t,
-                        self.tool == Some(Tool::Monitor),
+                        self.session_open(Tool::Monitor),
                     )
                     .on_click(cx.listener(|this, _, w, cx| this.toggle_tool(Tool::Monitor, w, cx))),
                 )
@@ -128,18 +128,21 @@ impl Desktop {
     }
     pub(super) fn hide_tool(&mut self, w: &mut Window, cx: &mut Cx) {
         self.tool = None;
-        self.session_panel = None;
+
         self.no_match = false;
         self.restore_focus(w, cx);
         cx.notify()
     }
     pub(super) fn toggle_tool(&mut self, tool: Tool, w: &mut Window, cx: &mut Cx) {
+        self.pane_preview = None;
+        if matches!(tool, Tool::Directory | Tool::Monitor) {
+            return self.toggle_session(tool, w, cx);
+        }
         if self.tool == Some(tool) {
             return self.hide_tool(w, cx);
         }
         self.tool = Some(tool);
-        self.sync_panel(w, cx);
-        self.pane_preview = None;
+
         self.no_match = false;
         match tool {
             Tool::Find => self.find.update(cx, |s, cx| {
@@ -183,20 +186,14 @@ impl Desktop {
             );
         }
         let mut panel = col()
-            .w(px(300.))
+            .w_full()
             .h_full()
             .flex_shrink_0()
             .gap(px(14.))
             .p(px(10.))
-            .rounded(px(15.))
             .bg(t.surface)
             .text_color(t.muted)
-            .child(
-                navigation.child(div().flex_1()).child(
-                    control("tool-x", I::X, self.t("关闭", "Close"), t, false)
-                        .on_click(cx.listener(|this, _, w, cx| this.hide_tool(w, cx))),
-                ),
-            );
+            .child(navigation);
         let field = |input: &Field| {
             row()
                 .h(px(34.))
@@ -220,7 +217,7 @@ impl Desktop {
             .gap_2();
         match tool {
             Tool::Monitor | Tool::Directory => {
-                return self.render_session_panel(current, cx);
+                return self.render_session_panel(tool, current, cx);
             }
             Tool::Find => {
                 panel = panel

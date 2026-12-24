@@ -358,7 +358,7 @@ impl Desktop {
             self.zoomed = false;
             self.pane_preview = None;
             self.tool = None;
-            self.session_panel = None;
+            self.session_panels.clear();
         }
         self.restore_focus(w, cx);
         cx.notify();
@@ -406,10 +406,179 @@ impl Desktop {
         }
         self.pane_preview = (self.pane_preview != Some(vertical)).then_some(vertical);
         self.tool = None;
-        self.session_panel = None;
+        self.session_panels.clear();
         self.zoomed = false;
-        self.restore_focus(w, cx);
+        if self.pane_preview.is_some() {
+            let hint = self.t("搜索其他主机", "Search other hosts");
+            self.split_filter.update(cx, |f, cx| {
+                f.set_placeholder(hint, w, cx);
+                f.set_value("", w, cx);
+                f.focus(w, cx);
+            });
+        } else {
+            self.restore_focus(w, cx);
+        }
         cx.notify()
+    }
+
+    pub(super) fn split_hosts(&self, cx: &Cx) -> Vec<(&str, &Host)> {
+        let query = self.split_filter.read(cx).value().trim().to_lowercase();
+        let mut rows: Vec<_> = self
+            .records
+            .iter()
+            .filter_map(|r| match &r.data {
+                Data::Host(h)
+                    if query.is_empty()
+                        || [h.display_name(), &h.host, &h.username]
+                            .iter()
+                            .any(|s| s.to_lowercase().contains(&query)) =>
+                {
+                    Some((r.id.as_str(), h))
+                }
+                _ => None,
+            })
+            .collect();
+        self.order_hosts(&mut rows);
+        rows
+    }
+
+    fn split_picker(&self, i: usize, vertical: bool, cx: &Cx) -> impl IntoElement + use<> {
+        let t = self.tone(i);
+        let mut actions = row()
+            .gap_2()
+            .flex_wrap()
+            .justify_center()
+            .flex_shrink_0()
+            .child(
+                button("duplicate", I::Plus, self.t("复制当前会话", "Duplicate"))
+                    .bg(t.selected)
+                    .text_color(t.fg)
+                    .on_click(cx.listener(move |this, _, w, cx| this.split(vertical, w, cx))),
+            );
+        if self.active_ssh(cx).is_some() {
+            for (tool, icon, label) in [
+                (Tool::Directory, I::FolderOpen, "SFTP"),
+                (Tool::Monitor, I::ChartPie, self.t("资源监控", "Resources")),
+            ] {
+                actions = actions.child(
+                    button(("split-tool", tool as usize), icon, label)
+                        .bg(t.hover)
+                        .text_color(t.fg)
+                        .on_click(cx.listener(move |this, _, w, cx| {
+                            this.dock.place(
+                                tool,
+                                if vertical {
+                                    dock::Edge::Bottom
+                                } else {
+                                    dock::Edge::Right
+                                },
+                            );
+                            this.toggle_tool(tool, w, cx);
+                        })),
+                );
+            }
+        }
+        let mut choices = col().id("split-hosts").flex_1().gap_1().overflow_y_scroll();
+        let hosts = self.split_hosts(cx);
+        if hosts.is_empty() {
+            choices = choices.child(
+                div()
+                    .text_center()
+                    .child(self.t("没有匹配的主机", "No matching hosts")),
+            );
+        }
+        for (id, h) in hosts {
+            let id = id.to_owned();
+            choices = choices.child(
+                row()
+                    .id(format!("split-{id}"))
+                    .h(px(45.))
+                    .flex_shrink_0()
+                    .cursor_pointer()
+                    .px_2()
+                    .rounded(px(9.))
+                    .hover(move |s| s.bg(t.hover))
+                    .child(termferry_icons::badge(&self.os_for(h), 29.))
+                    .child(
+                        col()
+                            .flex_1()
+                            .child(
+                                div()
+                                    .truncate()
+                                    .text_color(t.fg)
+                                    .child(h.display_name().to_owned()),
+                            )
+                            .child(
+                                div()
+                                    .truncate()
+                                    .text_size(px(11.))
+                                    .child(format!("{}:{}", h.host, h.port)),
+                            ),
+                    )
+                    .child(chrome::mark(I::ChevronRight, t.muted, 15.))
+                    .on_click(cx.listener(move |this, _, w, cx| {
+                        this.connect_id(&id, Placement::Split(i, vertical), w, cx)
+                    })),
+            );
+        }
+        col()
+            .id("drop-preview")
+            .flex_1()
+            .m_2()
+            .p_3()
+            .items_center()
+            .justify_center()
+            .bg(t.surface)
+            .text_color(t.muted)
+            .text_size(px(13.))
+            .rounded(px(15.))
+            .border_1()
+            .border_color(t.selected)
+            .drag_over::<TabDrag>(move |s, _, _, _| s.bg(t.selected).border_color(t.fg))
+            .on_drop(cx.listener(move |this, d: &TabDrag, w, cx| this.merge_tabs(d.0, i, w, cx)))
+            .child(
+                col()
+                    .w_full()
+                    .max_w(px(480.))
+                    .h_full()
+                    .max_h(px(460.))
+                    .gap_2()
+                    .child(
+                        row()
+                            .flex_shrink_0()
+                            .child(chrome::mark(
+                                if vertical { I::Rows2 } else { I::Columns2 },
+                                t.fg,
+                                18.,
+                            ))
+                            .child(div().flex_1().truncate().child(self.t(
+                                "选择主机或拖入会话标签",
+                                "Choose a host or drop a session tab",
+                            )))
+                            .child(
+                                chrome::control(
+                                    "cancel-preview",
+                                    I::X,
+                                    self.t("取消", "Cancel"),
+                                    t,
+                                    false,
+                                )
+                                .on_click(
+                                    cx.listener(move |this, _, w, cx| {
+                                        this.preview(vertical, w, cx)
+                                    }),
+                                ),
+                            ),
+                    )
+                    .child(actions)
+                    .child(
+                        Input::new(&self.split_filter)
+                            .prefix(chrome::mark(I::Search, t.muted, 15.))
+                            .rounded(px(9.))
+                            .cleanable(true),
+                    )
+                    .child(choices),
+            )
     }
 
     pub(super) fn zoom(&mut self, w: &mut Window, cx: &mut Cx) {
@@ -681,60 +850,9 @@ impl Desktop {
             .when(self.pane_preview == Some(true), |el| el.flex_col())
             .child(panes);
         if let Some(vertical) = self.pane_preview {
-            layout = layout.child(
-                col()
-                    .id("drop-preview")
-                    .flex_1()
-                    .m_2()
-                    .gap_3()
-                    .items_center()
-                    .justify_center()
-                    .bg(t.surface)
-                    .text_color(t.muted)
-                    .rounded(px(15.))
-                    .border_1()
-                    .border_color(t.selected)
-                    .drag_over::<TabDrag>(move |el, _, _, _| el.bg(t.selected).border_color(t.fg))
-                    .on_drop(cx.listener(move |this, drag: &TabDrag, w, cx| {
-                        this.merge_tabs(drag.0, i, w, cx)
-                    }))
-                    .child(chrome::mark(
-                        if vertical { I::Rows2 } else { I::Columns2 },
-                        t.fg,
-                        28.,
-                    ))
-                    .child(self.t("拖动其他会话标签到这里", "Drop another session tab here"))
-                    .child(
-                        button(
-                            "duplicate",
-                            I::Plus,
-                            self.t("复制当前会话", "Duplicate session"),
-                        )
-                        .bg(t.selected)
-                        .text_color(t.fg)
-                        .on_click(cx.listener(move |this, _, w, cx| this.split(vertical, w, cx))),
-                    )
-                    .child(
-                        button("cancel-preview", I::X, self.t("取消", "Cancel"))
-                            .text_color(t.muted)
-                            .on_click(
-                                cx.listener(move |this, _, w, cx| this.preview(vertical, w, cx)),
-                            ),
-                    ),
-            );
+            layout = layout.child(self.split_picker(i, vertical, cx));
         }
-        let mut body = div().size_full().flex().bg(t.bg).child(layout);
-        if let Some(tool) = self.tool {
-            body = body
-                .pr_2()
-                .pb_2()
-                .child(self.tool_panel(i, tool, cx).with_animation(
-                    "session-tools",
-                    enter(165),
-                    |el, p| el.relative().left(px(12. * (1. - p))).opacity(p),
-                ));
-        }
-        body
+        self.docked_workspace(i, layout, cx)
     }
 }
 

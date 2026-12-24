@@ -75,7 +75,7 @@ impl Desktop {
         self.panel = None;
         self.side = Side::Hosts;
         self.tool = None;
-        self.session_panel = None;
+        self.session_panels.clear();
         self.pane_preview = None;
         self.zoomed = false;
         self.renaming = None;
@@ -108,7 +108,7 @@ impl Desktop {
         self.tab_menu = None;
         self.renaming = None;
         self.tool = None;
-        self.session_panel = None;
+        self.session_panels.clear();
         self.pane_preview = None;
         self.zoomed = false;
         self.view = View::Vault;
@@ -269,6 +269,7 @@ impl Desktop {
                 &self.rename,
                 &self.find,
                 &self.snippet_filter,
+                &self.split_filter,
                 &self.dashboard.search,
             ]
             .into_iter()
@@ -425,6 +426,7 @@ impl Desktop {
                 "escape" if self.view == View::Launcher => self.leave_launcher(w, cx),
                 "escape" if self.pane_preview.is_some() => {
                     self.pane_preview = None;
+                    self.restore_focus(w, cx);
                     cx.notify()
                 }
                 "escape"
