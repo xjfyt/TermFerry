@@ -30,11 +30,49 @@
   color: #f2f8ff;
   background: #243859;
 }
-.tf-term-tools, .tf-term-keys, .tf-term-actions {
+.tf-term-tools, .tf-term-keys, .tf-term-actions, .tf-term-find {
   display: flex;
   align-items: center;
   gap: 4px;
 }
+.tf-terminal.searching { grid-template-rows: auto minmax(0, 1fr) }
+.tf-terminal.searching .tf-term-tools { display: none }
+/* The disconnect message normally covers the key bar. Keep it off the
+   last scrollback lines when search takes the place of that bar. */
+.session-pane.ended:has(.tf-terminal.searching) {
+  display: flex;
+  flex-direction: column-reverse;
+}
+.session-pane.ended:has(.tf-terminal.searching) .session-state { position: static }
+.session-pane.ended .tf-terminal.searching { position: relative; flex: 1; min-height: 0 }
+.tf-term-find {
+  padding: 5px 4px 5px 8px;
+  border-bottom: 1px solid #263249;
+  background: #121d30;
+  gap: 0;
+}
+.tf-term-find input:not(.xterm-helper-textarea) {
+  flex: 1;
+  width: 0;
+  min-width: 0;
+  height: 44px;
+  padding: 8px 10px;
+  background: #0b1120;
+}
+.tf-term-find output {
+  margin-inline-start: 6px;
+  white-space: nowrap;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  color: #bacbe2;
+}
+.tf-term-find button {
+  min-width: 44px;
+  min-height: 44px;
+  padding: 0;
+  color: #6be2c1;
+}
+.tf-term-find button:last-child { color: #e6edf7 }
 .tf-term-tools {
   border-top: 1px solid #263249;
   padding: 5px 0 5px 6px;
@@ -118,5 +156,5 @@
 .tf-term-actions button:disabled { opacity: .5 }
 @media (max-height: 420px) {
   .tf-term-view { margin-block: 2px }
-  .tf-term-tools { padding-block: 1px }
+  .tf-term-tools, .tf-term-find { padding-block: 1px }
 }

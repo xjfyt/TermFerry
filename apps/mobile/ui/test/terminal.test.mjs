@@ -1,6 +1,18 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { cursorKey, modifiedKey, needsPasteConfirmation } from '../src/terminal-keys.ts'
+import { cursorKey, functionKeys, isShortcutKey, modifiedKey, needsPasteConfirmation } from '../src/terminal-keys.ts'
+
+test('F1 through F12 use xterm sequences and accept touch modifiers', () => {
+  assert.deepEqual(functionKeys, [
+    '\x1bOP', '\x1bOQ', '\x1bOR', '\x1bOS',
+    ...[15, 17, 18, 19, 20, 21, 23, 24].map(n => '\x1b[' + n + '~')
+  ])
+  for (const key of functionKeys) assert.equal(isShortcutKey(key), true)
+  assert.equal(modifiedKey(functionKeys[0], true, false), '\x1b[1;5P')
+  assert.equal(modifiedKey(functionKeys[4], false, true), '\x1b[15;3~')
+  assert.equal(modifiedKey(functionKeys[11], true, true), '\x1b[24;7~')
+  assert.equal(isShortcutKey('\x1b[1;2R'), false)
+})
 
 test('cursor keys follow DECCKM and encode modifiers in CSI form', () => {
   assert.equal(cursorKey('D', false), '\x1b[D')

@@ -3,14 +3,27 @@ export function cursorKey(final: 'A' | 'B' | 'C' | 'D' | 'H' | 'F', application:
   return (application ? '\x1bO' : '\x1b[') + final
 }
 
+export const functionKeys = [
+  '\x1bOP', '\x1bOQ', '\x1bOR', '\x1bOS',
+  '\x1b[15~', '\x1b[17~', '\x1b[18~', '\x1b[19~',
+  '\x1b[20~', '\x1b[21~', '\x1b[23~', '\x1b[24~'
+]
+
+const cursor = /^\x1b(?:\[|O)([ABCDHF])$/
+const fn = /^\x1bO([PQRS])$/
+const tilde = /^\x1b\[([356]|15|1[789]|2[0134])~$/
+
+export function isShortcutKey(key: string) {
+  return key.length === 1 || !key.startsWith('\x1b') || cursor.test(key) || fn.test(key) || tilde.test(key)
+}
+
 export function modifiedKey(key: string, ctrl: boolean, alt: boolean) {
   if (!ctrl && !alt) return key
-  const cursor = /^\x1b(?:\[|O)([ABCDHF])$/.exec(key)
-  const tilde = /^\x1b\[([356])~$/.exec(key)
-  if (cursor || tilde) {
-    const modifier = 1 + (ctrl ? 4 : 0) + (alt ? 2 : 0)
-    return cursor ? `\x1b[1;${modifier}${cursor[1]}` : `\x1b[${tilde![1]};${modifier}~`
-  }
+  const direction = cursor.exec(key) || fn.exec(key)
+  const other = tilde.exec(key)
+  const modifier = 1 + (ctrl ? 4 : 0) + (alt ? 2 : 0)
+  if (direction) return `\x1b[1;${modifier}${direction[1]}`
+  if (other) return `\x1b[${other[1]};${modifier}~`
   // Never reinterpret a composition, paste or terminal protocol response as a shortcut.
   if (!/^[\x00-\x7f]$/.test(key)) return key
   if (ctrl) {

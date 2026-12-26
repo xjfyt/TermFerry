@@ -1,10 +1,11 @@
 import { Terminal } from '@xterm/xterm'
 import { FitAddon } from '@xterm/addon-fit'
+import { SearchAddon } from '@xterm/addon-search'
 import {
   ArrowDown, ArrowLeft, ArrowRight, ArrowUp, ClipboardPaste, Copy, CornerDownLeft,
-  Delete, Keyboard, createElement
+  Delete, Keyboard, X, createElement
 } from 'lucide'
-import { cursorKey, modifiedKey, needsPasteConfirmation } from './terminal-keys'
+import { cursorKey, functionKeys, isShortcutKey, modifiedKey, needsPasteConfirmation } from './terminal-keys'
 import '@xterm/xterm/css/xterm.css'
 import './terminal.css'
 
@@ -26,6 +27,11 @@ function button(label: string, action: () => void, icon?: Parameters<typeof crea
   return key
 }
 
+function findShortcut(event: KeyboardEvent) {
+  return !event.isComposing && !event.altKey && event.code === 'KeyF' &&
+    ((event.ctrlKey && event.shiftKey && !event.metaKey) || (event.metaKey && !event.ctrlKey && !event.shiftKey))
+}
+
 export class MobileTerminal {
   private readonly root = div('tf-terminal')
   private readonly view = div('tf-term-view')
@@ -39,6 +45,7 @@ export class MobileTerminal {
   private zh: boolean
   private fontSize: number
   private dialog?: HTMLDialogElement
+  private search?: { input: HTMLInputElement; dispose: () => void }
   private active = true
   private disposed = false
   private frame = 0
@@ -52,6 +59,7 @@ export class MobileTerminal {
     this.term = new Terminal({
       fontFamily: loaded ? font : 'monospace', fontSize, lineHeight: 1.08,
       scrollback: 3000, cursorBlink: true, cursorInactiveStyle: 'outline',
+      allowProposedApi: true, // SearchAddon uses xterm's decoration API.
       theme: {
         background: '#0b1120', foreground: '#e6edf7', cursor: '#6be2c1', cursorAccent: '#0b1120',
         selectionBackground: '#426285', blue: '#7caaff', green: '#6be2ac', red: '#ff8e96',
@@ -71,7 +79,7 @@ export class MobileTerminal {
       if (this.disposed) return
       if (this.active && (this.pressed(this.ctrl) || this.pressed(this.alt))) {
         // Ignore automatic replies, e.g. cursor position reports, while waiting for a key.
-        if (data.length === 1 || !data.startsWith('\x1b') || /^\x1b(?:O|\[)([ABCDHF]|[356]~)$/.test(data)) {
+        if (isShortcutKey(data)) {
           data = modifiedKey(data, this.pressed(this.ctrl), this.pressed(this.alt))
           this.resetModifiers()
         }
@@ -109,7 +117,10 @@ export class MobileTerminal {
     }, Keyboard)
     const input = this.term.textarea!
     input.setAttribute('aria-label', this.t('终端输入', 'Terminal input'))
-    input.onfocus = () => keyboard.setAttribute('aria-pressed', 'true')
+    input.onfocus = () => {
+      this.closeSearch()
+      keyboard.setAttribute('aria-pressed', 'true')
+    }
     input.onblur = () => keyboard.setAttribute('aria-pressed', 'false')
     keyboard.setAttribute('aria-pressed', 'false')
     const row = div('tf-term-keys')
@@ -126,7 +137,8 @@ export class MobileTerminal {
       button(this.t('复制屏幕文本', 'Copy screen text'), () => this.clipboard('copy'), Copy),
       cursor('Home', 'H'), cursor('End', 'F'), key('PgUp', '\x1b[5~'), key('PgDn', '\x1b[6~'),
       key('Del', '\x1b[3~'), key('Ctrl+C', '\x03'), key('Ctrl+D', '\x04'),
-      ...['/', '-', '|', '~', '_'].map(text => key(text, text)))
+      ...['/', '-', '|', '~', '_'].map(text => key(text, text)),
+      ...functionKeys.map((data, i) => key('F' + (i + 1), data)))
     bar.append(keyboard, row)
     return bar
   }
@@ -142,6 +154,11 @@ export class MobileTerminal {
         input.setSelectionRange(end, end)
     }, true)
     this.term.attachCustomKeyEventHandler(event => {
+      if (findShortcut(event)) {
+        event.preventDefault()
+        if (event.type === 'keydown') this.openSearch()
+        return false
+      }
       if (event.isComposing || !event.ctrlKey || !event.shiftKey || event.altKey || event.metaKey) return true
       if (event.code === 'KeyV') return false
       if (event.code !== 'KeyC' || !this.term.hasSelection()) return true
@@ -282,7 +299,110 @@ export class MobileTerminal {
 
   fitNow() { this.resize() }
 
+  // Keep the search field outside the xterm subtree so paste, IME and Enter
+  // never reach the remote shell. Only attach the addon while searching.
+  openSearch() {
+    if (!this.active || this.disposed || this.dialog) return
+    if (this.search) {
+      this.search.input.focus()
+      this.search.input.select()
+      return
+    }
+    this.resetModifiers()
+    this.term.blur()
+    const limit = 300
+    const addon = new SearchAddon({ highlightLimit: limit })
+    this.term.loadAddon(addon)
+    const options = { decorations: {
+      matchBackground: '#604729', matchOverviewRuler: '#f6cf86',
+      activeMatchBackground: '#246555', activeMatchBorder: '#6be2c1', activeMatchColorOverviewRuler: '#6be2c1'
+    } }
+    const bar = div('tf-term-find')
+    bar.role = 'search'
+    const input = document.createElement('input')
+    input.type = 'search'
+    input.placeholder = this.t('查找输出', 'Find output')
+    input.setAttribute('aria-label', input.placeholder)
+    input.autocomplete = 'off'
+    input.autocapitalize = 'off'
+    input.setAttribute('autocorrect', 'off')
+    input.spellcheck = false
+    input.enterKeyHint = 'search'
+    const count = document.createElement('output')
+    count.setAttribute('aria-live', 'polite')
+    let timer: number | undefined
+    const find = (back = false) => {
+      clearTimeout(timer)
+      if (back) addon.findPrevious(input.value, options)
+      else addon.findNext(input.value, options)
+    }
+    const previous = button(this.t('上一个', 'Previous match'), () => find(true), ArrowUp)
+    const next = button(this.t('下一个', 'Next match'), () => find(), ArrowDown)
+    const close = button(this.t('关闭查找', 'Close search'), () => this.closeSearch(), X)
+    for (const key of [previous, next, close]) key.onmousedown = e => e.preventDefault()
+    previous.disabled = next.disabled = true
+    addon.onDidChangeResults(({ resultIndex, resultCount }) => {
+      previous.disabled = next.disabled = !resultCount
+      count.textContent = !input.value ? '' : !resultCount ? this.t('无匹配', 'No match')
+        : resultCount >= limit ? limit + '+' : resultIndex < 0 ? String(resultCount)
+        : (resultIndex + 1) + '/' + resultCount
+    })
+    const update = () => {
+      clearTimeout(timer)
+      this.term.clearSelection()
+      if (input.value) timer = window.setTimeout(find, 75)
+      else find()
+    }
+    input.addEventListener('input', event => {
+      if (!(event instanceof InputEvent && event.isComposing)) update()
+    })
+    input.addEventListener('compositionend', update)
+    bar.onkeydown = event => {
+      if (event.isComposing || event.keyCode === 229) return
+      if (event.key === 'Escape') {
+        event.preventDefault()
+        this.closeSearch()
+        if (!this.term.options.disableStdin) this.focus()
+      } else if (findShortcut(event)) {
+        event.preventDefault()
+        this.openSearch()
+      } else if (event.key === 'F3' || (event.key === 'Enter' && event.target === input)) {
+        event.preventDefault()
+        find(event.shiftKey)
+      }
+    }
+    this.search = { input, dispose: () => {
+      clearTimeout(timer)
+      addon.dispose()
+      this.term.clearSelection()
+      bar.remove()
+      this.root.classList.remove('searching')
+    } }
+    bar.append(input, count, previous, next, close)
+    this.root.classList.add('searching')
+    this.root.prepend(bar)
+    input.focus()
+  }
+
+  closeSearch(): boolean {
+    if (!this.search) return false
+    const search = this.search
+    this.search = undefined
+    search.dispose()
+    return true
+  }
+
+  insertSnippet(text: string) {
+    if (!this.active || this.disposed || this.dialog || this.term.options.disableStdin ||
+        !text || needsPasteConfirmation(text)) return
+    this.closeSearch()
+    this.resetModifiers()
+    this.term.paste(text)
+    this.focus()
+  }
+
   readOnly() {
+    this.closeSearch()
     this.term.options.disableStdin = true
     this.term.blur()
     this.dialog?.close()
@@ -312,6 +432,7 @@ export class MobileTerminal {
       }
       this.queueFit()
     } else {
+      this.closeSearch()
       this.dialog?.close()
       this.resetModifiers()
       this.term.blur()
