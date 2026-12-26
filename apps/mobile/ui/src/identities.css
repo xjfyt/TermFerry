@@ -1,0 +1,13 @@
+.identity-title h1{margin-right:auto}
+.identity-list{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(300px,100%),1fr));gap:12px;padding-top:18px}
+.identity-list .empty{grid-column:1/-1}
+.identity-card{border-radius:16px;background:var(--panel);border:1px solid var(--line);min-width:0}
+.identity-view{width:100%;min-width:0;padding:16px;gap:14px;text-align:left}
+.identity-view code{font:12px/1.55 "Source Code Pro",monospace;color:var(--accent)}
+.public-key{font:16px/1.5 "Source Code Pro",monospace;resize:vertical;min-height:120px;width:100%;padding:12px;background:var(--nav);border:1px solid var(--line);border-radius:12px;user-select:text;-webkit-user-select:text}
+.identity-editor [aria-busy=true]{opacity:.6}
+@media(max-width:400px){
+  .identity-title{gap:6px}
+  .identity-title button{font-size:14px;padding-inline:10px;gap:5px}
+  .identity-title button svg{width:17px}
+}

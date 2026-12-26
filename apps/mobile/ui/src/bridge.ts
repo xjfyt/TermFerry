@@ -1,12 +1,15 @@
+import type { Identity } from './identities'
+import type { TunnelEvent } from './tunnels'
 import type { FileResult } from './files'
 
-export type Frame = FileResult
+export type Challenge = { id:string; type:'challenge'; challenge:string; name:string; instructions:string; prompts:{text:string; echo:boolean}[] }
+export type Frame = FileResult | TunnelEvent | Challenge
   | { id: string; type: 'fingerprint'; fingerprint: string }
   | { id: string; type: 'ready' }
   | { id: string; type: 'output'; data: string }
   | { id: string; type: 'closed'; reason: string }
 
-interface Response { ok: boolean; kind?: 'key' | 'password' | null; value?: string | null; events?: Frame[]; error?: string }
+interface Response { ok: boolean; identities?: Identity[]; kind?: 'key' | 'password' | null; value?: string | null; events?: Frame[]; error?: string }
 declare global {
   interface Window {
     TermFerry?: { request(message: string): string }

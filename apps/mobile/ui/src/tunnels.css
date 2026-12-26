@@ -1,0 +1,14 @@
+.tunnel-list{display:grid;gap:8px}
+.tunnel-rule{
+  display:flex;align-items:center;justify-content:space-between;gap:6px;
+  border:1px solid var(--line);background:var(--nav);border-radius:12px;padding:9px 5px 9px 13px
+}
+.tunnel-endpoints{display:grid;gap:5px;min-width:0;font-size:14px;overflow-wrap:anywhere}
+.tunnel-endpoints code{font:15px "Source Code Pro",monospace;color:var(--accent);user-select:text;-webkit-user-select:text}
+.tunnel-endpoints bdi{min-width:0}
+.tunnel-endpoints svg{color:var(--dim)}
+.tunnel-error{font-size:13px;flex:1 0 155px}
+@media(max-height:400px){
+  .tunnels .sheet-body,.tunnels .fields{gap:9px}
+  .tunnels .muted{font-size:13px}
+}
