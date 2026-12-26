@@ -4,11 +4,11 @@
 >
 > **维护提示** — 工具版本、启动参数、测试配置或验证命令变化时更新
 >
-> **最后验证** — 2026-12-22（实际结果见迭代台账）
+> **最后验证** — 2026-12-26（移动端验证入口）
 
 ## 一、准备环境
 
-从仓库根运行。使用 rustup 提供的 Rust 1.100.1 和原生工具链。macOS 需要完整 Xcode 与 Metal 编译工具，Windows 需要对应架构的 MSVC、Windows SDK 与 fxc，Ubuntu 依赖见 [Linux 准备脚本](../../packaging/ubuntu.sh)。Web 控制台使用 Node 24 和 npm。桌面不需要 Node。
+从仓库根运行。使用 rustup 提供的 Rust 1.100.1 和原生工具链。macOS 需要完整 Xcode 与 Metal 编译工具，Windows 需要对应架构的 MSVC、Windows SDK 与 fxc，Ubuntu 依赖见 [Linux 准备脚本](../../packaging/ubuntu.sh)。Web 控制台使用 Node 24 和 npm。桌面不需要 Node。[移动端](../11-hosts/03-mobile/01-overview.md)使用 Node 24 编译随应用打包的界面，按[移动构建](../06-build/00-overview.md)选择 Android 或 Apple 工具链。
 
 ```sh
 cargo run --locked -p termferry-desktop

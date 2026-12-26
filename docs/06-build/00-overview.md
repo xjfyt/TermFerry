@@ -4,7 +4,7 @@
 >
 > **维护提示** — 更换 Rust、运行器、安装包、镜像、签名或 CI 触发方式时更新
 >
-> **最后验证** — 2026-12-24（macOS arm64 本地构建和打包，其他目标以 Actions 日志为准）
+> **最后验证** — 2026-12-26（本地 Android 与 Apple 移动目标，未发布移动包）
 
 **CURRENT**。TermFerry 提供无发行签名的[版本下载](https://github.com/xjfyt/TermFerry/releases)。工作流只把制品保存在本次运行下，不会自动发布 Release、上传镜像仓库、登录测试机或获取生产凭据。部署步骤见[自建服务与恢复](01-deployment.md)。
 
@@ -59,6 +59,37 @@ python packaging/desktop.py --arch x64 --fetch-inno
 安装程序和 ZIP 包含同一份主程序、图标、许可文件及 VC 运行库。脚本通过 `vswhere` 查找目标架构的 `VC\Redist\MSVC\14.*`，逐一核对主程序与 DLL 的 PE 架构。两种架构均包含 `msvcp140.dll` 和 `vcruntime140.dll`，只有 x64 包包含 `vcruntime140_1.dll`。ARM64 运行库目录可能包含供 x64 使用的同名文件。缺少运行库时在 Visual Studio 安装器中补齐对应架构的 MSVC 组件。运行库只部署到应用目录，发布者须随构建工具升级重新打包。发布前按[微软分发说明](https://learn.microsoft.com/en-us/cpp/windows/redistributing-visual-cpp-files/)核对相应版本的许可和文件范围（部署方式于 2026-12-23 复核）。
 
 Windows 作业在临时运行器上依次静默安装、重装和卸载，用 `dumpbin /dependents` 核对安装目录是否包含主程序直接依赖的 VC 运行库，并检查架构对应的文件集合、主程序摘要、开始菜单快捷方式和无关文件保留情况。正式升级仍需在隔离资料上从上一版本复测，确认原有主机、分组与身份可读。
+
+### 2、Android 和 Apple 移动端
+
+从仓库根执行，使用工作区 Rust 和 Node 24。[移动界面](../../apps/mobile/ui/package.json)单独打包到 `apps/mobile/dist`，两个宿主都只加载本地文件。工作流检查 Rust、界面单测和编译。布局测试、APK 与 Apple 工程在本机运行。
+
+```sh
+cargo test --locked -p termferry-mobile -p termferry-ssh
+(cd apps/mobile/ui && npm ci --ignore-scripts && npm test && npm run build)
+(cd apps/mobile/ui && npx playwright install chromium && npm run test:layout)
+```
+
+[Android 脚本](../../apps/mobile/android/build.sh)支持 macOS 和 Linux 构建主机。准备 JDK 17、Gradle 8.14.3、Android SDK Platform 35、Build Tools 35.0.0、Platform Tools 和 NDK r27c。配置 `JAVA_HOME`、`ANDROID_HOME`，可用 `ANDROID_NDK_HOME` 指定 NDK 目录，`GRADLE` 指定 Gradle 可执行文件。已装好依赖时可以加 `--offline`。安装前确认选择的是测试设备。
+
+```sh
+rustup target add aarch64-linux-android
+apps/mobile/android/build.sh
+adb install -r -t apps/mobile/android/app/build/outputs/apk/debug/app-debug.apk
+adb shell am start -n io.termferry.mobile/.MainActivity
+```
+
+APK 只含 arm64-v8a 和优化后的 Rust 库，使用本地调试签名，默认关闭调试器。仅在隔离夹具下使用 `TF_WEBVIEW_DEBUG=1` 重新构建开启检查器。脚本校验 16 KiB 对齐，发行签名、商店上传、其他 ABI 和旧系统另验。
+
+[Apple 脚本](../../apps/mobile/ios/build.sh)在 Apple Silicon 和完整 Xcode 环境生成本机模拟器包及未签名真机包。两次构建均静态链接 Rust，默认 Debug 配置。先用脚本准备库、图标和界面，再在 [Xcode 工程](../../apps/mobile/ios/TermFerry.xcodeproj/project.pbxproj)中选择设备和签名团队进行真机安装。
+
+```sh
+rustup target add aarch64-apple-ios-sim aarch64-apple-ios
+apps/mobile/ios/build.sh simulator
+apps/mobile/ios/build.sh device
+```
+
+制品位于 `apps/mobile/ios/.build/Build/Products/Debug-iphonesimulator/TermFerry.app` 和 `Debug-iphoneos/TermFerry.app`。两个平台脚本均可设置 `TF_SKIP_UI=1` 复用已经验证的界面构建。参见[移动操作](../11-hosts/03-mobile/01-overview.md)和[回归矩阵](../05-maintenance/01-acceptance.md)。
 
 ## 三、打包与发布边界
 

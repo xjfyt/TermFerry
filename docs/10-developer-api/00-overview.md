@@ -3,7 +3,7 @@
 > **对应代码** — [API 路由](../../apps/server/src/main.rs)、[设备](../../apps/server/src/devices.rs)、[同步](../../apps/server/src/sync.rs)、[网关授权](../../crates/web/src/api.rs)
 >
 > **维护提示** — 路由、字段、权限、错误和兼容规则变化时更新
-> **最后验证** — 2026-12-24（桌面端改动与 macOS 隔离验证，范围见迭代台账）
+> **最后验证** — 2026-12-26（移动进程内请求与事件）
 
 **CURRENT**。下表使用绝对路由。身份来自服务端验证的会话。所有设备、库与操作 ID 使用 UUID，记录 ID 使用不透明字符串。请求的 JSON 体上限为 1 MiB。
 
@@ -74,6 +74,21 @@ Web 使用 HttpOnly、SameSite=Lax 的 `tf_session` Cookie，HTTPS 时设置 Sec
 桌面浏览器的 `Link::open` 从现有 SSH 会话申请临时本地或动态转发。输入为目的 URL 和是否交给系统浏览器，输出为页面地址与隧道租约。只在桌面端使用，不创建转发记录，不新增网关接口。动态转发通过 `route::permits` 检查每次导航，允许更换域名并保留真实页面地址。固定转发仍按同源映射还原地址。网页状态通过 `PageUpdate` 通知桌面端。
 
 桌面转发规则保留 `host_id`，主机筛选词只在本机编辑时使用。转发状态由桌面 SSH 会话提供，未添加服务端启动接口。
+
+## 五、移动端本地桥接
+
+[Android JNI](../../apps/mobile/android/app/src/main/java/io/termferry/mobile/Bridge.java) 与 [Apple C ABI](../../apps/mobile/ios/Bridge.swift) 只向内置页面提供 JSON 请求。[移动核心](../../apps/mobile/core/src/bridge.rs)复用 SSH 模块，没有新增 HTTP 路由。成功返回 `ok=true`，失败返回 `ok=false` 和分类字段 `error`。C 调用方对每个 `tf_request` 返回值调用一次 `tf_free`。
+
+| 操作 | 约定 |
+|---|---|
+| `load`、`save` | 原生层处理。UTF-8 的 `value` 上限 1 MiB，首次读取为空。只持久化版本 1 的 `hosts`、`pins`、`font` 和 `language` |
+| `probe` | 每次使用新字符串 `id`，发送 `host` 和 `port`。在 `poll` 收到 `fingerprint` 或 `closed` 后终止本次探测 |
+| `connect` | 独立 `id`，目标、`username`、核对后的 `fingerprint`、`cols`、`rows` 和当次 `password` 或 `privateKey` 与可选 `passphrase`。仅在 `ready` 后传输终端输入 |
+| `input`、`resize` | 关联会话 ID。输入 `data` 为标准 Base64，解码后每次最多 8192 字节。调整只保留最新行列数 |
+| `list`、`preview` | 每次另带 `token`，目录起点为 `.`，后续为绝对路径。响应 `directory`、`preview` 或 `fileError`。同一会话同时处理一个文件请求，15 秒超时，忽略过期结果 |
+| `poll`、`close`、`reset` | `events` 按会话 ID 分发，`output.data` 保留原始字节的 Base64。终止时 `closed.reason` 区分正常结束、认证、密钥变化和网络等。关闭单页取消对应任务，页面重载和销毁清理全部任务 |
+
+最多同时存在 8 个探测或会话。UI 只对当前连接回放显示数据，无自动重发。回归入口见 [C ABI 回环测试](../../apps/mobile/core/tests/loopback.rs)和[布局测试](../../apps/mobile/ui/test/layout.mjs)。
 
 ---
 

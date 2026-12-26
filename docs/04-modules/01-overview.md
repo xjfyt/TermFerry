@@ -1,7 +1,7 @@
 # 模块职责与依赖方向
 
 > **维护提示** — 新增进程、共享模型或运行依赖时更新
-> **最后验证** — 2026-12-22（实现阶段依赖复核）
+> **最后验证** — 2026-12-26（新增移动宿主和进程内桥接）
 
 > **对应代码** — [工作区清单](../../Cargo.toml)。
 
@@ -14,6 +14,8 @@
 | 位置 | 责任 | 不允许的依赖 |
 |---|---|---|
 | `apps/desktop` | GPUI 窗口、主题、语言、操作分发、后台任务入口 | 直接查询云数据库 |
+| [移动核心](../../apps/mobile/core/src/bridge.rs) | 调度有界的 SSH、PTY 和只读 SFTP 请求 | GPUI、浏览器、桌面资料和账户 |
+| [移动界面](../../apps/mobile/ui/src/main.ts)、[Android](../../apps/mobile/android/build.sh)、[iOS](../../apps/mobile/ios/build.sh) | 离线包资源、原生窗口、键盘、私有资料与会话桥接 | 远端脚本、桌面主密钥和 Web 网关身份 |
 | `apps/server` | Axum、设备、同步事务、Web 路由、授权决策 | GPUI、桌面密钥 |
 | `apps/gateway` | 受控 SSH 出口、WebSocket、会话回收 | 直接遍历加密数据 |
 | `apps/console` | 本地打包的 TypeScript、xterm.js | 桌面运行时、远端第三方脚本 |
@@ -29,6 +31,7 @@
 - [SSH、终端与文件传输](02-terminal.md)
 - [加密同步与恢复](03-sync.md)
 - [浏览器 SSH](04-web-ssh.md)
+- [移动端](../11-hosts/03-mobile/01-overview.md)通过本地桥接调用 `termferry-ssh`。移动只读目录使用 `Session::sftp_stream` 分页限制结果，原 `Session::sftp` 保持桌面调用方式。
 - [双栏传输](05-files.md)
 - [主机与身份编辑](06-editing.md)
 - [服务接口](../10-developer-api/00-overview.md)

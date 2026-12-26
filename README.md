@@ -1,7 +1,7 @@
 # TermFerry
 
 > **维护提示** — 更新入口、平台、分发方式或验证状态时同步本页
-> **最后验证** — 2026-12-24（0.4.0 发布候选，验证范围见迭代台账）
+> **最后验证** — 2026-12-26（新增移动开发预览，设备覆盖见台账）
 
 <img src="assets/TermFerry.png" alt="TermFerry" width="104">
 
@@ -28,6 +28,10 @@ cargo run --locked -p termferry-desktop
 SFTP 左右栏均可选择本地目录或远端主机，支持两台主机间复制、拖入与拖出文件、调整栏宽。首次连接在文件页直接核对指纹。各平台的拖放差异见[文件传输](docs/04-modules/05-files.md)。见[桌面操作](docs/11-hosts/01-desktop/01-overview.md)。
 
 支持主窗口内的[设置页](docs/11-hosts/01-desktop/02-settings.md)、系统图标识别、单层跳板机和主机专属主题。默认深色，终端采用 Homebrew 和 [Adobe Source Code Pro](https://github.com/adobe-fonts/source-code-pro) 20 号字体。字体按 [SIL OFL](assets/LICENSE-SourceCodePro) 分发。已保存的外观可在「外观与语言」恢复默认。
+
+### 1、手机和平板
+
+[Android、iPhone 和 iPad 开发预览](docs/11-hosts/03-mobile/01-overview.md)复用 Rust SSH 核心，支持本机主机、直接连接、多会话、触控辅助键和只读 SFTP 浏览。移动端暂未接入账号同步，登录凭据只用于当次连接。见[本地构建](docs/06-build/00-overview.md)。移动包未进入正式发行渠道。
 
 ## 二、从另一台电脑连接
 
