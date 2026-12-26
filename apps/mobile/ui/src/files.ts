@@ -1,4 +1,4 @@
-import { ArrowUp, ChevronRight, Download, File, FileText, Folder, House, RefreshCw, Search, Upload } from 'lucide'
+import { ArrowUp, ChevronRight, Download, Ellipsis, File, FileText, Folder, FolderPlus, House, Pencil, RefreshCw, Search, Trash2, Upload } from 'lucide'
 import { identifier, request } from './bridge'
 import { button, el, field, icon, sheet, t, toast } from './ui'
 import './files.css'
@@ -7,6 +7,7 @@ type Entry = { name:string; kind:'dir'|'file'|'other'; size:number }
 export type FileResult = { id:string; token:string } & (
   | { type:'directory'; path:string; entries:Entry[]; truncated:boolean }
   | { type:'preview'; path:string; text:string; truncated:boolean }
+  | { type:'managed' }
   | { type:'fileError'; reason:string }
   | { type:'progress'|'transferred'; bytes:number; total:number }
 )
@@ -30,7 +31,7 @@ function fileSize(n:number) {
 
 function message(reason:string) {
   switch (reason) {
-    case 'exists':return t('远端已存在同名文件，未覆盖。请换一个名称。','That name already exists. Nothing was overwritten. Choose another name.')
+    case 'exists':return t('远端已存在同名项，未覆盖。请换一个名称。','That name already exists. Nothing was overwritten. Choose another name.')
     case 'limit':return t('单个文件不能超过 128 MiB。','Files must be 128 MiB or smaller.')
     case 'storage':return t('本机文件操作失败，请检查权限和剩余空间。','Check device permissions and free space.')
     case 'binary':return t('无法预览此文件。可返回目录后点下载图标。','No text preview. Return to the folder to download this file.')
@@ -42,6 +43,62 @@ function message(reason:string) {
 }
 
 function child(dir:string,name:string) { return (dir==='/'?'':dir)+'/'+name }
+
+function validName(dir:string,name:string) {
+  const utf8=new TextEncoder()
+  return !!name.trim() && name!=='.' && name!=='..' &&
+    !/[\\/\x00-\x1f\x7f-\x9f\u061c\u200e\u200f\u2028-\u202e\u2066-\u2069]/u.test(name) &&
+    utf8.encode(name).length<=255 && utf8.encode(child(dir,name)).length<=4096
+}
+
+type Change={action:'mkdir'|'rename'|'remove';path:string;kind:'dir'|'file';name?:string}
+
+// The server rechecks the canonical path, type and destination on every
+// change. The listing may be incomplete or stale when the user confirms.
+function editEntry(dir:string,entries:Entry[],apply:(change:Change)=>void,item?:Entry) {
+  const kind=item?.kind==='file'?'file':'dir'
+  const path=item?child(dir,item.name):dir
+  const {body,foot,close,dialog}=sheet(item?t('文件操作','File actions'):t('新建目录','New folder'),'file-editor')
+  const location=el('bdi','target-path',path)
+  const cancel=button(t('取消','Cancel'),null,close,'subtle')
+  function rename() {
+    const input=field(kind==='dir'?t('目录名','Folder name'):t('文件名','File name'),item?.name,255)
+    input.className='entry-name'
+    const error=el('p','transfer-error')
+    error.role='alert'
+    const form=el('form','fields',el('label','',input.placeholder,input),error)
+    const submit=button(item?t('重命名','Rename'):t('创建','Create'),null,()=>form.requestSubmit(),'primary')
+    form.onsubmit=event=>{
+      event.preventDefault()
+      if (!dialog.open) return
+      const name=input.value
+      if (!validName(dir,name)) error.textContent=t('请输入有效名称，最多 255 字节。','Enter a valid name up to 255 bytes.')
+      else if (entries.some(v=>v.name===name)) error.textContent=message('exists')
+      else {
+        close()
+        apply(item?{action:'rename',kind,path,name}:{action:'mkdir',kind,path:child(dir,name)})
+      }
+    }
+    input.oninput=()=>{error.textContent=''}
+    body.replaceChildren(location,form)
+    foot.replaceChildren(cancel,submit)
+  }
+  function remove() {
+    body.replaceChildren(location,el('p','muted',kind==='dir'?
+      t('确定永久删除该目录？只可删除空目录。','Permanently delete this folder? Only empty folders can be removed.'):
+      t('确定永久删除这个远端文件？此操作无法撤销。','Permanently delete this remote file? This cannot be undone.')))
+    foot.replaceChildren(cancel,button(t('删除','Delete'),Trash2,()=>{
+      if (!dialog.open) return
+      close()
+      apply({action:'remove',kind,path})
+    },'danger'))
+  }
+  if (item) body.append(location,el('div','entry-actions',
+    button(t('重命名','Rename'),Pencil,rename,'subtle rename-entry'),
+    button(t('删除','Delete'),Trash2,remove,'red remove-entry')))
+  else rename()
+  return dialog
+}
 
 class Transfer {
   readonly token=identifier()
@@ -109,9 +166,7 @@ class Transfer {
     error.role='alert'
     const submit=button(t('确认上传','Upload'),Upload,()=>{
       const dest=filename.value
-      if (!dest.trim() || dest==='.' || dest==='..' ||
-        /[\\/\x00-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]/u.test(dest) ||
-        new TextEncoder().encode(dest).length>255 || new TextEncoder().encode(child(dir,dest)).length>4096) {
+      if (!validName(dir,dest)) {
         error.textContent=t('请填写有效的文件名。','Enter a valid filename.')
       } else if (entries.some(entry=>entry.name===dest)) error.textContent=message('exists')
       else this.copy(dir,dest,size)
@@ -216,6 +271,7 @@ export class Files {
   private token=''
   private show?:(result:FileResult)=>void
   private dialog?:HTMLDialogElement
+  private editor?:HTMLDialogElement
   private readonly id:string
 
   constructor(id:string) { this.id=id }
@@ -223,6 +279,8 @@ export class Files {
   private dismiss() {
     this.token=''
     this.show=undefined
+    this.editor?.close()
+    this.editor=undefined
     if (this.dialog) {
       current?.dismiss(this.dialog)
       this.dialog.close()
@@ -250,21 +308,32 @@ export class Files {
     const {body,dialog}=sheet('SFTP · '+title,'files')
     this.dialog=dialog
     dialog.onclose=()=>{ if (this.dialog===dialog) this.dismiss() }
-    const load=(path:string,preview=false)=>{
-      if (this.token) return
+    let editing=false
+    const send=(op:'manage'|'list'|'preview',params:{path:string}|Change)=>{
+      if (this.token || !dialog.open || this.dialog!==dialog) return
+      editing=op==='manage'
       const token=this.token=identifier()
-      const op=preview?'preview':'list'
-      body.replaceChildren(el('div','working',el('span','spinner'),t('正在读取…','Loading…')))
-      void request(op,{id:this.id,token,path}).catch(()=>this.handle({
-        type:'fileError',id:this.id,token,reason:'busy'
+      body.replaceChildren(el('div','working',el('span','spinner'),
+        editing?t('正在更新远端目录…','Updating remote folder…'):t('正在读取…','Loading…')))
+      void request(op,{id:this.id,token,...params}).catch(error=>this.handle({
+        type:'fileError',id:this.id,token,reason:error.message
       }))
     }
+    const load=(path:string,preview=false)=>send(preview?'preview':'list',{path})
     const home=()=>load('.')
     const refresh=()=>load(this.dir)
     const here=()=>button(t('返回目录','Back to folder'),ArrowUp,refresh,'subtle back-files')
     this.show=result=>{
+      if (result.type==='managed') {
+        refresh()
+        toast(t('远端目录已更新','Remote folder updated'))
+        return
+      }
       if (result.type==='fileError') {
-        body.replaceChildren(el('p','transfer-error',message(result.reason)),el('div','row',here(),
+        const explanation=editing && result.reason==='timeout'?
+          t('操作结果未知，请刷新目录并核对后再继续。','Result unknown. Refresh and verify the folder before continuing.'):
+          message(result.reason)
+        body.replaceChildren(el('p','transfer-error',explanation),el('div','row',here(),
           button(t('主目录','Home'),House,home,'subtle')))
         return
       }
@@ -276,6 +345,10 @@ export class Files {
       }
       if (result.type!=='directory') return
       this.dir=result.path
+      const edit=(file?:Entry)=>{
+        if (!dialog.open || this.editor?.open) return
+        this.editor=editEntry(result.path,result.entries,change=>send('manage',change),file)
+      }
       const transfer=(file?:Entry)=>new Transfer(this.id,dialog,body,refresh).begin(this.dir,result.entries,file)
       const parent=button(t('上级目录','Parent folder'),ArrowUp,()=>{
         load(this.dir.slice(0,this.dir.lastIndexOf('/')) || '/')
@@ -301,6 +374,7 @@ export class Files {
             el('bdi','',name),folder?icon(ChevronRight):el('small','',kind==='file'?fileSize(size):'—'))
           const row=el('div','entry-row',item)
           if (kind==='file') row.append(button(t('下载','Download')+' '+name,Download,()=>transfer(file),'solo download'))
+          if (kind!=='other') row.append(button(t('更多操作','More actions')+' '+name,Ellipsis,()=>edit(file),'solo manage-entry'))
           entries.append(row)
         }
         if (!entries.childElementCount) entries.append(el('p','muted',
@@ -309,6 +383,7 @@ export class Files {
       input.oninput=render
       render()
       const tools=el('div','file-actions',el('div','quick',icon(Search),input),
+        button(t('新建目录','New folder'),FolderPlus,()=>edit(),'solo new-folder'),
         button(t('上传','Upload'),Upload,()=>transfer(),'primary upload'))
       body.replaceChildren(heading,tools,entries,
         el('p','muted',result.truncated?t('仅显示部分目录项。','Only some entries are shown.'):

@@ -26,3 +26,22 @@
   .files .upload,.files .transfer-actions button{padding-inline:12px}
   .files .entry-row .entry{gap:8px}
 }
+.file-editor .target-path{
+  display:block;padding:10px;border-radius:10px;background:var(--nav);
+  font:14px/1.5 "Source Code Pro",monospace;overflow-wrap:anywhere;white-space:pre-wrap;
+  user-select:text;-webkit-user-select:text
+}
+.file-editor .entry-actions{display:flex;flex-wrap:wrap;gap:8px}
+.file-editor .entry-actions button{flex:1}
+.file-editor .transfer-error{color:var(--red)}
+.file-editor .transfer-error:empty{display:none}
+.files button.new-folder{color:var(--accent)}
+.files .entry-row .entry bdi{white-space:pre-wrap}
+@media(max-width:380px){
+  .files .file-actions{gap:4px}
+  .files .file-actions .quick svg{display:none}
+  .files .entry-row .entry{display:grid;grid-template-columns:auto minmax(0,1fr);gap:0 8px}
+  .files .entry-row .entry svg:first-child{grid-row:1/3}
+  .files .entry-row .entry small{grid-column:2;margin-left:0}
+  .files .entry-row .entry svg:last-child{display:none}
+}
