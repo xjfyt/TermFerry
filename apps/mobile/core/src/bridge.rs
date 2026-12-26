@@ -9,23 +9,34 @@ use termferry_ssh::{Auth, Config};
 use tokio::runtime::{Builder, Runtime};
 use zeroize::Zeroizing;
 
-use crate::session::{Event, FileCommand, Job, Start};
-use crate::{files, transfer};
+use crate::session::{Command, Event, Interactive, Job, Start};
+use crate::{files, transfer, tunnels};
 
 const LIMIT: usize = 8;
 const INVALID: &str = "invalid";
 const BUSY: &str = "busy";
+
+// An explicit null must not silently downgrade a routed connection to direct.
+fn route<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
+    String::deserialize(d).map(Some)
+}
 
 #[derive(Deserialize)]
 #[serde(tag = "op", rename_all = "lowercase", deny_unknown_fields)]
 enum Request {
     Probe {
         id: String,
+        #[serde(default, deserialize_with = "route")]
+        via: Option<String>,
         host: String,
         port: u16,
     },
     Connect {
         id: String,
+        #[serde(default, deserialize_with = "route")]
+        via: Option<String>,
+        #[serde(default)]
+        interactive: bool,
         host: String,
         port: u16,
         username: String,
@@ -36,6 +47,11 @@ enum Request {
         passphrase: Option<String>,
         cols: u16,
         rows: u16,
+    },
+    Answer {
+        id: String,
+        challenge: String,
+        answers: Vec<String>,
     },
     Input {
         id: String,
@@ -55,6 +71,26 @@ enum Request {
         id: String,
         token: String,
         path: String,
+    },
+    Manage {
+        id: String,
+        token: String,
+        path: String,
+        action: String,
+        kind: String,
+        name: Option<String>,
+    },
+    Forward {
+        id: String,
+        rule: String,
+        #[serde(rename = "localPort")]
+        local_port: u16,
+        host: String,
+        port: u16,
+    },
+    Unforward {
+        id: String,
+        rule: String,
     },
     Upload {
         id: String,
@@ -93,7 +129,15 @@ struct Registry {
 }
 
 impl Registry {
-    fn start(&mut self, id: String, request: Start) -> Result<(), &'static str> {
+    fn start(
+        &mut self,
+        id: String,
+        request: Start,
+        via: Option<String>,
+    ) -> Result<(), &'static str> {
+        let jump = via
+            .map(|key| self.jobs.get(&key).and_then(Job::jump).ok_or("route"))
+            .transpose()?;
         if id.is_empty()
             || id.len() > 128
             || self.jobs.contains_key(&id)
@@ -115,7 +159,7 @@ impl Registry {
             })
             .as_ref()
             .map_err(|_| BUSY)?;
-        self.jobs.insert(id, Job::start(runtime, request));
+        self.jobs.insert(id, Job::start(runtime, request, jump));
         Ok(())
     }
 
@@ -164,12 +208,19 @@ fn handle(request: Request) -> Result<Option<Vec<Frame>>, &'static str> {
         .lock()
         .map_err(|_| BUSY)?;
     match request {
-        Request::Probe { id, host, port } => {
+        Request::Probe {
+            id,
+            host,
+            port,
+            via,
+        } => {
             check_host(&host, port)?;
-            registry.start(id, Start::Probe { host, port })?;
+            registry.start(id, Start::Probe { host, port }, via)?;
         }
         Request::Connect {
             id,
+            via,
+            interactive,
             host,
             port,
             username,
@@ -180,12 +231,15 @@ fn handle(request: Request) -> Result<Option<Vec<Frame>>, &'static str> {
             cols,
             rows,
         } => {
-            let auth = match private_key {
-                Some(private_key) => Auth::Key {
+            let interactive = interactive.then(Interactive::default);
+            let auth = match (&interactive, private_key) {
+                (Some(state), None) if password.is_none() && passphrase.is_none() => state.auth(),
+                (Some(_), _) => return Err(INVALID),
+                (None, Some(private_key)) => Auth::Key {
                     private_key,
                     passphrase,
                 },
-                None => Auth::Password(password.ok_or(INVALID)?),
+                (None, None) => Auth::Password(password.ok_or(INVALID)?),
             };
             check_host(&host, port)?;
             if username.trim().is_empty()
@@ -208,8 +262,22 @@ fn handle(request: Request) -> Result<Option<Vec<Frame>>, &'static str> {
                 Start::Shell {
                     config,
                     size: dimensions(cols, rows)?,
+                    interactive,
                 },
+                via,
             )?;
+        }
+        Request::Answer {
+            id,
+            challenge,
+            answers,
+        } => {
+            let answers = Zeroizing::new(answers);
+            registry
+                .jobs
+                .get(&id)
+                .ok_or("closed")?
+                .answer(&challenge, answers)?;
         }
         Request::Input { id, data } => {
             let data = Zeroizing::new(data);
@@ -234,10 +302,11 @@ fn handle(request: Request) -> Result<Option<Vec<Frame>>, &'static str> {
                 .jobs
                 .get(&id)
                 .ok_or("closed")?
-                .file(FileCommand::Browse(files::Request {
+                .send(Command::Browse(files::Request {
                     token,
                     path,
                     preview: false,
+                    manage: None,
                 }))?;
         }
         Request::Preview { id, token, path } => {
@@ -245,12 +314,56 @@ fn handle(request: Request) -> Result<Option<Vec<Frame>>, &'static str> {
                 .jobs
                 .get(&id)
                 .ok_or("closed")?
-                .file(FileCommand::Browse(files::Request {
+                .send(Command::Browse(files::Request {
                     token,
                     path,
                     preview: true,
+                    manage: None,
                 }))?;
         }
+        Request::Manage {
+            id,
+            token,
+            path,
+            action,
+            kind,
+            name,
+        } => {
+            registry
+                .jobs
+                .get(&id)
+                .ok_or("closed")?
+                .send(Command::Browse(files::Request {
+                    token,
+                    path,
+                    preview: false,
+                    manage: Some(files::Manage { action, kind, name }),
+                }))?;
+        }
+        Request::Forward {
+            id,
+            rule,
+            local_port,
+            host,
+            port,
+        } => {
+            check_host(&host, port)?;
+            registry
+                .jobs
+                .get(&id)
+                .ok_or("closed")?
+                .send(Command::Tunnel(tunnels::Command::Open {
+                    rule,
+                    local_port,
+                    host,
+                    port,
+                }))?;
+        }
+        Request::Unforward { id, rule } => registry
+            .jobs
+            .get(&id)
+            .ok_or("closed")?
+            .send(Command::Tunnel(tunnels::Command::Close { rule }))?,
         Request::Upload {
             id,
             token,
@@ -260,11 +373,7 @@ fn handle(request: Request) -> Result<Option<Vec<Frame>>, &'static str> {
             .jobs
             .get(&id)
             .ok_or("closed")?
-            .file(FileCommand::Upload(transfer::Request {
-                token,
-                path,
-                local,
-            }))?,
+            .send(Command::Upload(transfer::Request { token, path, local }))?,
         Request::Download {
             id,
             token,
@@ -274,16 +383,12 @@ fn handle(request: Request) -> Result<Option<Vec<Frame>>, &'static str> {
             .jobs
             .get(&id)
             .ok_or("closed")?
-            .file(FileCommand::Download(transfer::Request {
-                token,
-                path,
-                local,
-            }))?,
+            .send(Command::Download(transfer::Request { token, path, local }))?,
         Request::Cancel { id, token } => registry
             .jobs
             .get(&id)
             .ok_or("closed")?
-            .file(FileCommand::Cancel(token))?,
+            .send(Command::Cancel(token))?,
         Request::Close { id } => registry.close(id),
         Request::Reset => *registry = Registry::default(),
         Request::Poll => return Ok(Some(registry.poll())),
@@ -338,6 +443,10 @@ mod tests {
         let invalid = [
             json!({"op":"probe","id":"bad","host":"host name","port":22}),
             json!({"op":"probe","id":"bad","host":"host.invalid","port":65536}),
+            json!({"op":"probe","id":"bad","host":"host.invalid","port":22,"via":null}),
+            json!({"op":"connect","id":"bad","host":"host.invalid","port":22,"via":null,
+                "username":"fixture","fingerprint":format!("SHA256:{}", "a".repeat(43)),
+                "interactive":true,"cols":80,"rows":24}),
             json!({"op":"connect","id":"bad","host":"host.invalid","port":22,
                    "username":"fixture","fingerprint":"","password":"never echo this","cols":80,"rows":24}),
             json!({"op":"input","id":"bad","data":"%%%"}),

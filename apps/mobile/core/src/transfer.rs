@@ -8,8 +8,8 @@ use std::{
 };
 
 use russh_sftp::{
-    client::{RawSftpSession, error::Error},
-    protocol::{FileAttributes, OpenFlags, SftpHandle, StatusCode},
+    client::RawSftpSession,
+    protocol::{FileAttributes, OpenFlags, SftpHandle},
 };
 use termferry_ssh::Session;
 use tokio::{
@@ -20,7 +20,7 @@ use tokio::{
 };
 
 use crate::{
-    files::{absolute, canonical, reason},
+    files::{absent, absolute, canonical, reason},
     session::Event,
 };
 
@@ -137,14 +137,6 @@ fn size(attrs: &FileAttributes) -> Result<u64> {
         Some(n) if n <= LIMIT => Ok(n),
         Some(_) => Err("limit"),
         None => Err("unsupported"),
-    }
-}
-
-async fn absent(sftp: &RawSftpSession, path: &str) -> Result<()> {
-    match sftp.lstat(path).await {
-        Err(Error::Status(s)) if s.status_code == StatusCode::NoSuchFile => Ok(()),
-        Err(error) => Err(reason(error)),
-        Ok(_) => Err("exists"),
     }
 }
 

@@ -1,7 +1,11 @@
-use crate::{files, transfer};
+mod interactive;
+pub(crate) use interactive::Interactive;
+
+use crate::{files, transfer, tunnels};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use serde::Serialize;
-use termferry_ssh::{Config, ConnectFailure, connect_with_keepalive, probe};
+use std::sync::{Arc, OnceLock};
+use termferry_ssh::{Config, ConnectFailure, Pty, Session, connect_with_keepalive, probe};
 use tokio::{
     runtime::Runtime,
     sync::{mpsc, watch},
@@ -10,8 +14,15 @@ use tokio::{
 use zeroize::Zeroizing;
 
 pub(crate) enum Start {
-    Probe { host: String, port: u16 },
-    Shell { config: Config, size: (u16, u16) },
+    Probe {
+        host: String,
+        port: u16,
+    },
+    Shell {
+        config: Config,
+        size: (u16, u16),
+        interactive: Option<Interactive>,
+    },
 }
 
 #[derive(Serialize)]
@@ -19,6 +30,12 @@ pub(crate) enum Start {
 pub(crate) enum Event {
     Fingerprint {
         fingerprint: String,
+    },
+    Challenge {
+        challenge: String,
+        name: String,
+        instructions: String,
+        prompts: Vec<interactive::Prompt>,
     },
     Ready,
     Output {
@@ -35,6 +52,21 @@ pub(crate) enum Event {
         path: String,
         text: String,
         truncated: bool,
+    },
+    Managed {
+        token: String,
+    },
+    Forwarded {
+        rule: String,
+        port: u16,
+    },
+    Unforwarded {
+        rule: String,
+    },
+    #[serde(rename = "forwardError")]
+    ForwardError {
+        rule: String,
+        reason: &'static str,
     },
     Progress {
         token: String,
@@ -56,11 +88,12 @@ pub(crate) enum Event {
     },
 }
 
-pub(crate) enum FileCommand {
+pub(crate) enum Command {
     Browse(files::Request),
     Upload(transfer::Request),
     Download(transfer::Request),
     Cancel(String),
+    Tunnel(tunnels::Command),
 }
 
 type Input = Zeroizing<Vec<u8>>;
@@ -68,9 +101,11 @@ type Size = (u16, u16);
 
 pub(crate) struct Job {
     task: JoinHandle<()>,
+    direct: Arc<OnceLock<Session>>,
+    interactive: Option<Interactive>,
     input: mpsc::Sender<Input>,
     size: watch::Sender<Size>,
-    files: mpsc::Sender<FileCommand>,
+    commands: mpsc::Sender<Command>,
     events: mpsc::Receiver<Event>,
 }
 
@@ -83,20 +118,47 @@ impl Drop for Job {
 }
 
 impl Job {
-    pub(crate) fn start(runtime: &Runtime, request: Start) -> Self {
-        let (input, commands) = mpsc::channel(64);
+    pub(crate) fn start(runtime: &Runtime, request: Start, via: Option<Session>) -> Self {
+        let direct = Arc::new(OnceLock::new());
+        let publish = Arc::clone(&direct);
+        let interactive = match &request {
+            Start::Shell { interactive, .. } => interactive.clone(),
+            Start::Probe { .. } => None,
+        };
+        let (input, keys) = mpsc::channel(64);
         let (size, changes) = watch::channel((0, 0));
-        let (files, requests) = mpsc::channel(4);
+        let (commands, requests) = mpsc::channel(4);
         let (tx, events) = mpsc::channel(32);
         let task = runtime.spawn(async move {
-            let result = match request {
-                Start::Probe { host, port } => probe(&host, port)
-                    .await
-                    .map(|fingerprint| Event::Fingerprint { fingerprint }),
-                Start::Shell { config, size } => {
-                    run(config, size, commands, changes, requests, &tx).await
+            let result: anyhow::Result<Event> = async {
+                match request {
+                    Start::Probe { host, port } => {
+                        let fingerprint = match via {
+                            Some(jump) => jump.probe_via(&host, port).await?,
+                            None => probe(&host, port).await?,
+                        };
+                        Ok(Event::Fingerprint { fingerprint })
+                    }
+                    Start::Shell {
+                        config,
+                        size: (cols, rows),
+                        ..
+                    } => {
+                        let session = match &via {
+                            Some(jump) => jump.connect_via(&config, 30).await?,
+                            None => connect_with_keepalive(&config, 30).await?,
+                        };
+                        drop(config);
+                        let pty = session.pty(cols.into(), rows.into()).await?;
+                        // Only an authenticated, direct shell may act as a jump host.
+                        if via.is_none() {
+                            let _ = publish.set(session.clone());
+                        }
+                        run(session, pty, keys, changes, requests, &tx).await
+                    }
                 }
-            };
+            }
+            .await;
             let event = result.unwrap_or_else(|error| Event::Closed {
                 reason: classify(&error),
             });
@@ -104,11 +166,29 @@ impl Job {
         });
         Self {
             task,
+            direct,
+            interactive,
             input,
             size,
-            files,
+            commands,
             events,
         }
+    }
+
+    pub(crate) fn jump(&self) -> Option<Session> {
+        let session = self.direct.get()?;
+        (!self.task.is_finished() && !session.is_closed()).then(|| session.clone())
+    }
+
+    pub(crate) fn answer(
+        &self,
+        token: &str,
+        answers: Zeroizing<Vec<String>>,
+    ) -> Result<(), &'static str> {
+        self.interactive
+            .as_ref()
+            .ok_or("invalid")?
+            .answer(token, answers)
     }
 
     pub(crate) fn input(&self, bytes: Input) -> Result<(), &'static str> {
@@ -118,21 +198,33 @@ impl Job {
         })
     }
 
-    pub(crate) fn file(&self, request: FileCommand) -> Result<(), &'static str> {
+    pub(crate) fn send(&self, request: Command) -> Result<(), &'static str> {
         let (token, path) = match &request {
-            FileCommand::Browse(r) => (&r.token, r.path.as_str()),
-            FileCommand::Upload(r) | FileCommand::Download(r) => {
+            Command::Browse(r) => (&r.token, r.path.as_str()),
+            Command::Upload(r) | Command::Download(r) => {
                 if !r.local.is_absolute() || r.local.as_os_str().len() > 4096 {
                     return Err("invalid");
                 }
                 (&r.token, r.path.as_str())
             }
-            FileCommand::Cancel(token) => (token, ""),
+            Command::Cancel(token) => (token, ""),
+            Command::Tunnel(
+                tunnels::Command::Open { rule, .. } | tunnels::Command::Close { rule },
+            ) => {
+                if rule.len() != 32
+                    || !rule
+                        .bytes()
+                        .all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c))
+                {
+                    return Err("invalid");
+                }
+                (rule, "")
+            }
         };
         if token.is_empty() || token.len() > 128 || path.len() > 4096 {
             return Err("invalid");
         }
-        self.files.try_send(request).map_err(|err| match err {
+        self.commands.try_send(request).map_err(|err| match err {
             mpsc::error::TrySendError::Full(_) => "busy",
             mpsc::error::TrySendError::Closed(_) => "closed",
         })
@@ -144,6 +236,9 @@ impl Job {
     }
 
     pub(crate) fn next(&mut self) -> Option<Event> {
+        if let Some(challenge) = self.interactive.as_ref().and_then(Interactive::next) {
+            return Some(challenge);
+        }
         match self.events.try_recv() {
             Ok(event) => Some(event),
             Err(mpsc::error::TryRecvError::Empty) => None,
@@ -171,33 +266,35 @@ fn classify(error: &anyhow::Error) -> &'static str {
 }
 
 async fn run(
-    config: Config,
-    (cols, rows): Size,
+    session: Session,
+    mut pty: Pty,
     mut input: mpsc::Receiver<Input>,
     mut size: watch::Receiver<Size>,
-    mut requests: mpsc::Receiver<FileCommand>,
+    mut requests: mpsc::Receiver<Command>,
     events: &mpsc::Sender<Event>,
 ) -> anyhow::Result<Event> {
-    let session = connect_with_keepalive(&config, 30).await?;
-    drop(config); // Release Auth as soon as sign-in finishes.
-    let mut pty = session.pty(cols.into(), rows.into()).await?;
     // Browsing can be aborted immediately. Transfers keep their own channel
     // until cooperative cancellation has removed the staging file.
     let mut browsing = JoinSet::new();
     let mut transfer = transfer::Active::default();
+    let mut tunnels = tunnels::Tunnels::default();
     events.send(Event::Ready).await?;
     loop {
         tokio::select! {
             Some(request) = requests.recv() => match request {
-                FileCommand::Browse(request) if browsing.is_empty() => {
+                Command::Browse(request) if browsing.is_empty() => {
                     browsing.spawn(request.execute(session.clone()));
                 }
-                FileCommand::Browse(request) => {
+                Command::Browse(request) => {
                     events.send(Event::FileError { token: request.token, reason: "busy" }).await?;
                 }
-                FileCommand::Upload(request) => transfer.start(request, true, &session, events).await?,
-                FileCommand::Download(request) => transfer.start(request, false, &session, events).await?,
-                FileCommand::Cancel(token) => transfer.cancel(&token),
+                Command::Upload(request) => transfer.start(request, true, &session, events).await?,
+                Command::Download(request) => transfer.start(request, false, &session, events).await?,
+                Command::Cancel(token) => transfer.cancel(&token),
+                Command::Tunnel(command) => {
+                    let event = tunnels.apply(command, &session).await;
+                    events.send(event).await?;
+                }
             },
             Some(Ok(event)) = browsing.join_next(), if !browsing.is_empty() => {
                 events.send(event).await?;

@@ -9,6 +9,7 @@ mod files;
 mod identity;
 mod session;
 mod transfer;
+mod tunnels;
 
 const FAILURE: &str = r#"{"ok":false,"error":"invalid"}"#;
 

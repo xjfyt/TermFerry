@@ -1,4 +1,4 @@
-//! One bounded, read-only SFTP channel per request on the terminal's SSH session.
+//! One bounded SFTP channel per directory, preview or metadata request.
 use std::time::Duration;
 
 use russh_sftp::{
@@ -21,6 +21,13 @@ pub(crate) struct Request {
     pub token: String,
     pub path: String,
     pub preview: bool,
+    pub manage: Option<Manage>,
+}
+
+pub(crate) struct Manage {
+    pub action: String,
+    pub kind: String,
+    pub name: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -32,7 +39,7 @@ pub(crate) struct Entry {
 
 impl Request {
     pub async fn execute(self, session: Session) -> Event {
-        let result = timeout(Duration::from_secs(15), self.read(session))
+        let result = timeout(Duration::from_secs(15), self.run(session))
             .await
             .unwrap_or(Err("timeout"));
         result.unwrap_or_else(|reason| Event::FileError {
@@ -41,8 +48,8 @@ impl Request {
         })
     }
 
-    async fn read(&self, session: Session) -> Result<Event> {
-        if !absolute(&self.path) && (self.preview || self.path != ".") {
+    async fn run(&self, session: Session) -> Result<Event> {
+        if !absolute(&self.path) && (self.manage.is_some() || self.preview || self.path != ".") {
             return Err(UNSUPPORTED);
         }
         let stream = session.sftp_stream().await.map_err(|_| UNSUPPORTED)?;
@@ -50,8 +57,12 @@ impl Request {
         // timeout or tab cancellation. Never disconnect the shared transport.
         let sftp = RawSftpSession::new(stream);
         sftp.init().await.map_err(reason)?;
-        let (path, attrs) = canonical(&sftp, &self.path).await?;
         let token = self.token.clone();
+        if let Some(change) = &self.manage {
+            change.apply(&sftp, &self.path).await?;
+            return Ok(Event::Managed { token });
+        }
+        let (path, attrs) = canonical(&sftp, &self.path).await?;
         if self.preview && attrs.is_regular() {
             let handle = sftp
                 .open(&path, OpenFlags::READ, FileAttributes::empty())
@@ -81,6 +92,90 @@ impl Request {
         } else {
             Err(UNSUPPORTED)
         }
+    }
+}
+
+impl Manage {
+    async fn apply(&self, sftp: &RawSftpSession, path: &str) -> Result<()> {
+        if !absolute(path) || path == "/" {
+            return Err(UNSUPPORTED);
+        }
+        let (parent, basename) = path.rsplit_once('/').ok_or(UNSUPPORTED)?;
+        let directory = if parent.is_empty() { "/" } else { parent };
+        if !canonical(sftp, directory).await?.1.is_dir() {
+            return Err(UNSUPPORTED);
+        }
+        match (
+            self.action.as_str(),
+            self.kind.as_str(),
+            self.name.as_deref(),
+        ) {
+            ("mkdir", "dir", None) if valid_name(basename) => {
+                absent(sftp, path).await?;
+                let mut attrs = FileAttributes::empty();
+                attrs.permissions = Some(0o700);
+                if let Err(error) = sftp.mkdir(path, attrs).await {
+                    return Err(conflict(sftp, path, error).await);
+                }
+            }
+            ("rename", "file" | "dir", Some(name)) if valid_name(name) => {
+                let dest = format!("{parent}/{name}");
+                if !absolute(&dest) || dest == path {
+                    return Err(UNSUPPORTED);
+                }
+                absent(sftp, &dest).await?;
+                self.check_source(sftp, path).await?;
+                // Standard v3 RENAME refuses an existing target. Never fall
+                // back to an overwrite-capable extension or a delete + move.
+                if let Err(error) = sftp.rename(path, &dest).await {
+                    return Err(conflict(sftp, &dest, error).await);
+                }
+            }
+            ("remove", "file" | "dir", None) => {
+                self.check_source(sftp, path).await?;
+                if self.kind == "dir" {
+                    // RMDIR is non-recursive. The server enforces emptiness
+                    // at commit time, including entries hidden by pagination.
+                    sftp.rmdir(path).await.map_err(reason)?;
+                } else {
+                    sftp.remove(path).await.map_err(reason)?;
+                }
+            }
+            _ => return Err(UNSUPPORTED),
+        }
+        Ok(())
+    }
+
+    async fn check_source(&self, sftp: &RawSftpSession, path: &str) -> Result<()> {
+        let (_, attrs) = canonical(sftp, path).await?;
+        if (self.kind == "file" && attrs.is_regular()) || (self.kind == "dir" && attrs.is_dir()) {
+            Ok(())
+        } else {
+            Err(UNSUPPORTED)
+        }
+    }
+}
+
+fn valid_name(name: &str) -> bool {
+    !name.trim().is_empty() && name.len() <= 255 && component(name)
+}
+
+pub(crate) async fn absent(sftp: &RawSftpSession, path: &str) -> Result<()> {
+    match sftp.lstat(path).await {
+        Err(Error::Status(status)) if status.status_code == StatusCode::NoSuchFile => Ok(()),
+        Err(error) => Err(reason(error)),
+        Ok(_) => Err("exists"),
+    }
+}
+
+async fn conflict(sftp: &RawSftpSession, path: &str, error: Error) -> &'static str {
+    // Generic v3 failure can indicate that a competing writer won the race.
+    if matches!(&error, Error::Status(status) if status.status_code == StatusCode::Failure)
+        && sftp.lstat(path).await.is_ok()
+    {
+        "exists"
+    } else {
+        reason(error)
     }
 }
 
@@ -116,7 +211,7 @@ fn component(name: &str) -> bool {
     !matches!(name, "" | "." | "..")
         && !name.contains(['/', '\\'])
         && !name.chars().any(|c| {
-            c.is_control() || matches!(c, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+            c.is_control() || matches!(c, '\u{061c}' | '\u{200e}' | '\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
         })
 }
 
@@ -280,6 +375,26 @@ mod tests {
         assert!(listing.push(File::dummy("too long"), MAX_PATH));
         assert!(listing.entries.is_empty());
         assert!(listing.truncated);
+    }
+
+    #[test]
+    fn new_names_use_bytes_and_do_not_disguise_the_target_path() {
+        assert!(valid_name("leading and  trailing spaces "));
+        assert!(valid_name(&"字".repeat(85)));
+        assert!(!valid_name(&"字".repeat(86)));
+        for item in [
+            "",
+            " ",
+            ".",
+            "..",
+            "a/b",
+            "a\\b",
+            "\u{2066}",
+            "a\u{2028}b",
+            "a\u{200f}b",
+        ] {
+            assert!(!valid_name(item));
+        }
     }
 
     #[test]
