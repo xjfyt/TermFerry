@@ -1,5 +1,7 @@
 use super::*;
 
+mod config;
+
 #[derive(Clone, PartialEq)]
 pub(super) enum HostMenu {
     New,
@@ -19,6 +21,7 @@ enum Choice {
     Connect(String, Placement),
     Edit(String),
     CopyAddress(String),
+    CopyConfig(String),
     ResetOs(String),
 }
 
@@ -364,6 +367,7 @@ impl Desktop {
                     cx.write_to_clipboard(ClipboardItem::new_string(host.host.clone()));
                 }
             }
+            Choice::CopyConfig(id) => self.copy_ssh_config(&id, cx),
             Choice::Edit(id) => self.open(Page::Host(Some(id)), w, cx),
             Choice::Connect(id, placement) => self.connect_id(&id, placement, w, cx),
             Choice::ResetOs(key) => {
@@ -552,6 +556,12 @@ impl Desktop {
                     I::Copy,
                     self.t("复制主机地址", "Copy host address").into(),
                     Choice::CopyAddress(id.clone()),
+                    false,
+                ));
+                items.push((
+                    I::Copy,
+                    self.t("复制 SSH 配置", "Copy SSH config").into(),
+                    Choice::CopyConfig(id.clone()),
                     false,
                 ));
                 items.push((
