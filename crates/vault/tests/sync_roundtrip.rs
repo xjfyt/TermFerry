@@ -2,6 +2,7 @@
 use anyhow::{Result, ensure};
 use termferry_model::{Host, Identity, KnownHost, Record, RecordData};
 use termferry_vault::Store;
+use zeroize::Zeroizing;
 
 async fn login(store: &Store, origin: &str, device: &str) -> Result<()> {
     store
@@ -27,7 +28,10 @@ async fn sync_roundtrip() -> Result<()> {
     ensure!(origin.starts_with("http://127.0.0.1:"));
     let managed = std::env::var("TF_EXPECT_MANAGED").as_deref() == Ok("1");
     let a = Store::ephemeral()?;
-    let b = Store::ephemeral()?;
+    let mobile_dir = tempfile::tempdir()?;
+    let mobile_path = mobile_dir.path().join("vault.sqlite3");
+    let device_key = Zeroizing::new(termferry_record_crypto::random());
+    let b = Store::open_mobile(&mobile_path, device_key.clone())?;
     login(&a, &origin, "Mac").await?;
     ensure!(a.status().approved);
     ensure!(a.status().sync_secrets);
@@ -165,7 +169,17 @@ async fn sync_roundtrip() -> Result<()> {
         h.label = "other".into()
     }
     a.put(&office)?;
-    b.put(&other)?;
+    b.apply_batch(
+        std::slice::from_ref(&other),
+        &[],
+        Some(("mobile.state", "offline edit")),
+    )?;
+    // Restart before the phone has had a chance to upload its change.
+    drop(b);
+    let b = Store::open_mobile(&mobile_path, device_key)?;
+    ensure!(b.status().approved && b.status().device_id == peer.id);
+    ensure!(b.status().pending == 1);
+    ensure!(b.preference("mobile.state")?.as_deref() == Some("offline edit"));
     a.sync().await?;
     b.sync().await?;
     ensure!(b.conflicts()?.is_empty());
@@ -176,6 +190,7 @@ async fn sync_roundtrip() -> Result<()> {
         matches!(&r.data,RecordData::Host(h) if h.label.starts_with("other · ⧉ ") && h.identity_id.as_ref()==Some(&identity.id)))
         .expect("concurrent host edit is recoverable");
     ensure!(b.list()?.contains(&fork));
+    ensure!(a.preference("mobile.state")?.is_none());
     // Divergent passwords also converge without plaintext in web metadata.
     let mut left = identity.clone();
     let mut right = identity.clone();

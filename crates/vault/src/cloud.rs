@@ -1,5 +1,5 @@
 use super::*;
-use anyhow::{anyhow, bail};
+use anyhow::bail;
 use crypto::{proof, seal, unseal};
 use reqwest::{RequestBuilder, Response, StatusCode};
 use serde_json::json;
@@ -124,7 +124,16 @@ async fn read_code(stream: &mut TcpStream, state: &str) -> Result<String> {
         .context("Missing authorization code")?
         .1
         .into_owned();
-    let _=stream.write_all(b"HTTP/1.1 200 OK\r\nConnection: close\r\nCache-Control: no-store\r\nContent-Type: text/plain;charset=utf-8\r\nReferrer-Policy: no-referrer\r\n\r\nReturn to TermFerry to finish signing in.").await;
+    // The code exchange has not happened yet. Serve a static page without
+    // echoing any callback parameters or loading resources from the network.
+    let page = concat!(
+        "HTTP/1.1 200 OK\r\nConnection: close\r\nCache-Control: no-store\r\n",
+        "Content-Type: text/html;charset=utf-8\r\nReferrer-Policy: no-referrer\r\n",
+        "Content-Security-Policy: default-src 'none'; style-src 'unsafe-inline'; ",
+        "base-uri 'none'; form-action 'none'; frame-ancestors 'none'\r\n\r\n",
+        include_str!("callback.html")
+    );
+    let _ = stream.write_all(page.as_bytes()).await;
     Ok(code)
 }
 
@@ -152,13 +161,15 @@ impl Store {
         })
     }
 
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
     pub async fn login(&self, server: &str, name: &str) -> Result<()> {
         ensure!(
             !self.is_ephemeral(),
             "Cloud login requires persistent system credential storage"
         );
         self.login_with_opener(server, name, |url| {
-            open::that_detached(url).map_err(|_| anyhow!("Could not start the system browser"))
+            open::that_detached(url)
+                .map_err(|_| anyhow::anyhow!("Could not start the system browser"))
         })
         .await
     }
@@ -169,6 +180,24 @@ impl Store {
         &self,
         server: &str,
         name: &str,
+        opener: impl FnOnce(&str) -> Result<()> + Send,
+    ) -> Result<()> {
+        let port = std::env::var("TERMFERRY_CALLBACK_PORT")
+            .ok()
+            .map(|s| s.parse::<u16>())
+            .transpose()?
+            .unwrap_or(0);
+        self.login_with_callback_port(server, name, port, opener)
+            .await
+    }
+
+    /// Native hosts can select a registered loopback port without modifying
+    /// the process environment. Zero asks the OS to choose an available port.
+    pub async fn login_with_callback_port(
+        &self,
+        server: &str,
+        name: &str,
+        port: u16,
         opener: impl FnOnce(&str) -> Result<()> + Send,
     ) -> Result<()> {
         let _lock = self.0.sync_gate.lock().await;
@@ -190,11 +219,6 @@ impl Store {
                 "This profile belongs to another server. Create a separate TERMFERRY_HOME."
             );
         }
-        let port = std::env::var("TERMFERRY_CALLBACK_PORT")
-            .ok()
-            .map(|s| s.parse::<u16>())
-            .transpose()?
-            .unwrap_or(0);
         let listener = TcpListener::bind(("127.0.0.1", port))
             .await
             .context("Cannot bind OAuth loopback listener")?;
@@ -538,5 +562,55 @@ mod tests {
         ] {
             assert!(trusted_url(bad).is_err());
         }
+    }
+
+    #[tokio::test]
+    async fn occupied_callback_port_fails_before_browser_or_server() -> Result<()> {
+        let occupied = TcpListener::bind(("127.0.0.1", 0)).await?;
+        let port = occupied.local_addr()?.port();
+        let origin = format!("http://127.0.0.1:{port}");
+        let store = Store::ephemeral()?;
+        let err = store
+            .login_with_callback_port(&origin, "Phone", port, |_| panic!("unexpected browser"))
+            .await
+            .unwrap_err();
+        assert_eq!(err.to_string(), "Cannot bind OAuth loopback listener");
+        assert!(store.status().server.is_empty());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn callback_rejects_wrong_state_and_accepts_the_following_redirect() -> Result<()> {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).await?;
+        let addr = listener.local_addr()?;
+        let browser = async {
+            let http = reqwest::Client::builder().no_proxy().build()?;
+            for (state, expected) in [
+                ("other", StatusCode::BAD_REQUEST),
+                ("valid", StatusCode::OK),
+            ] {
+                let url = format!("http://{addr}/callback?state={state}&code=test-code");
+                let reply = http.get(url).send().await?;
+                assert_eq!(reply.status(), expected);
+                if expected == StatusCode::OK {
+                    assert_eq!(reply.headers()["cache-control"], "no-store");
+                    assert_eq!(reply.headers()["referrer-policy"], "no-referrer");
+                    assert!(reply.headers().contains_key("content-security-policy"));
+                }
+                let content = reply.text().await?;
+                assert!(!content.contains("test-code"));
+                assert_eq!(
+                    content.contains("Return to TermFerry"),
+                    expected == StatusCode::OK
+                );
+            }
+            Ok::<_, anyhow::Error>(())
+        };
+        let (code, ()) = timeout(Duration::from_secs(5), async {
+            tokio::try_join!(callback(listener, "valid"), browser)
+        })
+        .await??;
+        assert_eq!(code, "test-code");
+        Ok(())
     }
 }

@@ -1,6 +1,7 @@
 //! Local-first encrypted storage for a personal TermFerry profile.
 mod cloud;
 mod crypto;
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 mod device_key;
 mod icons;
 mod sync;
@@ -11,7 +12,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::BTreeMap,
-    path::PathBuf,
+    path::Path,
     sync::{
         Arc, Mutex, MutexGuard,
         atomic::{AtomicU64, Ordering},
@@ -181,10 +182,16 @@ fn snapshot(key: &Key, profile: &Profile) -> Result<Vec<u8>> {
     crypto::encrypt(key, b"TermFerry profile v1", &bytes)
 }
 
+fn restore(key: &Key, bytes: &[u8]) -> Result<Profile> {
+    let clear = crypto::decrypt(key, b"TermFerry profile v1", bytes)?;
+    serde_json::from_slice(&clear).context("Unsupported local vault format")
+}
+
 impl Store {
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
     pub fn open() -> Result<Self> {
         let root = std::env::var_os("TERMFERRY_HOME")
-            .map(PathBuf::from)
+            .map(std::path::PathBuf::from)
             .or_else(|| dirs::data_local_dir().map(|p| p.join("TermFerry")))
             .context("No local data directory")?;
         std::fs::create_dir_all(&root)?;
@@ -192,19 +199,63 @@ impl Store {
         let keys = dirs::data_local_dir()
             .context("No local app data directory")?
             .join("TermFerry Device Keys");
-        Self::init(conn, Some(&keys), device_key::legacy)
+        Self::init(conn, &keys, device_key::legacy)
     }
 
     pub fn ephemeral() -> Result<Self> {
-        Self::init(Connection::open_in_memory()?, None, device_key::legacy)
+        Self::open_with(Connection::open_in_memory()?, None, |_, _| {
+            Ok((Zeroizing::new(random()), Profile::fresh()))
+        })
     }
 
+    /// The host supplies an app-private database path and its protected,
+    /// device-local unlock key. A missing key must never trigger a reset.
+    pub fn open_mobile(path: &Path, key: Zeroizing<Key>) -> Result<Self> {
+        ensure!(path.is_absolute(), "Expected a private database path");
+        Self::open_with(
+            Connection::open(path)?,
+            Some("mobile-v1"),
+            |handle, data| {
+                ensure!(handle.starts_with("mobile-v1:"), "Not a mobile profile");
+                let profile = match data {
+                    Some(bytes) => restore(&key, bytes)?,
+                    None => Profile::fresh(),
+                };
+                Ok((key, profile))
+            },
+        )
+    }
+
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
     fn init(
-        mut sqlite: Connection,
-        keys: Option<&std::path::Path>,
+        sqlite: Connection,
+        keys: &Path,
         legacy: impl FnOnce(&str) -> Result<Zeroizing<Key>>,
     ) -> Result<Self> {
-        let ephemeral = keys.is_none();
+        Self::open_with(sqlite, Some("local-v1"), |handle, data| {
+            let file = device_key::DeviceKey::open(keys, handle)?;
+            if let Some(bytes) = data {
+                let (key, migrate) = file.load(handle, legacy)?;
+                let profile = restore(&key, bytes)?;
+                // Authenticate and parse before persisting a legacy secret.
+                // Keep the original credential and database for rollback.
+                if migrate {
+                    file.install(&key)?;
+                }
+                Ok((key, profile))
+            } else {
+                let key = Zeroizing::new(random());
+                file.install(&key)?;
+                Ok((key, Profile::fresh()))
+            }
+        })
+    }
+
+    fn open_with(
+        mut sqlite: Connection,
+        namespace: Option<&str>,
+        unlock: impl FnOnce(&str, Option<&[u8]>) -> Result<(Zeroizing<Key>, Profile)>,
+    ) -> Result<Self> {
         sqlite.busy_timeout(Duration::from_secs(3))?;
         sqlite.execute_batch(
             "CREATE TABLE IF NOT EXISTS profile (
@@ -227,27 +278,11 @@ impl Store {
             )
             .optional()?;
         let (key, version, profile) = if let Some((handle, version, bytes)) = row {
-            let file = device_key::DeviceKey::open(
-                keys.context("Missing device key directory")?,
-                &handle,
-            )?;
-            let (key, migrate) = file.load(&handle, legacy)?;
-            let clear = crypto::decrypt(&key, b"TermFerry profile v1", &bytes)?;
-            let profile: Profile =
-                serde_json::from_slice(&clear).context("Unsupported local vault format")?;
-            // Never persist a legacy secret until a real snapshot authenticates
-            // and parses. Leave the old entry and database untouched for rollback.
-            if migrate {
-                file.install(&key)?;
-            }
+            let (key, profile) = unlock(&handle, Some(&bytes))?;
             (key, version, profile)
         } else {
-            let handle = format!("local-v1:{}", Uuid::new_v4());
-            let key = Zeroizing::new(random());
-            let profile = Profile::fresh();
-            if let Some(keys) = keys {
-                device_key::DeviceKey::open(keys, &handle)?.install(&key)?;
-            }
+            let handle = format!("{}:{}", namespace.unwrap_or("memory"), Uuid::new_v4());
+            let (key, profile) = unlock(&handle, None)?;
             tx.execute(
                 "INSERT INTO profile VALUES (1,?1,1,?2)",
                 params![handle, snapshot(&key, &profile)?],
@@ -257,7 +292,10 @@ impl Store {
         tx.commit()?;
         let mut profile = profile;
         icons::backfill(&mut profile);
-        let http = reqwest::Client::builder()
+        let builder = reqwest::Client::builder();
+        #[cfg(any(target_os = "android", target_os = "ios"))]
+        let builder = builder.no_proxy();
+        let http = builder
             .timeout(Duration::from_secs(20))
             .redirect(reqwest::redirect::Policy::none())
             .build()?;
@@ -274,7 +312,7 @@ impl Store {
             changes: AtomicU64::new(1),
             wake: tokio::sync::Notify::new(),
             http,
-            ephemeral,
+            ephemeral: namespace.is_none(),
         })))
     }
 
@@ -363,33 +401,44 @@ impl Store {
         self.put_many(std::slice::from_ref(record))
     }
     pub fn put_many(&self, records: &[Record]) -> Result<()> {
+        self.apply_batch(records, &[], None)
+    }
+
+    /// Persist a set of record edits and an optional local-only preference
+    /// in one snapshot, so a projection never advances past a failed edit.
+    pub fn apply_batch(
+        &self,
+        records: &[Record],
+        deletions: &[String],
+        preference: Option<(&str, &str)>,
+    ) -> Result<()> {
+        let deleted: std::collections::HashSet<_> = deletions.iter().collect();
         self.update(|profile| {
             for record in records {
+                ensure!(
+                    !deleted.contains(&record.id),
+                    "Conflicting batch operations"
+                );
                 put_record(profile, record)?;
+            }
+            for id in deletions {
+                ensure!(!id.is_empty() && id.len() <= 128, "Invalid record ID");
+                delete_record(profile, id);
+            }
+            if let Some((key, value)) = preference {
+                profile.prefs.insert(key.into(), value.into());
             }
             Ok(())
         })?;
-        self.0.wake.notify_one();
+        if !records.is_empty() || !deletions.is_empty() {
+            self.0.wake.notify_one();
+        }
         Ok(())
     }
+
     pub fn delete(&self, id: &str) -> Result<()> {
         self.update(|p| {
-            if let Some(item) = p.items.get_mut(id) {
-                if item.current.is_none() {
-                    return Ok(());
-                }
-                if item.local && item.revision == 0 && item.flight.is_none() {
-                    p.items.remove(id);
-                } else {
-                    item.remember_base();
-                    item.current = None;
-                    item.dirty = true;
-                    item.local = false;
-                    if let Some(c) = &mut item.conflict {
-                        c.local = None;
-                    }
-                }
-            }
+            delete_record(p, id);
             Ok(())
         })?;
         self.0.wake.notify_one();
@@ -504,6 +553,26 @@ impl Store {
     }
 }
 
+fn delete_record(profile: &mut Profile, id: &str) {
+    let Some(item) = profile.items.get_mut(id) else {
+        return;
+    };
+    if item.current.is_none() {
+        return;
+    }
+    if item.local && item.revision == 0 && item.flight.is_none() {
+        profile.items.remove(id);
+    } else {
+        item.remember_base();
+        item.current = None;
+        item.dirty = true;
+        item.local = false;
+        if let Some(c) = &mut item.conflict {
+            c.local = None;
+        }
+    }
+}
+
 fn put_record(profile: &mut Profile, record: &Record) -> Result<()> {
     ensure!(
         !record.id.is_empty() && record.id.len() <= 128,
@@ -556,16 +625,18 @@ mod tests {
         assert_eq!(vault.list()?.len(), 1);
         Ok(())
     }
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
     fn never_prompt(_: &str) -> Result<Zeroizing<Key>> {
         panic!("Unexpected access to system credential storage")
     }
 
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
     #[test]
     fn new_profile_reopens_without_credentials_and_never_resets_on_key_loss() -> Result<()> {
         let temp = tempfile::tempdir()?;
         let path = temp.path().join("vault.sqlite3");
         let keys = temp.path().join("keys");
-        let open = || Store::init(Connection::open(&path)?, Some(&keys), never_prompt);
+        let open = || Store::init(Connection::open(&path)?, &keys, never_prompt);
         let record = Record::new(RecordData::Identity(Default::default()));
         open()?.put(&record)?;
         for _ in 0..3 {
@@ -594,6 +665,7 @@ mod tests {
         Ok(())
     }
 
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
     #[test]
     fn legacy_migration_authenticates_before_install_and_preserves_rollback() -> Result<()> {
         let temp = tempfile::tempdir()?;
@@ -613,26 +685,21 @@ mod tests {
                 params![handle, encrypted],
             )?;
         }
+        assert!(Store::init(Connection::open(&path)?, &keys, |_| anyhow::bail!("denied")).is_err());
         assert!(
-            Store::init(Connection::open(&path)?, Some(&keys), |_| anyhow::bail!(
-                "denied"
-            ))
-            .is_err()
-        );
-        assert!(
-            Store::init(Connection::open(&path)?, Some(&keys), |_| Ok(
-                Zeroizing::new(random())
-            ))
+            Store::init(Connection::open(&path)?, &keys, |_| Ok(Zeroizing::new(
+                random()
+            )))
             .is_err()
         );
         assert_eq!(std::fs::read_dir(&keys)?.count(), 0);
-        let migrated = Store::init(Connection::open(&path)?, Some(&keys), |h| {
+        let migrated = Store::init(Connection::open(&path)?, &keys, |h| {
             assert_eq!(h, handle);
             Ok(Zeroizing::new(original))
         })?;
         assert!(migrated.list()?.contains(&record));
         drop(migrated);
-        let reopened = Store::init(Connection::open(&path)?, Some(&keys), never_prompt)?;
+        let reopened = Store::init(Connection::open(&path)?, &keys, never_prompt)?;
         assert!(reopened.list()?.contains(&record));
         let db = reopened.db();
         assert_eq!(db.version, 42);
@@ -705,6 +772,73 @@ mod tests {
         assert_eq!(store.status().pending, 1);
         store.delete(&group.id)?;
         assert!(store.list()?.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn mobile_open_keeps_device_identity_and_never_replaces_a_locked_profile() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let path = root.path().join("vault.sqlite3");
+        let key = Zeroizing::new(random());
+        let store = Store::open_mobile(&path, key.clone())?;
+        assert!(!store.is_ephemeral());
+        let device = store.status().device_id;
+        let group = Record::new(RecordData::Group(Group {
+            label: "mobile private group".into(),
+        }));
+        store.apply_batch(
+            std::slice::from_ref(&group),
+            &[],
+            Some(("mobile.state", "private view state")),
+        )?;
+        drop(store);
+
+        let original = std::fs::read(&path)?;
+        let raw = String::from_utf8_lossy(&original);
+        assert!(!raw.contains("mobile private group"));
+        assert!(!raw.contains("private view state"));
+        assert!(Store::open_mobile(&path, Zeroizing::new(random())).is_err());
+        assert_eq!(original, std::fs::read(&path)?);
+
+        let reopened = Store::open_mobile(&path, key)?;
+        assert_eq!(reopened.status().device_id, device);
+        assert_eq!(reopened.status().pending, 1);
+        assert!(reopened.list()? == [group]);
+        assert_eq!(
+            reopened.preference("mobile.state")?.as_deref(),
+            Some("private view state")
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn batch_edits_and_projection_state_commit_together() -> Result<()> {
+        let store = Store::ephemeral()?;
+        let group = |name: &str| Record::new(RecordData::Group(Group { label: name.into() }));
+        let old = group("old");
+        let new = group("new");
+        store.put(&old)?;
+        let before = store.generation();
+        let edits = std::slice::from_ref(&new);
+        let state = Some(("mobile.state", "next"));
+        assert!(
+            store
+                .apply_batch(edits, &[old.id.clone(), String::new()], state)
+                .is_err()
+        );
+        assert!(
+            store
+                .apply_batch(edits, std::slice::from_ref(&new.id), state)
+                .is_err()
+        );
+        assert_eq!(store.generation(), before);
+        assert!(store.list()?.as_slice() == std::slice::from_ref(&old));
+        assert_eq!(store.preference("mobile.state")?, None);
+        store.apply_batch(edits, &[old.id], state)?;
+        assert_eq!(store.generation(), before + 1);
+        assert!(store.list()? == [new]);
+        assert_eq!(store.status().pending, 2);
+        assert_eq!(store.preference("mobile.state")?.as_deref(), Some("next"));
         Ok(())
     }
 }

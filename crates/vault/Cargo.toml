@@ -8,13 +8,10 @@ license.workspace = true
 
 [dependencies]
 termferry-record-crypto = { path = "../record-crypto" }
-tempfile = "3"
 termferry-model = { path = "../model" }
 anyhow = "1"
 base64 = "0.22"
-dirs = "6"
 hex = "0.4"
-open = "5"
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json"] }
 rusqlite = { version = "0.32.1", features = ["bundled"] }
 serde = { version = "1", features = ["derive"] }
@@ -25,7 +22,15 @@ url = "2"
 uuid = { version = "1", features = ["v4"] }
 zeroize = "1"
 
-[target.'cfg(unix)'.dependencies]
+[dev-dependencies]
+tempfile = "3"
+
+[target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
+dirs = "6"
+open = "5"
+tempfile = "3"
+
+[target.'cfg(all(unix, not(any(target_os = "android", target_os = "ios"))))'.dependencies]
 libc = "0.2"
 
 [target.'cfg(target_os="macos")'.dependencies]
