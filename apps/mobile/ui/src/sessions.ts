@@ -1,7 +1,7 @@
-import { ArrowLeft, Braces, CircleStop, Ellipsis, Search, FolderOpen, Network, PanelLeftClose, PanelLeftOpen, ShieldCheck, RotateCw, ZoomIn, ZoomOut } from 'lucide'
+import { ArrowLeft, Braces, CircleStop, Ellipsis, History, Search, FolderOpen, Network, PanelLeftClose, PanelLeftOpen, ShieldCheck, RotateCw, X, ZoomIn, ZoomOut } from 'lucide'
 import { chunks, decode, identifier, request, type Frame } from './bridge'
 import { type Host, endpoint, pinKey } from './model'
-import { edit, prefs } from './store'
+import { edit, inCloud, prefs } from './store'
 import { button, confirmAction, el, icon, sheet, t, toast, zh } from './ui'
 import { type Login, promptLogin, saveAfterLogin, sameLogin } from './credentials'
 import { Questions } from './challenge'
@@ -14,8 +14,11 @@ import { MobileTerminal } from './terminal'
 export const sessions: Session[]=[]
 export const workspace=el('section','workspace')
 const header=el('header','term-head')
+const notice=el('div','session-notice')
+notice.hidden=true
+notice.role='status'
 const stage=el('div','stage')
-workspace.append(header,stage)
+workspace.append(header,notice,stage)
 export let active: Session | undefined
 let refresh:()=>void
 let navigate:(page:'hosts'|'sessions'|'terminal')=>void
@@ -23,13 +26,41 @@ let navigate:(page:'hosts'|'sessions'|'terminal')=>void
 export function initSessions(changed:typeof refresh, go:typeof navigate) {
   refresh=changed
   navigate=go
+  let hiddenAt=0
   document.addEventListener('visibilitychange',()=>{
-    if (!document.hidden && sessions.length) {
-      active?.questions.show()
-      poll()
-    }
+    if (document.hidden) { hiddenAt=Date.now(); return }
+    if (hiddenAt && Date.now()-hiddenAt>=30000) interrupted()
+    hiddenAt=0
+    active?.questions.show()
+    active?.term.fitNow()
+    if (pendingProbe || sessions.some(s=>s.state!=='closed')) poll()
   })
-  window.addEventListener('online',()=>{if (sessions.length) poll()})
+  window.addEventListener('offline',()=>{offline=true; interrupted()})
+  window.addEventListener('online',()=>{
+    offline=false
+    updateNotice()
+    if (pendingProbe || sessions.some(s=>s.state!=='closed')) poll()
+  })
+}
+
+// Browser connectivity is advisory. A LAN session can still work offline.
+let offline=navigator.onLine===false
+function interrupted() {
+  for (const session of sessions) if (session.state==='live') session.interrupted=true
+  updateNotice()
+}
+
+function updateNotice() {
+  const s=active
+  notice.hidden=true
+  notice.replaceChildren()
+  if (!s?.interrupted || s.state!=='live') return
+  const message=offline?t('系统报告离线，SSH 可能中断。','Device offline. SSH may be interrupted.'):
+    t('若终端无响应，可重新登录。','If the terminal stops responding, sign in again.')
+  notice.append(el('span','',message),
+    button(t('重连','Retry'),RotateCw,()=>s.retry(),'retry-session'),
+    button(t('忽略','Dismiss'),X,()=>{s.interrupted=false;updateNotice()},'solo'))
+  notice.hidden=false
 }
 
 export function choose(session?:Session) {
@@ -39,6 +70,7 @@ export function choose(session?:Session) {
     s.term.setActive(s === session)
   }
   workspace.hidden=!session
+  updateNotice()
   if (session) {
     navigate('terminal')
     toolbar(session)
@@ -58,6 +90,12 @@ function toolbar(s:Session) {
   files.disabled=s.state!=='live'
   const find=button(t('查找输出','Find in terminal'),Search,()=>s.term.openSearch(),'solo find-output')
   find.disabled=s.state==='opening'
+  function history(before?:()=>void) {
+    return button(t('重连前的输出','Previous output'),History,()=>{
+      before?.()
+      s.showHistory()
+    },before?'previous-output':'solo previous-output')
+  }
 
   const zoom=(delta:number)=>s.term.setFontSize(s.font=Math.max(10,Math.min(28,s.font+delta)))
   const snippets=(before?:()=>void)=>{
@@ -84,6 +122,7 @@ function toolbar(s:Session) {
     const {body,close}=sheet(t('终端工具','Terminal tools'),'terminal-menu')
     const value=el('span','',String(s.font))
     const step=(delta:number)=>{zoom(delta);value.textContent=String(s.font)}
+    if (s.history) body.append(history(close))
     body.append(snippets(close),forwards(close),el('div','pref',t('终端字号','Font size'),el('div','stepper',
       button(t('缩小','Zoom out'),ZoomOut,()=>step(-1),'solo'),value,
       button(t('放大','Zoom in'),ZoomIn,()=>step(1),'solo'))))
@@ -92,7 +131,7 @@ function toolbar(s:Session) {
   header.replaceChildren(
     button(t('全部会话','All sessions'),ArrowLeft,()=>navigate('sessions'),'solo back'),toggle,
     el('span','dot '+s.state),el('strong','cut',s.title), el('span','remote cut',s.destination),
-    find,files,snippets(),forwards(),
+    find,...(s.history?[history()]:[]),files,snippets(),forwards(),
     button(t('缩小','Zoom out'),ZoomOut,()=>zoom(-1),'solo zoom'),
     button(t('放大','Zoom in'),ZoomIn,()=>zoom(1),'solo zoom'),
     button(t('终端工具','Terminal tools'),Ellipsis,more,'solo more-tools'),
@@ -101,10 +140,11 @@ function toolbar(s:Session) {
 
 function reason(code:string) {
   switch (code) {
+    case 'stale': return t('资料已更改，请从主机列表重新连接。','Connection details changed. Reconnect from Hosts.')
     case 'route': return t('跳板机不可用，请先重新连接跳板机。','Jump host unavailable. Reconnect to the jump host first.')
     case 'cancelled': return t('认证已取消','Sign-in cancelled')
     case 'closed': return t('会话已结束','Session ended')
-    case 'vault': return t('已保存的凭据不可用，请重连并手动输入。','Saved login unavailable. Retry with a password or key.')
+    case 'vault': return t('凭据不可用，请重新登录或手动输入。','Credentials unavailable. Sign in again or enter them manually.')
     case 'auth': return t('登录失败，请检查用户名和认证信息','Login failed. Check your username and credentials.')
     case 'key': return t('无法解锁私钥，请检查格式和口令','Check your private key format and passphrase.')
     case 'changed': return t('主机指纹已变化，已阻止连接。请先独立核实，再到设置中管理指纹。','Host key changed. Connection blocked. Verify independently before managing keys in Settings.')
@@ -169,13 +209,30 @@ async function tick() {
     wake=window.setTimeout(tick,document.hidden ? 500 : delay)
 }
 
+// Keep a reference to the saved username even when the user overrides it at
+// sign-in. Both the target and its route may change on another device.
+function stillCurrent(host:Host) {
+  const cloud=inCloud
+  const saved=prefs.hosts.find(h=>h.id===host.id)
+  const jump=jumpFor(host)
+  return ()=>cloud===inCloud &&
+    (!saved || prefs.hosts.some(h=>sameLogin(h,saved))) &&
+    (!jump || prefs.hosts.some(h=>sameLogin(h,jump)))
+}
+
+function changed() {
+  toast(t('主机或跳板机资料已更改，请从主机列表重新连接。','Connection details changed. Reconnect from Hosts.'))
+}
+
 export class Session {
   readonly id=identifier()
   readonly files=new Files(this.id)
   readonly tunnels=new Tunnels(this.id)
   readonly questions:Questions
   readonly host:Host
-  readonly fromProfile:boolean
+  readonly cloud=inCloud
+  readonly current:()=>boolean
+  readonly jumpKey?:string
   readonly title:string
   readonly destination:string
   readonly panel=el('div','session-pane')
@@ -183,12 +240,14 @@ export class Session {
   readonly status=el('div','session-state')
   state:'opening'|'live'|'closed'='opening'
   font=prefs.font
+  interrupted=false
   private saveCredential?: ()=>Promise<void>
 
   constructor(host:Host, readonly fingerprint:string, login:Login, readonly via?:string,
-              private afterConnect?:(session:Session)=>void) {
+              private afterConnect?:(session:Session)=>void, public history='') {
     this.host=host
-    this.fromProfile=prefs.hosts.some(h=>h.id===host.id)
+    this.current=stillCurrent(host)
+    if (via) this.jumpKey=sessions.find(s=>s.id===via)?.fingerprint
     if (login.mode==='manual' && login.remember) this.saveCredential=saveAfterLogin(host,fingerprint,login.secret)
     this.title=host.label || host.host
     const jump=jumpFor(host)
@@ -216,11 +275,12 @@ export class Session {
   private async start(fingerprint:string,login:Login) {
     await document.fonts.load(this.font+'px "Source Code Pro"').catch(()=>{})
     if (this.state!=='opening') return
+    if (!this.current()) return this.finish('stale')
     const {host,port,username}=this.host
     this.term.fitNow()
-    const op=login.mode==='saved'?'connectSaved':login.mode==='identity'?'connectIdentity':'connect'
+    const op=login.mode==='saved'?'connectSaved':login.mode==='identity'?'connectIdentity':login.mode==='cloud'?'sync':'connect'
     const auth=login.mode==='saved'?{slot:this.host.id}:login.mode==='interactive'?{interactive:true}:
-      login.mode==='identity'?{keyId:login.keyId}:login.secret
+      login.mode==='identity'?{keyId:login.keyId}:login.mode==='cloud'?{action:'connect',hostId:login.hostId}:login.secret
     if (this.host.jumpId && !this.via) return this.finish('route')
     void request(op,{id:this.id,host,port,username,via:this.via,
       fingerprint,...auth,...this.term.size()}).then(poll).catch(error=>{
@@ -245,15 +305,17 @@ export class Session {
 
   connected() {
     this.state='live'
+    this.interrupted=offline
+    if (this===active) updateNotice()
     this.questions.clear()
     // Store identifiers only. Process eviction never replays commands or signs in.
-    if (prefs.hosts.some(h=>sameLogin(h,this.host))) {
+    if (this.current() && prefs.hosts.some(h=>sameLogin(h,this.host))) {
       void edit(p=>{
         if (p.hosts.some(h=>sameLogin(h,this.host)))
           p.resume=[this.host.id,...p.resume.filter(id=>id!==this.host.id)].slice(0,8)
       })
     }
-    void this.saveCredential?.()
+    if (this.current()) void this.saveCredential?.()
     this.saveCredential=undefined
     this.status.hidden=true
     const {cols,rows}=this.term.size()
@@ -262,7 +324,7 @@ export class Session {
     refresh()
     const next=this.afterConnect
     this.afterConnect=undefined
-    if (next && this===active && !document.hidden && !document.querySelector('dialog[open]')) next(this)
+    if (next && this.current() && this===active && !document.hidden && !document.querySelector('dialog[open]')) next(this)
   }
 
   fail() {
@@ -272,6 +334,7 @@ export class Session {
   }
 
   finish(code:string) {
+    const wasLive=this.state==='live'
     this.questions.clear()
     this.tunnels.close()
     this.files.close()
@@ -280,16 +343,54 @@ export class Session {
     this.state='closed'
     this.term.readOnly()
     this.status.hidden=false
-    this.status.replaceChildren(el('span','',reason(code)),
-      button(t('重连','Retry'),RotateCw,()=>connect(this.host,this),'subtle'))
+    const message=wasLive && (code==='network' || code==='timeout')?
+      t('连接中断。重连会启动新终端。','Connection lost. Retry opens a new shell.'):reason(code)
+    this.status.replaceChildren(el('span','',message),
+      button(t('重连','Retry'),RotateCw,()=>this.retry(),'subtle'))
     this.panel.classList.add('ended')
-    if (this===active) toolbar(this)
+    if (this===active) {updateNotice();toolbar(this)}
     refresh()
   }
 
+  retry() {
+    if (this.state==='closed') return connect(this.host,this)
+    if (!this.current()) return changed()
+    if (this.hasDependents()) return
+    confirmAction(t('断开并重新登录？','Disconnect and sign in again?'),this.destination+' · '+
+      t('将关闭当前终端和端口转发。新连接不会恢复远端任务或回放命令。',
+        'This closes the shell and its forwards. A new shell cannot restore jobs or replay commands.'),
+      t('断开','Disconnect'),()=>{
+        if (this!==active || !this.current()) return changed()
+        if (this.hasDependents()) return
+        if (this.state==='live') {
+          void request('close',{id:this.id}).catch(()=>{})
+          this.finish('closed')
+        }
+        connect(this.host,this)
+      })
+  }
+
+  showHistory() {
+    if (!this.history) return
+    const {body,foot,close}=sheet(t('重连前的输出','Previous output'),'session-output')
+    const text=el('pre','',this.history)
+    body.append(el('bdi','cut',this.destination),text)
+    foot.append(button(t('清除历史','Clear history'),null,()=>{
+      this.history=''
+      close()
+      if (this===active) toolbar(this)
+    },'red'))
+    text.scrollTop=text.scrollHeight
+  }
+
+  private hasDependents() {
+    if (!sessions.some(s=>s.via===this.id && s.state!=='closed')) return false
+    toast(t('请先关闭通过此跳板机连接的会话。','Close sessions using this jump host first.'))
+    return true
+  }
+
   close() {
-    if (sessions.some(s=>s.via===this.id && s.state!=='closed'))
-      return toast(t('请先关闭通过此跳板机连接的会话。','Close sessions using this jump host first.'))
+    if (this.hasDependents()) return
     if (this.state!=='live') return this.remove()
     const info=this.destination+(this.tunnels.count?t(' · 将一并停止端口转发。',' · Port forwarding will also stop.'):'')
     confirmAction(t('断开 SSH 会话？','Disconnect SSH session?'),info,
@@ -307,7 +408,7 @@ export class Session {
     this.saveCredential=undefined
     this.state='closed'
     sessions.splice(index,1)
-    if (!retrying && !sessions.some(s=>s.host.id===this.host.id) && prefs.hosts.some(h=>h.id===this.host.id)) {
+    if (!retrying && this.current() && !sessions.some(s=>s.cloud===this.cloud && s.host.id===this.host.id) && prefs.hosts.some(h=>h.id===this.host.id)) {
       // Queue after the ready edit, even if it is still writing to disk.
       void edit(p=>{p.resume=p.resume.filter(id=>id!==this.host.id)}).then(refresh)
     }
@@ -321,33 +422,41 @@ export class Session {
   }
 }
 
-export function connect(host:Host, previous?:Session) {
+function closedTab(host:Host) {
+  return sessions.slice().reverse().find(s=>s.state==='closed' && s.current() && sameLogin(s.host,host))
+}
+
+function limit() {
+  toast(t('最多打开 8 个会话，请先关闭不需要的会话。','Close a session before opening another. The limit is eight.'))
+}
+
+export function connect(host:Host, previous=closedTab(host)) {
   if (pendingProbe) return
-  if (previous?.fromProfile) {
-    // A stale tab must never silently bypass a jump host added after login.
-    const current=prefs.hosts.find(h=>h.id===host.id)
-    if (!current || current.host!==host.host || current.port!==host.port || current.jumpId!==host.jumpId)
-      return toast(t('主机或跳板机资料已更改，请从主机列表重新连接。','Connection details changed. Reconnect from Hosts.'))
-  }
+  if (previous && !previous.current()) return changed()
+  const current=stillCurrent(host)
   const jump=jumpFor(host)
   if (host.jumpId && !jump) return toast(reason('route'))
-  const via=jump && sessions.find(s=>s.state==='live' && sameLogin(s.host,jump) &&
+  const via=jump && sessions.find(s=>s.state==='live' && s.current() && sameLogin(s.host,jump) &&
     prefs.pins[pinKey(jump)]===s.fingerprint)
-  const required=(previous?0:1)+(jump && !via?1:0)
-  if (sessions.length+required>8) return toast(t('最多打开 8 个会话，请先关闭不需要的会话。','Close a session before opening another. The limit is eight.'))
-  if (jump && !via) return promptJump(host,jump,()=>begin(jump,undefined,undefined,session=>{
+  const priorJump=jump && !via?closedTab(jump):undefined
+  const required=(previous?0:1)+(jump && !via && !priorJump?1:0)
+  if (sessions.length+required>8) return limit()
+  if (jump && !via) return promptJump(host,jump,()=>current()?begin(jump,priorJump,undefined,session=>{
+    if (!current()) return changed()
     if (sameLogin(session.host,jump)) begin(host,previous,session)
     else toast(t('跳板机用户名已更改，请重新选择目标。','Jump username changed. Select the target again.'))
-  }))
+  }):changed())
   begin(host,previous,via)
 }
 
 function begin(host:Host,previous?:Session,via?:Session,afterConnect?:(s:Session)=>void) {
   if (pendingProbe) return
+  const current=stillCurrent(host)
   if (host.jumpId && (via?.state!=='live' || via.host.id!==host.jumpId)) return toast(reason('route'))
   const addr=via?viaLabel(endpoint(host),via.host):endpoint(host)
   const key=pinKey(host)
   const {dialog,body,foot,close}=sheet(host.label || host.host,'auth')
+  const stale=()=>dialog.dataset.stale || !current() || (previous && !previous.current())
   const id=identifier()
   body.append(el('bdi','endpoint',addr),el('div','working',el('span','spinner'),
     t('正在核验主机指纹…','Checking host key…')))
@@ -364,26 +473,36 @@ function begin(host:Host,previous?:Session,via?:Session,afterConnect?:(s:Session
     foot.replaceChildren(cancel)
     if (code!=='changed') foot.append(button(t('重试','Retry'),RotateCw,()=>{
       close()
-      connect(host,previous)
+      if (stale()) return changed()
+      if (afterConnect) begin(host,previous,via,afterConnect)
+      else connect(host,previous)
     },'primary'))
   }
   const done=(frame:Frame)=>{
     if (pendingProbe?.id!==id) return
     pendingProbe=undefined
     if (!dialog.open) return
+    if (stale()) {close();return changed()}
     if (frame.type!=='fingerprint') return failed(frame.type==='closed'?frame.reason:'network')
     const fp=frame.fingerprint
     const pin=prefs.pins[key]
     if (pin && pin!==fp) return failed('changed')
     const login=()=>void promptLogin({dialog,body,foot,cancel,host,route:addr,fingerprint:fp,start:(target,choice)=>{
+      if (stale()) return changed()
       if (via && via.state!=='live') return toast(reason('route'))
-      previous?.remove(true)
-      new Session(target,fp,choice,via?.id,afterConnect)
+      // Never carry terminal state across accounts, different keys or routes.
+      const reuse=previous && sessions.includes(previous) && previous.state==='closed' &&
+        sameLogin(previous.host,target) && previous.fingerprint===fp && previous.jumpKey===via?.fingerprint
+      if (!reuse && sessions.length>=8) return limit()
+      const history=reuse?previous.term.history(previous.history):''
+      if (reuse) previous.remove(true)
+      new Session(target,fp,choice,via?.id,afterConnect,history)
     }})
     if (pin) return login()
     body.replaceChildren(el('bdi','endpoint',addr),el('h3','row',icon(ShieldCheck),t('首次连接，核对指纹','Verify this host key')),
       el('code','fingerprint',fp),el('p','muted',t('请通过可信渠道核对指纹。无法确认时请取消连接。','Verify the fingerprint through a trusted source. Cancel if unsure.')))
     const remember=button(t('信任并保存','Trust and save'),null,async()=>{
+      if (stale()) {close();return changed()}
       remember.disabled=true
       once.disabled=true
       const saved=await edit(p=>{ p.pins[key]=fp })

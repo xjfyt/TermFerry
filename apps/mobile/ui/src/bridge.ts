@@ -18,12 +18,12 @@ declare global {
   }
 }
 
-export async function request(op: string, data: object = {}): Promise<Response> {
+export async function request<T=Response>(op: string, data: object = {}): Promise<T> {
   const message = JSON.stringify({op,...data})
   const raw = window.TermFerry ? window.TermFerry.request(message) :
     await window.webkit?.messageHandlers.termferry.postMessage(message)
   if (!raw) throw Error('platform')
-  const response: Response = JSON.parse(raw)
+  const response: T & {ok:boolean;error?:string} = JSON.parse(raw)
   if (!response.ok) throw Error(response.error || 'network')
   return response
 }

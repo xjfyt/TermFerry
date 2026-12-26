@@ -37,14 +37,45 @@
 }
 .tf-terminal.searching { grid-template-rows: auto minmax(0, 1fr) }
 .tf-terminal.searching .tf-term-tools { display: none }
-/* The disconnect message normally covers the key bar. Keep it off the
-   last scrollback lines when search takes the place of that bar. */
-.session-pane.ended:has(.tf-terminal.searching) {
+/* Make space for the disconnect reason even in short windows. */
+.session-pane.ended {
   display: flex;
   flex-direction: column-reverse;
 }
-.session-pane.ended:has(.tf-terminal.searching) .session-state { position: static }
-.session-pane.ended .tf-terminal.searching { position: relative; flex: 1; min-height: 0 }
+.stage .session-pane.ended .session-state { position: static; max-height: 45% }
+.session-pane.ended .tf-terminal { position: relative; flex: 1; min-height: 0 }
+.session-pane.ended .tf-term-tools { display: none }
+.session-notice {
+  display: flex;
+  align-items: center;
+  padding-inline: 12px 2px;
+  color: #f8d89f;
+  background: #403328;
+  font-size: 13px;
+}
+.session-notice span { flex: 1 }
+.session-notice .retry-session { padding-inline: 8px }
+.terminal-menu .previous-output { justify-content: flex-start; padding: 0 }
+.term-head .previous-output { color: var(--accent) }
+@media(max-width:959px) {
+  .term-head .previous-output { display: none }
+}
+dialog.session-output[open] { width: min(100%, 880px) }
+dialog.session-output[open] .sheet-body { min-height: 0; flex-shrink: 1; overflow: auto; gap: 8px }
+dialog.session-output[open] pre {
+  min-height: 44px;
+  flex-shrink: 1;
+  padding: 12px;
+  border-radius: 10px;
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  unicode-bidi: plaintext;
+  font: 14px/1.4 "Source Code Pro", monospace;
+  background: #0b1120;
+  user-select: text;
+  -webkit-user-select: text;
+}
 .tf-term-find {
   padding: 5px 4px 5px 8px;
   border-bottom: 1px solid #263249;

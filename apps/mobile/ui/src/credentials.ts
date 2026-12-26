@@ -1,12 +1,12 @@
 import { request } from './bridge'
 import { type Host, endpoint, pinKey } from './model'
 import { identities } from './identities'
-import { prefs } from './store'
+import { account, inCloud, prefs } from './store'
 import { button, confirmAction, el, field, icon, t, toast } from './ui'
-import { MessageSquareLock, KeyRound, LockKeyhole, ShieldCheck, ShieldX } from 'lucide'
+import { Cloud, MessageSquareLock, KeyRound, LockKeyhole, ShieldCheck, ShieldX } from 'lucide'
 
 type Secret = { password:string } | { privateKey:string; passphrase?:string }
-export type Login = { mode:'saved' } | { mode:'interactive' } | { mode:'identity'; keyId:string }
+export type Login = { mode:'saved' } | { mode:'cloud'; hostId:string } | { mode:'interactive' } | { mode:'identity'; keyId:string }
   | { mode:'manual'; secret:Secret; remember:boolean }
 type StoredKind='password'|'key'
 const generation=new Map<string,number>()
@@ -20,6 +20,7 @@ function eligible(host:Host,fingerprint:string) {
 }
 
 export async function storedKind(slot:string):Promise<StoredKind|null> {
+  if (inCloud) return null
   const {kind}=await request('vaultInfo',{slot})
   return kind==='password' || kind==='key' ? kind : null
 }
@@ -27,7 +28,7 @@ export async function storedKind(slot:string):Promise<StoredKind|null> {
 // Invalidate a pending login before changing/removing a host or its trust record.
 // Only a successful, explicitly opted-in login may later write a new credential.
 export async function forget(host:Host) {
-  if (!/^[0-9a-f]{32}$/.test(host.id)) return true
+  if (inCloud || !/^[0-9a-f]{32}$/.test(host.id)) return true
   generation.set(host.id,(generation.get(host.id) ?? 0)+1)
   try {
     await request('vaultDelete',{slot:host.id})
@@ -42,7 +43,7 @@ export function saveAfterLogin(host:Host,fingerprint:string,secret:Secret) {
   const slot=host.id
   const atStart=generation.get(slot)
   return async()=>{
-    if (generation.get(slot)!==atStart || !eligible(host,fingerprint)) return
+    if (inCloud || generation.get(slot)!==atStart || !eligible(host,fingerprint)) return
     try {
       await request('vaultSave',{slot,host:host.host,port:host.port,username:host.username,fingerprint,...secret})
     } catch {
@@ -64,7 +65,8 @@ interface Prompt {
 
 export async function promptLogin({dialog,body,foot,cancel,host,route,fingerprint,start}:Prompt) {
   if (!dialog.open) return
-  const canStore=eligible(host,fingerprint) && /^[0-9a-f]{32}$/.test(host.id)
+  const linked=inCloud && eligible(host,fingerprint) && account?.identities?.[host.id]
+  const canStore=!inCloud && eligible(host,fingerprint) && /^[0-9a-f]{32}$/.test(host.id)
   let stored:StoredKind|null=null
   let unavailable=false
   if (canStore) {
@@ -110,6 +112,8 @@ export async function promptLogin({dialog,body,foot,cancel,host,route,fingerprin
   const option=el('label','remember-login',remember,rememberText)
   const note=el('p','muted')
   const actions=el('div','segmented')
+  const cloudBtn=button(t('同步','Synced'),Cloud,()=>mode('cloud'),'use-cloud')
+  if (linked) actions.append(cloudBtn)
   const savedBtn=button(t('已保存','Saved'),ShieldCheck,()=>mode('saved'))
   const pwdBtn=button(t('密码','Password'),LockKeyhole,()=>mode('password'))
   const interactive=button(t('交互','Interactive'),MessageSquareLock,()=>mode('interactive'),'interactive')
@@ -118,7 +122,7 @@ export async function promptLogin({dialog,body,foot,cancel,host,route,fingerprin
   actions.append(pwdBtn,interactive,keyBtn)
   manual.append(el('label','',t('私钥内容','Private key'),key),el('label','',t('密钥口令','Passphrase'),pass))
   const submit=button(t('连接','Connect'),null,()=>form.requestSubmit(),'primary')
-  let choice:'password'|'key'|'saved'|'interactive'
+  let choice:'cloud'|'password'|'key'|'saved'|'interactive'
   function update() {
     const fromList=choice==='key' && !!select.value
     manual.hidden=fromList
@@ -129,8 +133,9 @@ export async function promptLogin({dialog,body,foot,cancel,host,route,fingerprin
     if (!visible) remember.checked=false
     rememberText.textContent=stored?t('登录成功后替换本机凭据','Replace saved login after sign-in'):
       t('登录成功后在本机保存','Save on this device after sign-in')
-    note.hidden=choice==='saved' || choice==='interactive' || fromList
-    if (unavailable) note.textContent=t('本机凭据暂不可用。可以仅登录本次。','Saved login unavailable. You can sign in just this once.')
+    note.hidden=choice==='cloud' || choice==='saved' || choice==='interactive' || fromList
+    if (inCloud) note.textContent=t('手动输入仅用于这次登录，不会更改账号身份。','Manual credentials are used once and do not change the synced identity.')
+    else if (unavailable) note.textContent=t('本机凭据暂不可用。可以仅登录本次。','Saved login unavailable. You can sign in just this once.')
     else if (visible && remember.checked) note.textContent=choice==='key'?
       t('设备将保护这份私钥和口令。仅用于这台主机和当前用户名。','The protected key and passphrase are tied to this host and username.'):
       t('设备将保护这个密码。仅用于这台主机和当前用户名。','The protected password is tied to this host and username.')
@@ -146,13 +151,18 @@ export async function promptLogin({dialog,body,foot,cancel,host,route,fingerprin
   function mode(next:typeof choice) {
     choice=next
     remember.checked=false
-    name.readOnly=choice==='saved'
+    name.readOnly=choice==='saved' || choice==='cloud'
+    cloudBtn.setAttribute('aria-pressed',String(choice==='cloud'))
     if (name.readOnly) name.value=host.username
     savedBtn.setAttribute('aria-pressed',String(choice==='saved'))
     pwdBtn.setAttribute('aria-pressed',String(choice==='password'))
     interactive.setAttribute('aria-pressed',String(choice==='interactive'))
     keyBtn.setAttribute('aria-pressed',String(choice==='key'))
-    if (choice==='saved') {
+    if (choice==='cloud') {
+      fields.replaceChildren(el('div','saved-hint',icon(ShieldCheck,23),
+        el('span','',linked==='key'?t('使用此主机的同步私钥','Use this host’s synced key'):
+          t('使用此主机的同步密码','Use this host’s synced password'))))
+    } else if (choice==='saved') {
       fields.replaceChildren(el('div','saved-hint',icon(ShieldCheck,23),
         el('span','',stored==='key'?t('使用本机保存的私钥','Use the key saved on this device'):
           t('使用本机保存的密码','Use the password saved on this device'))))
@@ -164,7 +174,7 @@ export async function promptLogin({dialog,body,foot,cancel,host,route,fingerprin
     } else fields.replaceChildren(el('label','',t('密码','Password'),password))
     update()
   }
-  mode(stored?'saved':'password')
+  mode(linked?'cloud':stored?'saved':'password')
   const hidden=el('button')
   hidden.hidden=true
   hidden.type='submit'
@@ -179,11 +189,13 @@ export async function promptLogin({dialog,body,foot,cancel,host,route,fingerprin
     if (choice==='key' && !select.value && !key.value.trim()) return key.focus()
     if (choice==='password' && !password.value) return password.focus()
     const target={...host,username}
-    if (choice==='saved' && !eligible(target,fingerprint)) {
+    if (dialog.dataset.stale) return toast(t('主机资料已更新，请重新连接。','Host details changed. Reconnect from Hosts.'))
+    if ((choice==='saved' || choice==='cloud') && !eligible(target,fingerprint)) {
       mode('password')
       return toast(t('主机资料已变化，请重新输入。','Host details changed. Enter your credentials again.'))
     }
-    const login:Login=choice==='saved'?{mode:'saved'}:
+    const login:Login=choice==='cloud'?{mode:'cloud',hostId:host.id}:
+      choice==='saved'?{mode:'saved'}:
       choice==='interactive'?{mode:'interactive'}:
       choice==='key' && select.value?{mode:'identity',keyId:select.value}:{
       mode:'manual',remember:remember.checked && eligible(target,fingerprint),

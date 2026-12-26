@@ -279,6 +279,28 @@ export class MobileTerminal {
     return text.trimEnd()
   }
 
+  // Only rendered text survives a retry, in a separate read-only view. Never
+  // replay bytes, control sequences, parser modes or input into the new PTY.
+  history(previous: string) {
+    const limit = 128 * 1024
+    const buffer = this.term.buffer.active
+    const lines: string[] = []
+    let length = 0
+    for (let i = buffer.length - 1; i >= 0 && length < limit; i--) {
+      const line = buffer.getLine(i)
+      if (!line) continue
+      const value = line.translateToString(true)
+      if (!length && !value) continue
+      const text = (i && !line.isWrapped ? '\n' : '') + value
+      length += text.length
+      lines.push(text)
+    }
+    if (!lines.length) return previous
+    const text = (previous ? previous + '\n\n────────\n\n' : '') + lines.reverse().join('')
+    if (text.length <= limit) return text
+    return '…' + text.slice(1 - limit).replace(/^[\uDC00-\uDFFF]/, '')
+  }
+
   private queueFit() {
     if (this.frame || !this.active || this.disposed) return
     this.frame = requestAnimationFrame(() => {
@@ -404,6 +426,7 @@ export class MobileTerminal {
   readOnly() {
     this.closeSearch()
     this.term.options.disableStdin = true
+    this.term.textarea!.readOnly = true
     this.term.blur()
     this.dialog?.close()
   }
@@ -446,7 +469,7 @@ export class MobileTerminal {
   }
 
   focus() {
-    if (this.active && !this.disposed && !this.dialog) this.term.focus()
+    if (this.active && !this.disposed && !this.dialog && !this.term.options.disableStdin) this.term.focus()
   }
 
   dispose() {
