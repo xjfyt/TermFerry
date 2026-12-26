@@ -5,6 +5,9 @@
 !LICENSE
 !apps/
 !apps/**
+apps/mobile/android/
+apps/mobile/ios/
+apps/mobile/ui/
 !crates/
 !crates/**
 **/.env*
