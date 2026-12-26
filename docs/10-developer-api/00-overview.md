@@ -81,16 +81,27 @@ Web 使用 HttpOnly、SameSite=Lax 的 `tf_session` Cookie，HTTPS 时设置 Sec
 
 | 操作 | 约定 |
 |---|---|
-| `load`、`save` | 原生层处理。UTF-8 的 `value` 上限 1 MiB，首次读取为空。版本 1 的字段为 `hosts`、`pins`、`snippets`、`font` 和 `language`。旧资料缺少 `snippets` 时按空数组读取。每个片段含 `id`、`name` 与最多 4096 个 UTF-16 单元的单行 `command` |
+| `load`、`save` | 原生层处理。UTF-8 的 `value` 上限 1 MiB，首次读取为空。版本 1 的字段为 `hosts`、`pins`、`snippets`、`resume`、`font` 和 `language`。旧资料缺少片段或恢复列表时按空数组读取。每个片段含 `id`、`name` 与最多 4096 个 UTF-16 单元的单行 `command` |
 | `vaultInfo`、`vaultSave`、`vaultDelete` | 原生凭据索引用 `slot`，值为主机 ID 的 32 个小写十六进制字符。查询仅返回 `kind` 为 `password`、`key` 或空。确认登录成功且勾选保存后才提交目标、指纹和认证字段。删除可重复执行 |
 | `connectSaved` | 提交 `slot`、会话 ID、行列和目标，不提交认证字段。原生核对 `host`、`port`、`username` 和 `fingerprint`，在本机补全 `connect`，Rust 在认证前核验服务端密钥 |
+| `identityList`、`identityCreate`、`identityDelete` | 使用独立的 `keyId`，格式与 `slot` 相同。创建时提交 `name` 与可选的 `privateKey`、`passphrase`，省略私钥时生成 Ed25519。列表 `identities` 只返回标识、名称、`publicKey` 和 `fingerprint` |
+| `connectIdentity` | 提交 `keyId`、会话 ID、行列、目标及已核对的指纹。原生层取出密钥并补全 `connect`，不修改按主机保存的凭据 |
 | `probe` | 每次使用新字符串 `id`，发送 `host` 和 `port`。在 `poll` 收到 `fingerprint` 或 `closed` 后终止本次探测 |
-| `connect` | 独立 `id`，目标、`username`、核对后的 `fingerprint`、`cols`、`rows` 和当次 `password` 或 `privateKey` 与可选 `passphrase`。仅在 `ready` 后传输终端输入 |
+| `connect` | 独立 `id`，目标、`username`、核对后的 `fingerprint`、`cols`、`rows` 和当次 `password` 或 `privateKey` 与可选 `passphrase`。也可单独提交 `interactive=true` 进行键盘交互认证。仅在 `ready` 后传输终端输入 |
+| `answer` | `challenge` 事件含会话 ID、单次随机标识 `challenge`、`name`、`instructions` 与 `prompts[{text,echo}]`。回复携带同一 ID、标识及等长 `answers` 数组。过期回答无效，关闭会话取消认证 |
+| `forward`、`unforward` | 按会话 ID 和 32 位小写十六进制标识 `rule` 管理。前者还需 `localPort`（0 自动分配）、`host`、`port`。事件为含实际本机端口 `port` 的 `forwarded`、`unforwarded` 或含 `reason` 的 `forwardError` |
 | `input`、`resize` | 关联会话 ID。输入 `data` 为标准 Base64，解码后每次最多 8192 字节。调整只保留最新行列数 |
 | `list`、`preview` | 每次另带 `token`，目录起点为 `.`，后续为绝对路径。响应 `directory`、`preview` 或 `fileError`。同一会话同时处理一个浏览请求，15 秒超时，忽略过期结果 |
+| `manage` | 会话 ID、`token`、绝对 `path`、`kind` 和 `action`。新建用 `mkdir` 与 `dir`。同目录 `rename` 另带单一名称 `name`。非递归 `remove` 仅允许普通文件或空目录。结果为 `managed` 或 `fileError` |
 | `pickUpload`、`exportDownload`、`discardFile` | 原生层以 32 个小写十六进制字符的 `token` 关联唯一的暂存文件。上传选择和下载另存通过 `termferryFileResult({token,ok,name?,size?,error?})` 异步应答。导出要带 `name`，仅在下载完成后允许。释放时按标识清理 |
 | `upload`、`download`、`cancel` | 传入会话 `id`、`token`，前两者另带远端绝对路径 `path`。宿主拒绝页面提供的 `local`，自行传入私有文件路径。上限 128 MiB。Rust 回报 `progress`、`transferred` 的 `bytes`、`total` 或 `fileError.reason`。取消以最终事件为准 |
 | `poll`、`close`、`reset` | `events` 按会话 ID 分发，`output.data` 保留原始字节的 Base64。终止时 `closed.reason` 区分正常结束、认证、密钥变化和网络等。关闭单页取消对应任务，页面重载和销毁清理全部任务 |
+
+[主机](../../apps/mobile/ui/src/model.ts)可带 `jumpId`，引用已保存的直连主机。跳板目标的信任键使用 `via/<jumpId>/<endpoint>`，直连键保持原格式。恢复列表 `resume` 最多 8 个已保存的主机 ID，仅用于显示重新登录入口。
+
+`probe`、`connect`、`connectSaved` 和 `connectIdentity` 可带 `via`，其值为在线直连会话的 ID。显式空值、未知会话和嵌套跳板均拒绝。认证总时限 120 秒，每轮最多 32 个问题，回答单条不超过 16 KiB、合计不超过 64 KiB。
+
+[原生密钥入口](../../apps/mobile/core/src/identity.rs)仅供 JNI 和 Swift 调用。C 调用方对 `tf_identity` 的结果也须调用一次 `tf_free`。生成与导入结果含私钥，禁止转发给页面。可复用密钥与主机登录资料分区保存，前者由用户在登录时显式选择。
 
 [传输](../../apps/mobile/core/src/transfer.rs)使用单独的 SSH 通道，按 32 KiB 分块。进度通知至多每秒 10 次，单次响应超时 15 秒，流式阶段最长 30 分钟。上传仅使用标准 SFTP v3 无覆盖重命名，不使用覆盖扩展。
 

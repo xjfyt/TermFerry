@@ -48,6 +48,10 @@
 | M07 本机凭据 | [登录流程](../../apps/mobile/ui/test/credentials.mjs)验证默认关闭、错误密码与仅本次不存、已保存目标成功后可复用。核对改名保留，更换登录目标、删除主机和移除指纹按范围清除，迟到的登录成功事件不得重新写入 |
 | M08 双向传输 | [传输流程](../../apps/mobile/ui/test/transfer.mjs)与 [Rust 回环](../../apps/mobile/core/tests/loopback.rs)检查 0 字节、二进制、中文名、超限、重名和并发冲突。实机用系统选择器完成往返并比对摘要。慢传输中取消、关面板、断开连接，再检查暂存清理 |
 | M09 终端工具 | [查找](../../apps/mobile/ui/test/find.mjs)覆盖中英文、折行、高亮、上一个与下一个、Esc 与返回、断开后查找和 F1 至 F12。[片段](../../apps/mobile/ui/test/snippets.mjs)覆盖旧资料升级、增删改查、拒绝多行、缩放与仅插入当前会话，检查不附加回车 |
+| M10 设备密钥 | [管理密钥](../../apps/mobile/ui/test/identities.mjs)验证生成、导入、错误口令重试、复制公钥、多个主机选用与删除确认。用新密钥完成回环登录，检查普通资料、列表与日志不出现私钥 |
+| M11 跳板与交互 | [界面](../../apps/mobile/ui/test/routes.mjs)和[SSH 回环](../../apps/mobile/core/tests/route_auth.rs)验证同名直连目标与跳板目标分开核验、两轮问题、取消及迟到应答。跳板掉线或二次跳转不得退回直连 |
+| M12 转发与文件管理 | [转发回环](../../apps/mobile/core/tests/tunnels.rs)覆盖自动端口、冲突、上限、二进制和断开回收。[文件回环](../../apps/mobile/core/tests/manage.rs)覆盖新建、同名竞争、路径和类型变化、符号链接与非空目录拒绝 |
+| M13 迁移与恢复 | [配置迁移](../../apps/mobile/ui/test/config.mjs)验证粘贴预览、去重、额外指令拒绝和显式导出。[会话重开](../../apps/mobile/ui/test/recovery.mjs)检查冷启动不联网、点击后重新登录、移除、主动关闭与跳板引用保护 |
 
 ## 二、临时服务器策略
 

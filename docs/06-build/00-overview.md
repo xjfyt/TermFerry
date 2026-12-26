@@ -70,6 +70,8 @@ cargo test --locked -p termferry-mobile -p termferry-ssh
 (cd apps/mobile/ui && npx playwright install chromium && npm run test:mobile)
 ```
 
+`npm run test:mobile` 一次构建后运行布局、凭据、文件、片段、查找、配置迁移、密钥、跳板、恢复、端口转发和目录操作用例。浏览器使用模拟桥。Rust 的 SSH 和 SFTP 回环另由 Cargo 测试覆盖。下列原生单测分别使用 JVM 和 macOS 上的隔离存储替身，系统密钥管理功能仍需在目标设备上验收。
+
 [Android 脚本](../../apps/mobile/android/build.sh)支持 macOS 和 Linux 构建主机。准备 JDK 17、Gradle 8.14.3、Android SDK Platform 35、Build Tools 35.0.0、Platform Tools 和 NDK r27c。配置 `JAVA_HOME`、`ANDROID_HOME`，可用 `ANDROID_NDK_HOME` 指定 NDK 目录，`GRADLE` 指定 Gradle 可执行文件。已装好依赖时可以加 `--offline`。安装前确认选择的是测试设备。
 
 ```sh

@@ -7,7 +7,7 @@
 
 2026-12-22 对照 Termius 10.4.1 macOS 客户端及账户页。沿用高频操作位置、统一搜索、主机侧栏、工作区焦点与 SFTP 双栏，账户设备列表单独保留。授权目标由自建后台打开 Web SSH。参考[公开功能表](https://www.termius.com/pricing)区分个人功能与商业功能。
 
-2026-12-26 在 Android 平板横屏查看导航区域，主机、密钥、片段与设置使用左侧窄栏。对照 [Termius Android](https://termius.com/free-ssh-client-for-android) 与 [iPhone 公开功能](https://termius.com/free-ssh-client-for-iphone)的多会话及辅助键。TermFerry 移动端按自身能力设置主机、会话、片段与设置四项导航。凭据随主机管理。
+2026-12-26 在 Android 平板横屏查看导航区域，主机、密钥、片段与设置使用左侧窄栏。对照 [Termius Android](https://termius.com/free-ssh-client-for-android) 与 [iPhone 公开功能](https://termius.com/free-ssh-client-for-iphone)的多会话及辅助键。TermFerry 移动端按自身能力设置主机、会话、片段、密钥与设置五项导航。按主机记住的凭据和可复用密钥分别管理。
 
 同日复核 [Android 窗口分级](https://developer.android.com/develop/adaptive-apps/guides/use-window-size-classes)、[WebView 窗口边距](https://developer.android.com/develop/ui/views/layout/webapps/understand-window-insets)和 [Apple 键盘布局](https://developer.apple.com/videos/play/wwdc2023/10281/)。这些资料用于布局与键盘处理，具体断点和验收见[移动端](../../11-hosts/03-mobile/01-overview.md)。
 
