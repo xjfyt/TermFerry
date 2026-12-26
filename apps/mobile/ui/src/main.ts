@@ -1,8 +1,11 @@
 import {
   ArrowRight, ArrowUpRight, ChevronRight, X, HardDrive, KeyRound, Languages, Monitor,
   Server, Plus, Search, Settings, ShieldCheck, Star, SquareTerminal, Trash2, Ellipsis,
-  Minus, FileText, Folder, CircleAlert, Terminal,
+  Braces, Minus, FileText, Folder, CircleAlert, Terminal,
 } from 'lucide'
+import { forget, removeLoginAction, sameLogin, storedKind } from './credentials'
+import { snippetPage } from './snippets'
+import searchLicense from '../node_modules/@xterm/addon-search/LICENSE?raw'
 import { identifier } from './bridge'
 import { type Host, endpoint, parseTarget, matchHost } from './model'
 import { prefs, edit, load } from './store'
@@ -13,7 +16,7 @@ import notices from '../../../console/public/notices.txt?raw'
 import fontNotice from '../../../../assets/LICENSE-SourceCodePro?raw'
 import './style.css'
 
-type Page='hosts'|'sessions'|'terminal'|'settings'
+type Page='hosts'|'sessions'|'terminal'|'snippets'|'settings'
 let page:Page='hosts'
 let filter:string|null=null
 let query=''
@@ -39,6 +42,7 @@ function go(next:Page) {
   dock.hidden=page!=='terminal'
   main.hidden=page==='terminal'
   if (page==='hosts') library()
+  if (page==='snippets') snippetPage(main)
   if (page==='settings') settings()
   main.scrollTop=0
   refresh()
@@ -51,10 +55,11 @@ function refresh() {
   const tabs=[
     button(t('主机','Hosts'),Server,()=>go('hosts')),
     button(t('会话','Sessions'),SquareTerminal,()=>go('sessions')),
+    button(t('片段','Snippets'),Braces,()=>go('snippets'),'nav-snippets'),
     button(t('设置','Settings'),Settings,()=>go('settings')),
   ]
   if (sessions.length) tabs[1].append(el('small','count',String(sessions.length)))
-  tabs[page==='hosts'?0:page==='settings'?2:1].setAttribute('aria-current','page')
+  tabs[page==='hosts'?0:page==='snippets'?2:page==='settings'?3:1].setAttribute('aria-current','page')
   nav.replaceChildren(brand,...tabs)
   if (page==='hosts') showHosts()
   if (page==='sessions' || page==='terminal') sessionList()
@@ -187,14 +192,27 @@ function hostEditor(existing?:Host) {
   choices.id='groups'
   for (const name of new Set(prefs.hosts.map(v=>v.group).filter(Boolean))) choices.append(new Option(name,name))
   group.setAttribute('list',choices.id)
+  const help=el('p','muted',t('连接时再输入密码或私钥。','Enter your password or private key when connecting.'))
+  const login=el('div','fields',help)
+  if (existing) void storedKind(h.id).then(kind=>{
+    if (kind && dialog.open) login.replaceChildren(
+      el('div','saved-hint',icon(ShieldCheck),kind==='key'?t('本机已保存私钥','Key saved on device'):t('本机已保存密码','Password saved on device')),
+      removeLoginAction(h,()=>login.replaceChildren(help)))
+  }).catch(()=>{
+    help.textContent=t('本机凭据暂不可用。','Saved login unavailable.')
+    if (dialog.open) login.append(removeLoginAction(h,()=>{
+      help.textContent=t('已移除本机凭据。','Saved login removed.')
+      login.replaceChildren(help)
+    }))
+  })
   const form=el('form','fields',
     el('label','',t('名称','Name'),label),
     el('div','address',el('label','',t('主机地址','Address'),addr),el('label','',t('端口','Port'),port)),
     el('label','',t('用户名','Username'),user),el('label','',t('分组','Group'),group),choices,
-    el('p','muted',t('连接时再输入密码或私钥。','Enter your password or private key when connecting.')))
+    login)
   body.append(form)
   let saving=false
-  async function save(open:boolean) {
+  function save(open:boolean) {
     if (!dialog.open || saving) return
     const address=addr.value.trim()
     const dest=parseTarget(address)
@@ -214,25 +232,33 @@ function hostEditor(existing?:Host) {
     }
     const result:Host={id:h.id,label:label.value.trim(),host:dest.host,port:n,
       username:user.value.trim(),group:group.value.trim(),favorite:h.favorite}
-    saving=true
-    const ok=await edit(p=>{
-      const idx=p.hosts.findIndex(v=>v.id===h.id)
-      if (idx<0) p.hosts.push(result)
-      else p.hosts[idx]=result
-    })
-    saving=false
-    if (!ok) return
-    const shouldOpen=open && dialog.open
-    close()
-    resetFilter()
-    go('hosts')
-    if (shouldOpen) connect(result)
+    const changed=existing && !sameLogin(h,result)
+    async function commit() {
+      if (!dialog.open || saving) return
+      saving=true
+      const ok=await edit(p=>{
+        const idx=p.hosts.findIndex(v=>v.id===h.id)
+        if (idx<0) p.hosts.push(result)
+        else p.hosts[idx]=result
+      },changed?()=>forget(h):undefined)
+      saving=false
+      if (!ok) return
+      const shouldOpen=open && dialog.open
+      close()
+      resetFilter()
+      go('hosts')
+      if (shouldOpen) connect(result)
+    }
+    if (changed) confirmAction(t('更改登录信息？','Change login details?'),
+      t('更改地址、端口或用户名会移除这台主机的本机凭据。','Changing the address, port or username removes the saved login for this host.'),
+      t('更改','Change'),commit)
+    else void commit()
   }
   form.onsubmit=e=>{e.preventDefault();void save(false)}
   if (existing) foot.append(button(t('删除主机','Delete host'),Trash2,()=>{
-    confirmAction(t('删除主机？','Delete host?'),t('不会断开已有会话或删除已信任的指纹。','Open sessions and trusted host keys will be kept.'),
+    confirmAction(t('删除主机？','Delete host?'),t('将同时移除本机凭据，保留当前会话和已信任的指纹。','The saved login will be removed. Open sessions and trusted host keys will be kept.'),
       t('删除','Delete'),async()=>{
-        if (!await edit(p=>{p.hosts=p.hosts.filter(v=>v.id!==h.id)})) return
+        if (!await edit(p=>{p.hosts=p.hosts.filter(v=>v.id!==h.id)},()=>forget(h))) return
         close();resetFilter();go('hosts')
       })
   },'solo red push'))
@@ -250,9 +276,14 @@ function knownHosts() {
     for (const [addr,fp] of entries) {
       body.append(el('div','pin',el('bdi','cut',addr),
         button(t('移除指纹','Forget key')+' '+addr,Trash2,()=>{
-          confirmAction(t('移除已信任的指纹？','Forget host key?'),addr,t('移除','Forget'),async()=>{
-            if (await edit(p=>{ delete p.pins[addr] })) {render();settings()}
-          })
+          confirmAction(t('移除已信任的指纹？','Forget host key?'),addr+' · '+
+            t('会一并移除此地址和端口下所有用户的本机凭据。','All saved logins for this address and port will also be removed.'),
+            t('移除','Forget'),async()=>{
+              if (await edit(p=>{ delete p.pins[addr] },async()=>{
+                for (const host of prefs.hosts) if (endpoint(host)===addr && !await forget(host)) return false
+                return true
+              })) {render();settings()}
+            })
         },'solo red'),el('code','fingerprint',fp)))
     }
   }
@@ -286,7 +317,7 @@ function settings() {
   pin.append(el('span','',String(Object.keys(prefs.pins).length)),icon(ChevronRight))
   const licenses=button(t('开源许可','Open source licenses'),FileText,()=>{
     const {body}=sheet(t('开源许可','Open source licenses'))
-    body.append(el('pre','licenses',notices+'\n'+fontNotice))
+    body.append(el('pre','licenses',notices+'\n@xterm/addon-search\n'+searchLicense+'\n'+fontNotice))
   },'pref')
   licenses.append(icon(ChevronRight))
   const layout=el('div','settings',el('section','setting-card',
@@ -295,13 +326,14 @@ function settings() {
       button(t('缩小','Smaller'),Minus,()=>void zoom(-1),'solo'),value,
       button(t('放大','Larger'),Plus,()=>void zoom(1),'solo'))),preview),
     el('section','setting-card',pin,licenses,el('p','privacy',icon(HardDrive),
-      t('主机、指纹和偏好仅保存在本机。SSH 直接连接目标主机。','Hosts, keys and preferences stay on this device. SSH connects directly to the host.'))))
+      t('主机、指纹、片段和偏好仅保存在本机。可在编辑主机时移除已保存的凭据。','Hosts, keys, snippets and preferences stay on this device. Edit a host to remove its saved login.'))))
   main.replaceChildren(heading,layout)
 }
 
 function back() {
   const dialogs=document.querySelectorAll<HTMLDialogElement>('dialog[open]')
   if (dialogs.length) { dialogs[dialogs.length-1].close();return true }
+  if (page==='terminal' && active?.term.closeSearch()) return true
   if (page==='terminal') {go('sessions');return true}
   if (page!=='hosts' || query || favorites || filter!==null) {resetFilter();go('hosts');return true}
   return false

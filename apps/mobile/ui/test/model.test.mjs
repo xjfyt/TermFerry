@@ -27,3 +27,16 @@ test('binary input crosses chunk boundaries without decoding UTF-8', () => {
   const payload=new TextEncoder().encode('你好\0🛰'.repeat(5000))
   assert.deepEqual(Uint8Array.from(chunks(payload).flatMap(x=>Array.from(decode(x)))),payload)
 })
+
+test('v1 profiles keep existing hosts and accept only single line command snippets', () => {
+  const {snippets,...old}=defaults()
+  assert.deepEqual(profile(old).snippets,[])
+  const sample={id:'a',name:'目录',command:'ls -lah '}
+  const restore=(...items)=>profile({...old,snippets:items}).snippets
+  assert.deepEqual(restore({...sample,secret:'no'}),[sample])
+  assert.throws(()=>restore(sample,sample))
+  assert.throws(()=>profile({...old,snippets:null}))
+  for (const command of ['','  ','a\r','echo\nls','a\x1b','\x03','\t','\u009b','\u2028','\u2029','\u202e','a'.repeat(4097)]) {
+    assert.throws(()=>restore({...sample,command}))
+  }
+})

@@ -304,3 +304,30 @@ dialog.files .sheet-body{min-height:0;flex:1;gap:10px;padding:8px 15px 14px}
   .auth .endpoint{max-height:42px;overflow:auto}
   .auth .sheet-foot button{font-size:13px;padding-inline:8px}
 }
+.fields label.remember-login {
+  display:flex;align-items:center;gap:11px;min-height:46px;cursor:pointer;
+  color:var(--ink);font-size:15px
+}
+.remember-login input[type=checkbox] {
+  width:21px;height:21px;flex-shrink:0;accent-color:var(--accent);margin:0
+}
+.saved-hint {
+  display:flex;gap:12px;align-items:center;color:var(--accent);
+  background:var(--green);border-radius:12px;padding:15px
+}
+.auth .segmented button{gap:6px}
+@media(max-width:380px){
+  .auth .segmented button{font-size:14px}
+  .auth .segmented svg{display:none}
+}
+.term-head .more-tools{display:none}
+.terminal-menu .insert-snippet{justify-content:flex-start;padding:0}
+.terminal-menu .pref{border-top:1px solid var(--line)}
+.terminal-menu .stepper{margin-left:auto}
+@media(max-width:959px){
+  .term-head .more-tools{display:flex}
+  .term-head .insert-snippet,.term-head .zoom{display:none}
+}
+@media(max-height:330px) and (min-width:600px){
+  .nav button{min-height:50px;gap:1px;padding-block:3px}
+}

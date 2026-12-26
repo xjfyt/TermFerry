@@ -13,12 +13,14 @@ export async function load() {
 
 // Apply each edit to the most recently committed version. On disk error,
 // neither an unconfirmed fingerprint nor a half-saved host becomes current.
-export function edit(change:(next:Profile)=>void) {
+export function edit(change:(next:Profile)=>void, beforeSave?:()=>Promise<boolean>) {
   let success=false
   saving=saving.then(async()=>{
     const next=profile(prefs)
     change(next)
     const checked=profile(next)
+    // Validate the replacement before asking the native vault to remove stale logins.
+    if (beforeSave && !await beforeSave()) return
     await request('save',{value:JSON.stringify(checked)})
     prefs=checked
     success=true

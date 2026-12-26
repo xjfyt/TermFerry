@@ -1,0 +1,172 @@
+import { request } from './bridge'
+import { type Host, endpoint } from './model'
+import { prefs } from './store'
+import { button, confirmAction, el, field, icon, t, toast } from './ui'
+import { KeyRound, LockKeyhole, ShieldCheck, ShieldX } from 'lucide'
+
+type Secret = { password:string } | { privateKey:string; passphrase?:string }
+export type Login = { saved:true } | { saved:false; secret:Secret; remember:boolean }
+type StoredKind='password'|'key'
+const generation=new Map<string,number>()
+
+export function sameLogin(a:Host,b:Host) {
+  return a.id===b.id && a.host===b.host && a.port===b.port && a.username===b.username
+}
+
+function eligible(host:Host,fingerprint:string) {
+  return prefs.pins[endpoint(host)]===fingerprint && prefs.hosts.some(h=>sameLogin(host,h))
+}
+
+export async function storedKind(slot:string):Promise<StoredKind|null> {
+  const {kind}=await request('vaultInfo',{slot})
+  return kind==='password' || kind==='key' ? kind : null
+}
+
+// Invalidate a pending login before changing/removing a host or its trust record.
+// Only a successful, explicitly opted-in login may later write a new credential.
+export async function forget(host:Host) {
+  if (!/^[0-9a-f]{32}$/.test(host.id)) return true
+  generation.set(host.id,(generation.get(host.id) ?? 0)+1)
+  try {
+    await request('vaultDelete',{slot:host.id})
+    return true
+  } catch {
+    toast(t('未能清除设备上的凭据，请解锁设备后重试。','Could not remove the credential. Unlock your device and try again.'))
+    return false
+  }
+}
+
+export function saveAfterLogin(host:Host,fingerprint:string,secret:Secret) {
+  const slot=host.id
+  const atStart=generation.get(slot)
+  return async()=>{
+    if (generation.get(slot)!==atStart || !eligible(host,fingerprint)) return
+    try {
+      await request('vaultSave',{slot,host:host.host,port:host.port,username:host.username,fingerprint,...secret})
+    } catch {
+      toast(t('连接已建立，但凭据未能保存。','Connected, but the credential could not be saved.'))
+    }
+  }
+}
+
+interface Prompt {
+  dialog:HTMLDialogElement
+  body:HTMLElement
+  foot:HTMLElement
+  cancel:HTMLButtonElement
+  host:Host
+  fingerprint:string
+  start:(host:Host,login:Login)=>void
+}
+
+export async function promptLogin({dialog,body,foot,cancel,host,fingerprint,start}:Prompt) {
+  if (!dialog.open) return
+  const canStore=eligible(host,fingerprint) && /^[0-9a-f]{32}$/.test(host.id)
+  let stored:StoredKind|null=null
+  let unavailable=false
+  if (canStore) {
+    body.replaceChildren(el('div','working',el('span','spinner'),t('正在检查本机凭据…','Checking this device…')))
+    foot.replaceChildren(cancel)
+    try { stored=await storedKind(host.id) } catch { unavailable=true }
+    if (!dialog.open) return
+  }
+  const name=field(t('用户名','Username'),host.username,128)
+  const password=field(t('输入密码','Enter password'),'',8192,'password')
+  const key=el('textarea','key')
+  key.spellcheck=false
+  key.autocapitalize='off'
+  key.autocomplete='off'
+  key.placeholder='-----BEGIN OPENSSH PRIVATE KEY-----'
+  key.maxLength=128*1024
+  const pass=field(t('可选','Optional'),'',8192,'password')
+  const form=el('form','fields')
+  const fields=el('div','fields')
+  const remember=el('input')
+  remember.type='checkbox'
+  const rememberText=el('span')
+  const option=el('label','remember-login',remember,rememberText)
+  const note=el('p','muted')
+  const actions=el('div','segmented')
+  const savedBtn=button(t('已保存','Saved'),ShieldCheck,()=>mode('saved'))
+  const pwdBtn=button(t('密码','Password'),LockKeyhole,()=>mode('password'))
+  const keyBtn=button(t('私钥','Key'),KeyRound,()=>mode('key'))
+  if (stored) actions.append(savedBtn)
+  actions.append(pwdBtn,keyBtn)
+  const submit=button(t('连接','Connect'),null,()=>form.requestSubmit(),'primary')
+  let choice:'password'|'key'|'saved'
+  function update() {
+    const visible=canStore && !unavailable && choice!=='saved' && name.value.trim()===host.username
+    option.hidden=!visible
+    if (!visible) remember.checked=false
+    rememberText.textContent=stored?t('登录成功后替换本机凭据','Replace saved login after sign-in'):
+      t('登录成功后在本机保存','Save on this device after sign-in')
+    note.hidden=choice==='saved'
+    if (unavailable) note.textContent=t('本机凭据暂不可用。可以仅登录本次。','Saved login unavailable. You can sign in just this once.')
+    else if (visible && remember.checked) note.textContent=choice==='key'?
+      t('设备将保护这份私钥和口令。仅用于这台主机和当前用户名。','The protected key and passphrase are tied to this host and username.'):
+      t('设备将保护这个密码。仅用于这台主机和当前用户名。','The protected password is tied to this host and username.')
+    else if (visible) note.textContent=stored?
+      t('本次输入不会替换已保存的凭据。','This sign-in leaves the saved login unchanged.'):
+      t('默认仅用于本次登录。','Use once unless you choose to save.')
+    else note.textContent=t('仅本次登录。保存主机并信任指纹后，可记住该主机用户名的凭据。',
+      'One-time login. To remember credentials, use the saved username and trust the host key.')
+  }
+  name.oninput=update
+  remember.onchange=update
+  function mode(next:typeof choice) {
+    choice=next
+    remember.checked=false
+    name.readOnly=choice==='saved'
+    if (name.readOnly) name.value=host.username
+    savedBtn.setAttribute('aria-pressed',String(choice==='saved'))
+    pwdBtn.setAttribute('aria-pressed',String(choice==='password'))
+    keyBtn.setAttribute('aria-pressed',String(choice==='key'))
+    if (choice==='saved') {
+      fields.replaceChildren(el('div','saved-hint',icon(ShieldCheck,23),
+        el('span','',stored==='key'?t('使用本机保存的私钥','Use the key saved on this device'):
+          t('使用本机保存的密码','Use the password saved on this device'))))
+    } else if (choice==='key') {
+      fields.replaceChildren(el('label','',t('私钥内容','Private key'),key),
+        el('label','',t('密钥口令','Passphrase'),pass))
+    } else fields.replaceChildren(el('label','',t('密码','Password'),password))
+    update()
+  }
+  mode(stored?'saved':'password')
+  const hidden=el('button')
+  hidden.hidden=true
+  hidden.type='submit'
+  form.append(el('label','',t('用户名','Username'),name),actions,fields,option,note,hidden)
+  const clear=()=>{password.value='';key.value='';pass.value=''}
+  dialog.addEventListener('close',clear)
+  form.onsubmit=e=>{
+    e.preventDefault()
+    if (!dialog.open || submit.disabled) return
+    const username=name.value.trim()
+    if (!username) return name.focus()
+    if (choice==='key' && !key.value.trim()) return key.focus()
+    if (choice==='password' && !password.value) return password.focus()
+    const target={...host,username}
+    if (choice==='saved' && !eligible(target,fingerprint)) {
+      mode('password')
+      return toast(t('主机资料已变化，请重新输入。','Host details changed. Enter your credentials again.'))
+    }
+    const login:Login=choice==='saved'?{saved:true}:{
+      saved:false,remember:remember.checked && eligible(target,fingerprint),
+      secret:choice==='key'?{privateKey:key.value,passphrase:pass.value || undefined}:{password:password.value}
+    }
+    submit.disabled=true
+    clear()
+    dialog.close()
+    start(target,login)
+  }
+  body.replaceChildren(el('bdi','endpoint',endpoint(host)),form)
+  foot.replaceChildren(cancel,submit)
+  body.scrollTop=0
+}
+
+export function removeLoginAction(host:Host,onRemove:()=>void) {
+  return button(t('移除本机凭据','Forget saved login'),ShieldX,()=>{
+    confirmAction(t('移除本机凭据？','Forget saved login?'),host.username+'@'+endpoint(host),
+      t('移除','Forget'),async()=>{if (await forget(host)) onRemove()})
+  },'red forget-login')
+}

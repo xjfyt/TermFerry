@@ -1,0 +1,16 @@
+.snippet-list{
+  display:grid;gap:12px;grid-template-columns:repeat(auto-fill,minmax(min(300px,100%),1fr));
+  align-items:start
+}
+.main .snippet-list{margin-top:18px}
+.snippet-empty{grid-column:1/-1;text-align:center;padding:30px 12px;color:var(--dim)}
+.snippet-empty p{margin-top:10px}
+.snippet{display:flex;align-items:flex-start;background:var(--panel);border:1px solid var(--line);border-radius:14px}
+.snippet-action{flex:1;min-width:0;align-items:stretch;flex-direction:column;text-align:left;padding:14px 16px}
+.snippet code,.command{
+  color:var(--accent);font:14px/1.55 "Source Code Pro",monospace;white-space:pre-wrap;
+  overflow-wrap:anywhere;direction:ltr;unicode-bidi:isolate;user-select:text;-webkit-user-select:text
+}
+.main .snippet code{overflow:hidden;display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical}
+.snippet-picker .snippet{background:var(--nav)}
+.snippet-editor .command{font-size:16px;resize:vertical;border:1px solid #35435b;padding:12px;border-radius:11px;background:var(--nav)}

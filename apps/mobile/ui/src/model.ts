@@ -6,16 +6,22 @@ export interface Host extends Endpoint {
   group: string
   favorite: boolean
 }
+export interface Snippet {
+  id: string
+  name: string
+  command: string
+}
 export interface Profile {
   version: 1
   hosts: Host[]
+  snippets: Snippet[]
   pins: Record<string, string>
   font: number
   language: 'en' | 'zh' | 'system'
 }
 
 export function defaults(): Profile {
-  return { version: 1, hosts: [], pins: {}, font: 14, language: 'system' }
+  return { version: 1, hosts: [], snippets: [], pins: {}, font: 14, language: 'system' }
 }
 
 export function endpoint({host, port}: Endpoint) {
@@ -24,6 +30,12 @@ export function endpoint({host, port}: Endpoint) {
 
 const clean = (value: unknown, max: number): value is string =>
   typeof value === 'string' && value.length <= max && !/[\x00-\x1f\x7f\u202a-\u202e\u2066-\u2069]/u.test(value)
+
+// A command may be inserted into any active PTY, including one in raw mode.
+// Forbid hidden directions, separators and controls even on restored profiles.
+export function validCommand(value: unknown): value is string {
+  return clean(value,4096) && !!value.trim() && !/[\x80-\x9f\u2028\u2029\u200e\u200f\u061c]/u.test(value)
+}
 
 export function parseTarget(text: string): (Endpoint & {username: string}) | null {
   const parts = text.trim().split('@')
@@ -77,5 +89,14 @@ export function profile(data: unknown): Profile {
       throw Error('fingerprint')
     pins[key] = fp
   }
-  return {version:1, hosts, pins, font:p.font, language:p.language}
+  const entries=p.snippets===undefined ? [] : p.snippets // Older v1 profiles.
+  if (!Array.isArray(entries)) throw Error('snippets')
+  const seen=new Set<string>()
+  const snippets=entries.map(({id,name,command})=>{
+    if (!clean(id,64) || !id || seen.has(id) || !clean(name,96) || !name.trim() ||
+      !validCommand(command)) throw Error('snippet')
+    seen.add(id)
+    return {id,name,command}
+  })
+  return {version:1, hosts, snippets, pins, font:p.font, language:p.language}
 }
