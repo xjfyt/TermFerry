@@ -1,0 +1,39 @@
+apply plugin: "com.android.application"
+
+def orbit = tasks.register("copyOrbit", Copy) {
+    from "../../../../assets/TermFerry.png"
+    into layout.buildDirectory.dir("generated/orbit/drawable-nodpi")
+    rename { "orbit.png" }
+}
+
+android {
+    namespace "io.termferry.mobile"
+    compileSdk 35
+
+    // Use the local debug signature without exposing a terminal inspector by default.
+    buildTypes {
+        debug { debuggable = System.getenv('TF_WEBVIEW_DEBUG') == '1' }
+    }
+
+    defaultConfig {
+        applicationId "io.termferry.mobile"
+        minSdk 30
+        targetSdk 35
+        versionCode 1
+        versionName "0.4.0"
+        ndk { abiFilters "arm64-v8a" }
+    }
+
+    sourceSets.main {
+        assets.srcDirs = ["../../dist"]
+        jniLibs.srcDirs = ["../native-libs"]
+        res.srcDir layout.buildDirectory.dir("generated/orbit")
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+}
+
+tasks.named("preBuild").configure { dependsOn orbit }
