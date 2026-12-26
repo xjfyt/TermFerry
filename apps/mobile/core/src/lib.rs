@@ -8,6 +8,7 @@ mod bridge;
 mod files;
 mod identity;
 mod session;
+mod sync;
 mod transfer;
 mod tunnels;
 
@@ -17,6 +18,10 @@ type Handler = fn(&[u8]) -> String;
 
 fn dispatch(request: &[u8]) -> String {
     run(|| bridge::submit(request))
+}
+
+fn synchronize(request: &[u8]) -> String {
+    run(|| sync::submit(request))
 }
 
 fn prepare_key(request: &[u8]) -> String {
@@ -62,8 +67,20 @@ pub unsafe extern "C" fn tf_identity(json: *const c_char) -> *mut c_char {
     response(request, prepare_key)
 }
 
+/// Native-only account command. The host supplies the database path and
+/// storage key and consumes browser URLs and recovery codes before replying.
+///
 /// # Safety
-/// Pass null or an unmodified pointer returned by tf_request or tf_identity exactly once.
+/// Pass null or a readable, NUL-terminated UTF-8 request for this call.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tf_sync(json: *const c_char) -> *mut c_char {
+    // SAFETY: the host keeps its NUL-terminated buffer alive through this call.
+    let request = (!json.is_null()).then(|| unsafe { CStr::from_ptr(json) });
+    response(request, synchronize)
+}
+
+/// # Safety
+/// Pass null or a pointer returned by tf_request, tf_sync or tf_identity exactly once.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn tf_free(json: *mut c_char) {
     if !json.is_null() {
@@ -109,4 +126,14 @@ pub extern "system" fn Java_io_termferry_mobile_MainActivity_identity(
     json: jni::objects::JString,
 ) -> jni::sys::jstring {
     jni_response(env, json, prepare_key)
+}
+
+#[cfg(target_os = "android")]
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_io_termferry_mobile_MainActivity_sync(
+    env: jni::JNIEnv,
+    _class: jni::objects::JClass,
+    json: jni::objects::JString,
+) -> jni::sys::jstring {
+    jni_response(env, json, synchronize)
 }

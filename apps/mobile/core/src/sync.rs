@@ -1,0 +1,498 @@
+//! One encrypted account per installation, separate from the standalone
+//! library. Only the native hosts can supply the key and database path.
+mod projection;
+mod review;
+
+use std::{
+    path::PathBuf,
+    sync::{Mutex, OnceLock},
+};
+
+use base64::{Engine, engine::general_purpose::STANDARD};
+use serde::Deserialize;
+use serde_json::{Value, json};
+use termferry_vault::{Device, Store};
+use tokio::sync::oneshot::{self, Receiver, Sender, error::TryRecvError};
+use zeroize::{Zeroize, Zeroizing};
+
+type Reply<T> = Result<T, &'static str>;
+const INVALID: &str = "invalid";
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Envelope {
+    path: PathBuf,
+    key: String,
+    request: Command,
+}
+
+#[derive(Deserialize)]
+struct Command {
+    op: String,
+    #[serde(flatten)]
+    action: Action,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Connection {
+    #[serde(rename = "hostId")]
+    host_id: String,
+    pub id: String,
+    pub host: String,
+    pub port: u16,
+    pub username: String,
+    pub fingerprint: String,
+    pub cols: u16,
+    pub rows: u16,
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "action", rename_all = "camelCase", deny_unknown_fields)]
+enum Action {
+    Status,
+    Login {
+        server: String,
+        name: String,
+        #[serde(default)]
+        port: u16,
+    },
+    Run,
+    Cancel,
+    Logout,
+    Devices,
+    Approve {
+        id: String,
+        pairing: String,
+    },
+    Revoke {
+        id: String,
+    },
+    Recover {
+        code: String,
+    },
+    Recovery {
+        language: String,
+    },
+    Save {
+        generation: u64,
+        data: Box<projection::Profile>,
+    },
+    AcceptRemote {
+        id: String,
+        generation: u64,
+    },
+    Connect(Connection),
+}
+
+struct Job {
+    cancel: Option<Sender<()>>,
+    open: Receiver<String>,
+    result: Receiver<Reply<Option<Vec<Device>>>>,
+}
+
+struct Account {
+    path: PathBuf,
+    key: Zeroizing<[u8; 32]>,
+    store: Store,
+    job: Option<Job>,
+    devices: Vec<Device>,
+    fault: Option<&'static str>,
+}
+
+pub(super) fn submit(bytes: &[u8]) -> Reply<String> {
+    static ACCOUNT: OnceLock<Mutex<Option<Account>>> = OnceLock::new();
+    if bytes.len() > 6 * 1024 * 1024 + 16384 {
+        return Err(INVALID);
+    }
+    let Envelope {
+        path,
+        mut key,
+        request,
+    } = serde_json::from_slice(bytes).map_err(|_| INVALID)?;
+    if request.op != "sync" || !path.is_absolute() {
+        return Err(INVALID);
+    }
+    let mut secret = Zeroizing::new([0; 32]);
+    let length = STANDARD.decode_slice(&key, secret.as_mut_slice());
+    key.zeroize();
+    if length != Ok(32) {
+        return Err(INVALID);
+    }
+    let mut account = ACCOUNT
+        .get_or_init(Default::default)
+        .lock()
+        .map_err(|_| "storage")?;
+    if account.is_none() {
+        let store = Store::open_mobile(&path, secret.clone()).map_err(|_| "storage")?;
+        *account = Some(Account {
+            path: path.clone(),
+            key: secret.clone(),
+            store,
+            job: None,
+            devices: Vec::new(),
+            fault: None,
+        });
+    }
+    let account = account.as_mut().ok_or("storage")?;
+    if account.path != path || account.key != secret {
+        return Err("storage");
+    }
+    account
+        .handle(request.action)
+        .map(|value| value.to_string())
+}
+
+impl Account {
+    // Never wait for a network task on the platform bridge. Each job owns
+    // its own channels so a cancelled opener cannot leak into another login.
+    fn poll(&mut self, allow_open: bool) -> Option<String> {
+        let job = self.job.as_mut()?;
+        let result = match job.result.try_recv() {
+            Ok(result) => result,
+            Err(TryRecvError::Empty) if allow_open && job.cancel.is_some() => {
+                return job.open.try_recv().ok();
+            }
+            Err(TryRecvError::Empty) => return None,
+            Err(TryRecvError::Closed) => Err("network"),
+        };
+        self.job = None;
+        match result {
+            Ok(Some(devices)) => self.devices = devices,
+            Ok(None) => (),
+            Err(error) => self.fault = Some(error),
+        }
+        if !self.store.status().approved {
+            self.devices.clear();
+        }
+        None
+    }
+
+    fn start(&mut self, action: Action) -> Reply<()> {
+        let (open, url) = oneshot::channel();
+        let (cancel, stop) = oneshot::channel();
+        let (done, result) = oneshot::channel();
+        let store = self.store.clone();
+        crate::bridge::runtime()?.spawn(async move {
+            let result = tokio::select! {
+                biased;
+                _ = stop => Err("cancelled"),
+                result = network(store,action,open) => result,
+            };
+            let _ = done.send(result);
+        });
+        self.fault = None;
+        self.job = Some(Job {
+            cancel: Some(cancel),
+            open: url,
+            result,
+        });
+        Ok(())
+    }
+
+    fn handle(&mut self, action: Action) -> Reply<Value> {
+        if matches!(action, Action::Cancel)
+            && let Some(job) = self.job.as_mut()
+            && let Some(cancel) = job.cancel.take()
+        {
+            let _ = cancel.send(());
+        }
+        let url = self.poll(matches!(action, Action::Status));
+        if self.job.is_some() {
+            if !matches!(action, Action::Status | Action::Cancel) {
+                return Err("busy");
+            }
+            let mut reply = json!({"ok":true,"busy":true});
+            if let Some(url) = url
+                && !matches!(action, Action::Cancel)
+            {
+                reply["openUrl"] = Value::String(url);
+            }
+            return Ok(reply);
+        }
+        let s = self.store.status();
+        match action {
+            Action::Status | Action::Cancel => (),
+            Action::Logout => {
+                let _runtime = crate::bridge::runtime()?.enter();
+                self.store.logout().map_err(|_| "storage")?;
+                self.devices.clear();
+                self.fault = None;
+            }
+            Action::Save { generation, data } if s.approved => {
+                if generation != self.store.generation() {
+                    return Err("stale");
+                }
+                projection::save(&self.store, *data).map_err(|_| "save")?;
+            }
+            Action::AcceptRemote { id, generation } if s.approved => {
+                if generation != self.store.generation() {
+                    return Err("stale");
+                }
+                // The encrypted account mirror follows the selected server
+                // record. Local SSH trust lives in separate device preferences.
+                self.store.resolve(&id, false).map_err(|_| "stale")?;
+            }
+            Action::Connect(c) if s.approved => {
+                let identity = projection::credential(
+                    &self.store,
+                    &c.host_id,
+                    &c.host,
+                    c.port,
+                    &c.username,
+                    &c.fingerprint,
+                )
+                .map_err(|_| "vault")?;
+                crate::bridge::connect_account(c, identity)?;
+                return Ok(json!({"ok":true}));
+            }
+            Action::Recovery { language }
+                if s.approved && !s.delegated && matches!(language.as_str(), "zh" | "en") =>
+            {
+                // The native bridge must consume this before crossing into JS.
+                let code = self.store.recovery_code().map_err(|_| "vault")?;
+                return Ok(json!({"ok":true,"recoveryCode":code}));
+            }
+            Action::Login {
+                ref server,
+                ref name,
+                port,
+            } if !s.approved => {
+                if server.len() > 2048
+                    || name.trim().is_empty()
+                    || name.len() > 100
+                    || name.contains(char::is_control)
+                    || (port != 0 && port < 1024)
+                {
+                    return Err(INVALID);
+                }
+                self.start(action)?;
+            }
+            Action::Run | Action::Recover { .. } if s.logged_in => self.start(action)?,
+            Action::Devices | Action::Approve { .. } | Action::Revoke { .. } if s.approved => {
+                self.devices.clear();
+                self.start(action)?;
+            }
+            _ => return Err("vault"),
+        }
+        self.state()
+    }
+
+    fn state(&self) -> Reply<Value> {
+        if self.job.is_some() {
+            return Ok(json!({"ok":true,"busy":true}));
+        }
+        let s = self.store.status();
+        let mut reply = json!({
+            "ok":true,"busy":false,"loggedIn":s.logged_in,"approved":s.approved,
+            "server":s.server,"name":s.name,"deviceId":s.device_id,
+            "managed":s.managed,"delegated":s.delegated,
+            "generation":self.store.generation(),"fault":self.fault,
+        });
+        if s.logged_in {
+            reply["pairing"] = json!(s.pairing_code);
+        }
+        if s.approved {
+            let snapshot = projection::snapshot(&self.store).map_err(|_| "storage")?;
+            reply["data"] = json!(snapshot.data);
+            reply["skipped"] = json!(snapshot.skipped);
+            reply["identities"] = json!(snapshot.identities);
+            reply["pending"] = json!(s.pending);
+            reply["conflicts"] = json!(s.conflicts);
+            if s.conflicts > 0 {
+                let conflicts = self.store.conflicts().map_err(|_| "storage")?;
+                reply["review"] = Value::Array(conflicts.iter().map(review::describe).collect());
+            }
+            reply["lastSync"] = json!(s.last_sync);
+            reply["devices"] = Value::Array(
+                self.devices
+                    .iter()
+                    .map(|d| {
+                        json!({
+                            "id":d.id,"name":d.name,"platform":d.platform,"version":d.version,
+                            "approved":d.approved,"revoked":d.revoked,"lastActive":d.last_active,
+                            "pairing":d.pairing_code,
+                        })
+                    })
+                    .collect(),
+            );
+        }
+        Ok(reply)
+    }
+}
+
+// Map transport failures to a closed set of localizable states. No raw
+// auth response, URL query, key or server error goes back to the page.
+fn fault(error: anyhow::Error) -> &'static str {
+    let detail = error.to_string();
+    if detail.contains("timed out") {
+        "timeout"
+    } else if detail.contains("another server")
+        || detail.contains("account differs")
+        || detail.contains("different vault")
+    {
+        "account"
+    } else if detail.contains("bind OAuth") {
+        "port"
+    } else if detail.contains("revoked")
+        || detail.contains("Session expired")
+        || detail.contains("not authorized")
+    {
+        "revoked"
+    } else {
+        "network"
+    }
+}
+
+async fn network(store: Store, action: Action, open: Sender<String>) -> Reply<Option<Vec<Device>>> {
+    match action {
+        Action::Login { server, name, port } => {
+            store
+                .login_with_callback_port(&server, &name, port, |url| {
+                    open.send(url.to_owned())
+                        .map_err(|_| anyhow::anyhow!("Cancelled"))
+                })
+                .await
+                .map_err(fault)?;
+        }
+        Action::Run => store.sync().await.map_err(fault)?,
+        Action::Recover { code } => {
+            let code = Zeroizing::new(code);
+            if code.len() > 128 {
+                return Err("recovery");
+            }
+            store.recover(&code).await.map_err(|_| "recovery")?;
+            store.sync().await.map_err(fault)?;
+        }
+        Action::Devices => return store.devices().await.map(Some).map_err(fault),
+        Action::Approve { id, pairing } => {
+            let status = store.status();
+            if status.delegated || status.device_id == id {
+                return Err("approval");
+            }
+            let device = store
+                .devices()
+                .await
+                .map_err(fault)?
+                .into_iter()
+                .find(|d| {
+                    d.id == id
+                        && !d.revoked
+                        && !d.approved
+                        && !pairing.is_empty()
+                        && d.pairing_code == pairing
+                })
+                .ok_or("approval")?;
+            store.approve(&device).await.map_err(|_| "approval")?;
+            return store.devices().await.map(Some).map_err(fault);
+        }
+        Action::Revoke { id } => {
+            if store.status().device_id == id {
+                return Err("approval");
+            }
+            store.revoke(&id).await.map_err(fault)?;
+            return store.devices().await.map(Some).map_err(fault);
+        }
+        _ => return Err(INVALID),
+    }
+    Ok(None)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn client() -> Account {
+        Account {
+            path: PathBuf::new(),
+            key: Zeroizing::new([0; 32]),
+            store: Store::ephemeral().unwrap(),
+            job: None,
+            devices: Vec::new(),
+            fault: None,
+        }
+    }
+
+    #[test]
+    fn concurrent_operation_cannot_consume_browser_link() {
+        let mut account = client();
+        let (open, url) = oneshot::channel();
+        let (cancel, _stop) = oneshot::channel();
+        let (done, result) = oneshot::channel();
+        account.job = Some(Job {
+            cancel: Some(cancel),
+            open: url,
+            result,
+        });
+        open.send("https://login.example/authorize".into()).unwrap();
+        assert_eq!(account.handle(Action::Logout), Err("busy"));
+        let status = account.handle(Action::Status).unwrap();
+        assert_eq!(status["openUrl"], "https://login.example/authorize");
+        assert_eq!(status["busy"], true);
+        assert!(
+            account
+                .handle(Action::Status)
+                .unwrap()
+                .get("openUrl")
+                .is_none()
+        );
+        assert!(done.send(Err("cancelled")).is_ok());
+        let result = account.handle(Action::Status).unwrap();
+        assert_eq!(result["fault"], "cancelled");
+        assert_eq!(result["busy"], false);
+        for private in [
+            "data",
+            "identities",
+            "devices",
+            "pairing",
+            "openUrl",
+            "key",
+            "recoveryCode",
+            "token",
+        ] {
+            assert!(result.get(private).is_none());
+        }
+    }
+
+    #[test]
+    fn cancel_discards_unsent_url_and_locked_vault_hides_records() {
+        let mut account = client();
+        let (open, url) = oneshot::channel();
+        let (cancel, mut stop) = oneshot::channel();
+        let (done, result) = oneshot::channel();
+        account.job = Some(Job {
+            cancel: Some(cancel),
+            open: url,
+            result,
+        });
+        open.send("https://login.example/authorize".into()).unwrap();
+        let state = account.handle(Action::Cancel).unwrap();
+        assert!(state.get("openUrl").is_none());
+        assert_eq!(stop.try_recv(), Ok(()));
+        assert!(done.send(Err("cancelled")).is_ok());
+        assert!(
+            account
+                .handle(Action::Status)
+                .unwrap()
+                .get("data")
+                .is_none()
+        );
+        for action in [
+            Action::Run,
+            Action::Devices,
+            Action::Recovery {
+                language: "zh".into(),
+            },
+        ] {
+            assert_eq!(account.handle(action), Err("vault"));
+        }
+        assert_eq!(
+            account.handle(Action::Login {
+                server: "https://sync.example".into(),
+                name: "Tablet".into(),
+                port: 80
+            }),
+            Err(INVALID)
+        );
+    }
+}

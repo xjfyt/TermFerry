@@ -128,6 +128,20 @@ struct Registry {
     closed: Vec<Frame>,
 }
 
+pub(super) fn runtime() -> Result<&'static Runtime, &'static str> {
+    static RUNTIME: OnceLock<std::io::Result<Runtime>> = OnceLock::new();
+    RUNTIME
+        .get_or_init(|| {
+            Builder::new_multi_thread()
+                .worker_threads(2)
+                .max_blocking_threads(8)
+                .enable_all()
+                .build()
+        })
+        .as_ref()
+        .map_err(|_| BUSY)
+}
+
 impl Registry {
     fn start(
         &mut self,
@@ -148,17 +162,7 @@ impl Registry {
         if self.jobs.len() >= LIMIT {
             return Err(BUSY);
         }
-        static RUNTIME: OnceLock<std::io::Result<Runtime>> = OnceLock::new();
-        let runtime = RUNTIME
-            .get_or_init(|| {
-                Builder::new_multi_thread()
-                    .worker_threads(2)
-                    .max_blocking_threads(8)
-                    .enable_all()
-                    .build()
-            })
-            .as_ref()
-            .map_err(|_| BUSY)?;
+        let runtime = runtime()?;
         self.jobs.insert(id, Job::start(runtime, request, jump));
         Ok(())
     }
@@ -394,6 +398,28 @@ fn handle(request: Request) -> Result<Option<Vec<Frame>>, &'static str> {
         Request::Poll => return Ok(Some(registry.poll())),
     }
     Ok(None)
+}
+
+pub(super) fn connect_account(
+    request: crate::sync::Connection,
+    identity: termferry_model::Identity,
+) -> Result<(), &'static str> {
+    let key = matches!(identity.kind, termferry_model::AuthKind::Key);
+    handle(Request::Connect {
+        id: request.id,
+        via: None,
+        interactive: false,
+        host: request.host,
+        port: request.port,
+        username: request.username,
+        fingerprint: request.fingerprint,
+        password: (!key).then_some(identity.password),
+        private_key: key.then_some(identity.private_key),
+        passphrase: (key && !identity.passphrase.is_empty()).then_some(identity.passphrase),
+        cols: request.cols,
+        rows: request.rows,
+    })?;
+    Ok(())
 }
 
 fn check_host(host: &str, port: u16) -> Result<(), &'static str> {
