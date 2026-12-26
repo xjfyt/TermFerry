@@ -1,0 +1,326 @@
+import {
+  ArrowRight, ArrowUpRight, ChevronRight, X, HardDrive, KeyRound, Languages, Monitor,
+  Server, Plus, Search, Settings, ShieldCheck, Star, SquareTerminal, Trash2, Ellipsis,
+  Minus, FileText, Folder, CircleAlert, Terminal,
+} from 'lucide'
+import { identifier } from './bridge'
+import { type Host, endpoint, parseTarget, matchHost } from './model'
+import { prefs, edit, load } from './store'
+import { active, choose, connect, initSessions, sessions, workspace } from './sessions'
+import { button, confirmAction, el, field, icon, language, sheet, t, toast } from './ui'
+import logo from '../../../../assets/TermFerry.png'
+import notices from '../../../console/public/notices.txt?raw'
+import fontNotice from '../../../../assets/LICENSE-SourceCodePro?raw'
+import './style.css'
+
+type Page='hosts'|'sessions'|'terminal'|'settings'
+let page:Page='hosts'
+let filter:string|null=null
+let query=''
+let favorites=false
+let search:HTMLInputElement
+const root=document.getElementById('app')!
+const nav=el('nav','nav')
+const main=el('main','main')
+const listing=el('div','listing')
+const side=el('aside','side')
+const dock=el('div','dock',side,workspace)
+root.append(nav,main,dock)
+initSessions(refresh,go)
+
+function go(next:Page) {
+  if (next!=='terminal') choose()
+  if (page!==next && (page==='sessions' || page==='terminal')) {
+    main.replaceChildren()
+    side.replaceChildren()
+  }
+  page=next
+  root.dataset.page=page
+  dock.hidden=page!=='terminal'
+  main.hidden=page==='terminal'
+  if (page==='hosts') library()
+  if (page==='settings') settings()
+  main.scrollTop=0
+  refresh()
+}
+
+function refresh() {
+  const brand=el('img','mark')
+  brand.src=logo
+  brand.alt='TermFerry'
+  const tabs=[
+    button(t('主机','Hosts'),Server,()=>go('hosts')),
+    button(t('会话','Sessions'),SquareTerminal,()=>go('sessions')),
+    button(t('设置','Settings'),Settings,()=>go('settings')),
+  ]
+  if (sessions.length) tabs[1].append(el('small','count',String(sessions.length)))
+  tabs[page==='hosts'?0:page==='settings'?2:1].setAttribute('aria-current','page')
+  nav.replaceChildren(brand,...tabs)
+  if (page==='hosts') showHosts()
+  if (page==='sessions' || page==='terminal') sessionList()
+}
+
+function sessionList() {
+  const panel=page==='terminal'?side:main
+  const list=el('div','session-list')
+  const heading=el('header','title',el('h1','',t('会话','Sessions')),
+    button(t('新建会话','New session'),Plus,()=>go('hosts'),'solo subtle'))
+  for (const s of sessions) {
+    const action=button('',null,()=>choose(s),'session-link')
+    const state=s.state==='live'?t('已连接','Connected'):s.state==='opening'?t('正在连接','Connecting'):t('已断开','Disconnected')
+    action.append(el('span','dot '+s.state),el('span','lines',el('strong','cut',s.title),
+      el('small','cut',s.destination),el('small','session-status',state)))
+    const item=el('div','session-item',action,button(t('关闭','Close')+' '+s.title,X,()=>s.close(),'solo'))
+    if (s===active) item.classList.add('selected')
+    list.append(item)
+  }
+  if (!sessions.length) list.append(el('div','empty',el('span','empty-symbol',icon(SquareTerminal,34)),
+    el('h2','',t('还没有会话','No open sessions')),
+    button(t('选择主机','Choose a host'),ArrowUpRight,()=>go('hosts'),'primary')))
+  panel.replaceChildren(heading,list)
+}
+
+function blank():Host {
+  return {id:identifier(),label:'',host:'',username:'',port:22,group:'',favorite:false}
+}
+
+function library() {
+  const hasHosts=prefs.hosts.length>0
+  const title=el('header','title',el('h1','',t('主机','Hosts')))
+  const add=button(t('添加主机','Add host'),Plus,()=>hostEditor(),'primary')
+  search=field(hasHosts?t('搜索或输入 user@host:port','Search or type user@host:port'):'user@host:port',query,410,'search')
+  search.setAttribute('aria-label',t('搜索或快速连接','Search or quick connect'))
+  search.enterKeyHint='go'
+  search.oninput=()=>{query=search.value; showHosts()}
+  const quick=el('form','quick',icon(hasHosts?Search:Terminal),search,
+    button(t('快速连接','Quick connect'),ArrowRight,()=>quick.requestSubmit(),'solo'))
+  quick.onsubmit=event=>{
+    event.preventDefault()
+    const target=parseTarget(search.value)
+    if (!target) {
+      search.focus()
+      toast(t('请输入主机名或 user@host:port','Enter a hostname or user@host:port'))
+      return
+    }
+    connect({...blank(),...target})
+  }
+  if (!hasHosts) {
+    const art=el('div','art',el('div','orbit'),
+      el('div','screen',el('span','lights'),el('div','prompt',icon(Terminal,42)),el('i'),el('i')),
+      el('div','satellite',icon(ShieldCheck,28)))
+    art.setAttribute('aria-hidden','true')
+    const content=el('section','welcome',art,el('h2','',t('连接到 SSH 主机','Connect to an SSH host')),
+      el('p','muted',t('输入地址快速连接，或添加主机以便下次访问。','Connect by address or save a host for next time.')),
+      quick,add)
+    main.replaceChildren(title,content)
+    return
+  }
+  title.append(add)
+  main.replaceChildren(title,quick,listing)
+}
+
+function showHosts() {
+  if (!listing.isConnected) return
+  const groups=[...new Set(prefs.hosts.map(h=>h.group))].sort()
+  if (filter!==null && !groups.includes(filter)) filter=null
+  const controls=el('div','filters')
+  function chip(value:string|null,fav:boolean,label:string) {
+    const b=button(label,fav?Star:value!==null?Folder:null,()=>{
+      filter=value;favorites=fav;showHosts()
+    })
+    b.lastChild?.replaceWith(el('span','cut',label))
+    b.setAttribute('aria-pressed', String(filter===value && favorites===fav))
+    controls.append(b)
+  }
+  chip(null,false,t('全部','All'))
+  chip(null,true,t('收藏','Favorites'))
+  if (groups.length>1 || groups[0]) {
+    for (const group of groups) chip(group,false,group || t('未分组','Ungrouped'))
+  }
+  const grid=el('div','hosts')
+  const matches=prefs.hosts.filter(h=>matchHost(h,query) && (!favorites || h.favorite) &&
+    (filter===null || h.group===filter)).sort((a,b)=>Number(b.favorite)-Number(a.favorite))
+  for (const h of matches) {
+    const title=h.label || h.host
+    const start=button('',null,()=>connect(h),'host-link')
+    const symbol=el('span','host-icon',icon(Server,22))
+    if (sessions.some(s=>s.host.id===h.id && s.state==='live')) symbol.append(el('span','dot live'))
+    start.append(symbol,el('div','lines',el('strong','cut',title),
+      el('bdi','cut',h.username+'@'+endpoint(h))))
+    const favorite=button(t('收藏','Favorite')+' '+title,Star,async()=>{
+      if (await edit(p=>{const item=p.hosts.find(v=>v.id===h.id);if (item) item.favorite=!item.favorite}))
+        showHosts()
+    },'solo star')
+    favorite.setAttribute('aria-pressed',String(h.favorite))
+    const card=el('article','host-card',start,el('div','card-tools',
+      el('span','cut',h.group || 'SSH'),favorite,
+      button(t('编辑','Edit')+' '+title,Ellipsis,()=>hostEditor(h),'solo')))
+    grid.append(card)
+  }
+  const pos=controlsPosition()
+  listing.replaceChildren(controls,grid)
+  controls.scrollLeft=pos
+  if (!matches.length) {
+    const empty=el('div','empty',icon(Search,32),el('h2','',t('没有匹配的主机','No matching hosts')))
+    const parsed=parseTarget(query)
+    if (parsed) empty.append(button(t('快速连接','Quick connect'),ArrowRight,
+      ()=>connect({...blank(),...parsed}),'primary'))
+    else empty.append(button(t('显示全部','Show all'),null,()=>{resetFilter();go('hosts')},'subtle'))
+    listing.append(empty)
+  }
+}
+
+function controlsPosition() { return listing.querySelector('.filters')?.scrollLeft ?? 0 }
+function resetFilter() { favorites=false;filter=null;query='' }
+
+function hostEditor(existing?:Host) {
+  const h=existing ?? {...blank(),...parseTarget(query),group:filter || ''}
+  const {body,foot,close,dialog}=sheet(existing?t('编辑主机','Edit host'):t('添加主机','Add host'),'editor')
+  const label=field(t('可选，默认显示主机地址','Optional, defaults to address'),h.label)
+  const addr=field('server.example.com',h.host,255)
+  addr.inputMode='url'
+  const port=field('22',String(h.port),5)
+  port.inputMode='numeric'
+  const user=field('user',h.username,128)
+  const group=field(t('可选','Optional'),h.group,64)
+  const choices=el('datalist')
+  choices.id='groups'
+  for (const name of new Set(prefs.hosts.map(v=>v.group).filter(Boolean))) choices.append(new Option(name,name))
+  group.setAttribute('list',choices.id)
+  const form=el('form','fields',
+    el('label','',t('名称','Name'),label),
+    el('div','address',el('label','',t('主机地址','Address'),addr),el('label','',t('端口','Port'),port)),
+    el('label','',t('用户名','Username'),user),el('label','',t('分组','Group'),group),choices,
+    el('p','muted',t('连接时再输入密码或私钥。','Enter your password or private key when connecting.')))
+  body.append(form)
+  let saving=false
+  async function save(open:boolean) {
+    if (!dialog.open || saving) return
+    const address=addr.value.trim()
+    const dest=parseTarget(address)
+    if (!dest || dest.username || (!dest.host.includes(':') && address.includes(':')) ||
+      (address.startsWith('[') && !address.endsWith(']'))) {
+      addr.focus()
+      return toast(t('请单独输入主机名或 IP 地址','Enter just the hostname or IP address'))
+    }
+    const n=Number(port.value)
+    if (!/^\d+$/.test(port.value) || n<1 || n>65535) {
+      port.focus()
+      return toast(t('端口范围为 1 至 65535','Port must be between 1 and 65535'))
+    }
+    if (!user.value.trim()) {
+      user.focus()
+      return toast(t('请填写用户名','Enter a username'))
+    }
+    const result:Host={id:h.id,label:label.value.trim(),host:dest.host,port:n,
+      username:user.value.trim(),group:group.value.trim(),favorite:h.favorite}
+    saving=true
+    const ok=await edit(p=>{
+      const idx=p.hosts.findIndex(v=>v.id===h.id)
+      if (idx<0) p.hosts.push(result)
+      else p.hosts[idx]=result
+    })
+    saving=false
+    if (!ok) return
+    const shouldOpen=open && dialog.open
+    close()
+    resetFilter()
+    go('hosts')
+    if (shouldOpen) connect(result)
+  }
+  form.onsubmit=e=>{e.preventDefault();void save(false)}
+  if (existing) foot.append(button(t('删除主机','Delete host'),Trash2,()=>{
+    confirmAction(t('删除主机？','Delete host?'),t('不会断开已有会话或删除已信任的指纹。','Open sessions and trusted host keys will be kept.'),
+      t('删除','Delete'),async()=>{
+        if (!await edit(p=>{p.hosts=p.hosts.filter(v=>v.id!==h.id)})) return
+        close();resetFilter();go('hosts')
+      })
+  },'solo red push'))
+  foot.append(button(t('保存','Save'),null,()=>void save(false),'subtle'),
+    button(t('保存并连接','Save & connect'),null,()=>void save(true),'primary'))
+}
+
+function knownHosts() {
+  const {body}=sheet(t('已信任的主机','Trusted hosts'))
+  function render() {
+    const entries=Object.entries(prefs.pins)
+    body.replaceChildren(el('p','muted',entries.length?
+      t('只在已核实服务器更换密钥时移除旧指纹。','Only remove an old key after verifying a server key rotation.'):
+      t('尚未保存主机指纹。','No saved fingerprints.')))
+    for (const [addr,fp] of entries) {
+      body.append(el('div','pin',el('bdi','cut',addr),
+        button(t('移除指纹','Forget key')+' '+addr,Trash2,()=>{
+          confirmAction(t('移除已信任的指纹？','Forget host key?'),addr,t('移除','Forget'),async()=>{
+            if (await edit(p=>{ delete p.pins[addr] })) {render();settings()}
+          })
+        },'solo red'),el('code','fingerprint',fp)))
+    }
+  }
+  render()
+}
+
+function settings() {
+  const heading=el('header','title',el('h1','',t('设置','Settings')))
+  const lang=el('select')
+  lang.setAttribute('aria-label',t('语言','Language'))
+  for (const [label,value] of [[t('跟随系统','System'),'system'],['简体中文','zh'],['English','en']])
+    lang.append(new Option(label,value))
+  lang.value=prefs.language
+  lang.onchange=async()=>{
+    if (await edit(p=>{p.language=lang.value as typeof p.language})) {
+      language(prefs.language)
+      go('settings')
+    } else lang.value=prefs.language
+  }
+  const preview=el('pre','preview','~ $ ssh dev.example\n'+t('已连接','Connected')+' ▋')
+  const value=el('span','',String(prefs.font))
+  preview.style.fontSize=prefs.font+'px'
+  const zoom=async(delta:number)=>{
+    if (await edit(p=>{p.font=Math.min(28,Math.max(10,p.font+delta))})) {
+      value.textContent=String(prefs.font)
+      preview.style.fontSize=prefs.font+'px'
+      for (const s of sessions) s.term.setFontSize(s.font=prefs.font)
+    }
+  }
+  const pin=button(t('已信任的主机','Trusted hosts'),KeyRound,knownHosts,'pref')
+  pin.append(el('span','',String(Object.keys(prefs.pins).length)),icon(ChevronRight))
+  const licenses=button(t('开源许可','Open source licenses'),FileText,()=>{
+    const {body}=sheet(t('开源许可','Open source licenses'))
+    body.append(el('pre','licenses',notices+'\n'+fontNotice))
+  },'pref')
+  licenses.append(icon(ChevronRight))
+  const layout=el('div','settings',el('section','setting-card',
+    el('label','pref',icon(Languages),t('语言','Language'),lang),
+    el('div','pref',icon(Monitor),t('终端字号','Font size'),el('div','stepper',
+      button(t('缩小','Smaller'),Minus,()=>void zoom(-1),'solo'),value,
+      button(t('放大','Larger'),Plus,()=>void zoom(1),'solo'))),preview),
+    el('section','setting-card',pin,licenses,el('p','privacy',icon(HardDrive),
+      t('主机、指纹和偏好仅保存在本机。SSH 直接连接目标主机。','Hosts, keys and preferences stay on this device. SSH connects directly to the host.'))))
+  main.replaceChildren(heading,layout)
+}
+
+function back() {
+  const dialogs=document.querySelectorAll<HTMLDialogElement>('dialog[open]')
+  if (dialogs.length) { dialogs[dialogs.length-1].close();return true }
+  if (page==='terminal') {go('sessions');return true}
+  if (page!=='hosts' || query || favorites || filter!==null) {resetFilter();go('hosts');return true}
+  return false
+}
+
+window.termferryBack=back
+window.addEventListener('keydown',e=>{
+  if (e.isComposing || document.querySelector('dialog[open]')) return
+  if (page==='terminal') return // let the remote shell own Esc and Ctrl shortcuts
+  if (e.key==='Escape') back()
+  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase()==='k') {
+    e.preventDefault()
+    go('hosts')
+    search.focus()
+  }
+})
+
+language('system')
+load().then(()=>go('hosts')).catch(()=>{
+  root.replaceChildren(el('div','empty',icon(CircleAlert,36),el('h2','',t('无法读取本机资料','Local data unavailable')),
+    el('p','muted',t('已保留原始数据，请重新打开应用。','Your data is unchanged. Reopen the app.'))))
+})
