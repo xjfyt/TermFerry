@@ -11,7 +11,8 @@ import { snippetPage } from './snippets'
 import searchLicense from '../node_modules/@xterm/addon-search/LICENSE?raw'
 import { identifier } from './bridge'
 import { type Host, endpoint, parseTarget, matchHost, pinKey } from './model'
-import { prefs, edit, load } from './store'
+import { account, inCloud, initSync, prefs, edit, load } from './store'
+import { syncButton, syncChanged } from './sync'
 import { active, choose, connect, initSessions, sessions, workspace } from './sessions'
 import { button, confirmAction, el, field, icon, language, sheet, t, toast } from './ui'
 import logo from '../../../../assets/TermFerry.png'
@@ -90,7 +91,7 @@ function sessionList() {
     if (s===active) item.classList.add('selected')
     list.append(item)
   }
-  const resume=prefs.resume.filter(id=>!sessions.some(s=>s.host.id===id))
+  const resume=prefs.resume.filter(id=>!sessions.some(s=>s.current() && s.host.id===id))
   if (resume.length) {
     list.append(el('h2','resume-title',t('上次打开','Previously open')))
     for (const id of resume) {
@@ -135,7 +136,7 @@ function quickConnect(target:NonNullable<ReturnType<typeof parseTarget>>) {
 
 function library() {
   const hasHosts=prefs.hosts.length>0
-  const title=el('header','title',el('h1','',t('主机','Hosts')))
+  const title=el('header','title',el('div','row host-heading',el('h1','',t('主机','Hosts')),syncButton(true)))
   const add=button(t('添加主机','Add host'),Plus,()=>hostEditor(),'primary')
   search=field(hasHosts?t('搜索或输入 user@host:port','Search or type user@host:port'):'user@host:port',query,410,'search')
   search.setAttribute('aria-label',t('搜索或快速连接','Search or quick connect'))
@@ -193,7 +194,7 @@ function showHosts() {
     const title=h.label || h.host
     const start=button('',null,()=>connect(h),'host-link')
     const symbol=el('span','host-icon',icon(Server,22))
-    if (sessions.some(s=>s.host.id===h.id && s.state==='live')) symbol.append(el('span','dot live'))
+    if (sessions.some(s=>s.current() && s.host.id===h.id && s.state==='live')) symbol.append(el('span','dot live'))
     start.append(symbol,el('div','lines',el('strong','cut',title),
       el('bdi','cut',h.username+'@'+endpoint(h))))
     if (h.jumpId) {
@@ -253,7 +254,10 @@ function hostEditor(existing?:Host) {
   group.setAttribute('list',choices.id)
   const help=el('p','muted',t('连接时再输入密码或私钥。','Enter your password or private key when connecting.'))
   const login=el('div','fields',help)
-  if (existing) void storedKind(h.id).then(kind=>{
+  if (inCloud) help.textContent=existing && account?.identities?.[h.id]?
+    t('已关联同步身份。在本机核对并保存指纹后可使用。','A synced identity is available after you verify and save the host key here.'):
+    t('更改会同步到其他设备。登录时可手动输入凭据。','Edits sync to other devices. Enter credentials when connecting.')
+  if (existing && !inCloud) void storedKind(h.id).then(kind=>{
     if (kind && dialog.open) login.replaceChildren(
       el('div','saved-hint',icon(ShieldCheck),kind==='key'?t('本机已保存私钥','Key saved on device'):t('本机已保存密码','Password saved on device')),
       removeLoginAction(h,()=>login.replaceChildren(help)))
@@ -315,6 +319,7 @@ function hostEditor(existing?:Host) {
       if (shouldOpen) connect(result)
     }
     if (changed) confirmAction(t('更改登录信息？','Change login details?'),
+      inCloud?t('会同步到其他设备，并解除原有的身份和启动片段关联。','This change syncs to other devices and detaches any linked identity and startup snippet.'):
       t('更改地址、端口、用户名或跳板机会移除此主机的本机凭据。','Changing the address, port, username or jump host removes the saved login.'),
       t('更改','Change'),commit)
     else void commit()
@@ -322,7 +327,9 @@ function hostEditor(existing?:Host) {
   form.onsubmit=e=>{e.preventDefault();void save(false)}
   if (existing) foot.append(button(t('删除主机','Delete host'),Trash2,()=>{
     if (dependent) return inUse()
-    confirmAction(t('删除主机？','Delete host?'),t('将同时移除本机凭据，保留当前会话和已信任的指纹。','The saved login will be removed. Open sessions and trusted host keys will be kept.'),
+    confirmAction(t('删除主机？','Delete host?'),inCloud?
+      t('也会从其他设备删除此主机，已打开的会话会保留。','This also deletes the host on other devices. Open sessions stay connected.'):
+      t('将同时移除本机凭据，保留当前会话和已信任的指纹。','The saved login will be removed. Open sessions and trusted host keys will be kept.'),
       t('删除','Delete'),async()=>{
         if (!await edit(p=>{
           p.hosts=p.hosts.filter(v=>v.id!==h.id)
@@ -348,7 +355,8 @@ function knownHosts() {
       body.append(el('div','pin',el('bdi','cut',addr),
         button(t('移除指纹','Forget key')+' '+addr,Trash2,()=>{
           confirmAction(t('移除已信任的指纹？','Forget host key?'),addr+' · '+
-            t('会一并移除此地址和端口下所有用户的本机凭据。','All saved logins for this address and port will also be removed.'),
+            (inCloud?t('下次使用同步身份前需重新核对指纹。','Verify the host key again before using the synced identity.'):
+            t('会一并移除此地址和端口下所有用户的本机凭据。','All saved logins for this address and port will also be removed.')),
             t('移除','Forget'),async()=>{
               if (await edit(p=>{ delete p.pins[key] },async()=>{
                 for (const host of prefs.hosts) if (pinKey(host)===key && !await forget(host)) return false
@@ -396,7 +404,8 @@ function settings() {
     el('div','pref',icon(Monitor),t('终端字号','Font size'),el('div','stepper',
       button(t('缩小','Smaller'),Minus,()=>void zoom(-1),'solo'),value,
       button(t('放大','Larger'),Plus,()=>void zoom(1),'solo'))),preview),
-    el('section','setting-card',pin,configAction(),licenses,el('p','privacy',icon(HardDrive),
+    el('section','setting-card',syncButton(),pin,configAction(),licenses,el('p','privacy',icon(HardDrive),
+      inCloud?t('当前使用账号资料。主机和片段的修改会同步。设备密钥和信任记录仅在本机。','Using the account library. Host and snippet changes sync. Device keys and trust stay here.'):
       t('主机、指纹、片段和偏好仅保存在本机。可在编辑主机时移除已保存的凭据。','Hosts, keys, snippets and preferences stay on this device. Edit a host to remove its saved login.'))))
   main.replaceChildren(heading,layout)
 }
@@ -423,7 +432,21 @@ window.addEventListener('keydown',e=>{
 })
 
 language('system')
-load().then(()=>go('hosts')).catch(()=>{
+load().then(()=>{
+  let cloud=inCloud
+  initSync(changed=>{
+    if (changed) {
+      const switched=cloud!==inCloud
+      cloud=inCloud
+      if (switched) resetFilter()
+      if (page==='hosts' && !switched && listing.isConnected===!!prefs.hosts.length) refresh()
+      else if (page==='terminal' || page==='sessions') refresh()
+      else if (page!=='keys' || switched) go(page)
+    }
+    syncChanged()
+  },()=>!sessions.length && !document.querySelector('dialog[open]:not(.sync-sheet)'))
+  go('hosts')
+}).catch(()=>{
   root.replaceChildren(el('div','empty',icon(CircleAlert,36),el('h2','',t('无法读取本机资料','Local data unavailable')),
     el('p','muted',t('已保留原始数据，请重新打开应用。','Your data is unchanged. Reopen the app.'))))
 })

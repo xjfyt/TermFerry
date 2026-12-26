@@ -1,0 +1,37 @@
+.sync-open.connected>svg:first-child,.sync-open.connected>span{color:var(--accent)}
+.sync-open.attention>svg:first-child,.sync-open.attention>span{color:var(--red)}
+.sync-open.pref>span{font-size:13px;color:var(--dim)}
+.sync-sheet .sheet-body{gap:14px}
+.sync-sheet .sheet-foot>.primary{flex:1}
+.sync-sheet .working{min-height:110px}
+.sync-sheet .spinner{flex-shrink:0}
+.sync-summary,.sync-error{display:flex;align-items:center;gap:12px;overflow-wrap:anywhere}
+.sync-summary .lines{gap:2px}
+.sync-summary .lines bdi{direction:ltr}
+.sync-symbol{display:flex;padding:12px;color:var(--accent);background:var(--green);border-radius:15px}
+.sync-error{color:var(--red);background:#432431;padding:12px;border-radius:12px;font-size:14px}
+.sync-numbers{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));border-radius:14px;padding:14px 0;background:var(--nav)}
+.sync-numbers>div{display:grid;gap:3px;text-align:center}
+.sync-numbers>div+div{border-left:1px solid var(--line)}
+.sync-numbers strong{font-size:21px;font-variant-numeric:tabular-nums}
+.sync-numbers small{color:var(--dim)}
+.sync-detail strong{color:var(--accent)}
+.sync-tools,.sync-device{display:grid;gap:4px;overflow-wrap:anywhere}
+.sync-device{border-top:1px solid #35435b;padding-top:15px}
+.sync-tools button{justify-content:flex-start;padding:10px 0;text-align:start}
+.sync-tools button+button{border-top:1px solid #35435b;border-radius:0}
+.sync-pairing{text-align:center;font-size:18px;letter-spacing:1px}
+.sync-port summary{padding:10px 0;min-height:44px;cursor:pointer;color:var(--dim)}
+.sync-sheet .segmented button{font-size:14px}
+.sync-sheet .fields{gap:12px}
+.sync-sheet .sheet-body,.sync-sheet .fields{min-width:0}
+/* A short floating window can leave a focused field under the sticky footer.
+   Keep the controls outside the scroller while the keyboard is visible. */
+@media(min-height:170px) and (max-height:265px) {
+  dialog.sync-sheet[open]{overflow:hidden}
+  .sync-sheet .sheet-body{overflow:auto;flex-shrink:1;scroll-padding-block:6px}
+  .sync-sheet .sheet-head,.sync-sheet .sheet-foot{position:static}
+}
+@media(min-width:600px) {
+  dialog.sync-sheet[open]{width:min(94vw,500px)}
+}

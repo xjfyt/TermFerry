@@ -1,0 +1,282 @@
+import {
+  AlertCircle, ChevronRight, Cloud, CloudOff, CloudUpload, HardDrive, KeyRound, Laptop,
+  LogOut, RefreshCw, ShieldCheck, Smartphone, Unplug, UserCheck,
+} from 'lucide'
+import { request } from './bridge'
+import { account, inCloud, local, stopSync, syncAction, syncError, syncing, type SyncDevice, type Version } from './store'
+import { copyLocal } from './sync-copy'
+import { button, confirmAction, el, field, icon, sheet, t, toast, zh } from './ui'
+import './sync.css'
+
+const title=()=>t('账号与同步','Account & sync')
+let refresh: (()=>void)|undefined
+let draft:{server:string;name:string;port:string}|undefined
+
+function problem(error:string) {
+  switch (error) {
+    case 'stale':return t('记录已变化，请刷新后再核对。','Record changed. Refresh and review it again.')
+    case 'sessions':return t('请先关闭所有会话标签，再切换资料库或账号。','Close all session tabs before switching libraries or accounts.')
+    case 'browser':return t('无法打开登录页，请检查默认浏览器。','Could not open sign-in. Check your default browser.')
+    case 'account':return t('此设备已绑定其他服务或账号，请使用原账号。','Use the original account and server linked to this installation.')
+    case 'revoked':return t('登录已失效或设备已被撤销，请重新登录或联系管理员。','Session expired or device revoked. Sign in again or contact your administrator.')
+    case 'timeout':return t('登录超时，请重新打开浏览器登录。','Sign-in timed out. Try signing in again.')
+    case 'cancelled':return t('已取消，请刷新确认当前状态。','Cancelled. Refresh to check the latest state.')
+    case 'approval':return t('设备状态或配对码已变化，请刷新设备列表。','Device status or pairing code changed. Refresh the device list.')
+    case 'port':return t('回调端口被占用，请检查端口或使用自动分配。','Callback port in use. Check the port or use automatic selection.')
+    case 'recovery':return t('未能恢复，请核对恢复码及网络。','Recovery failed. Check the code and your connection.')
+    case 'storage':return t('无法打开账号库，请解锁设备并检查存储空间。','Cannot open the account library. Unlock the device and check storage.')
+    case 'network':return t('暂时无法同步，请检查服务地址、网络和设备授权。已保存的更改会保留。','Cannot sync. Check the server, network and device approval. Saved changes are kept.')
+    default:return t('未能完成操作，请刷新重试。','Could not complete this action. Refresh and try again.')
+  }
+}
+
+function status() {
+  if (syncing) return t('正在同步','Syncing')
+  if (syncError) return t('需要检查','Needs attention')
+  if (!account?.loggedIn) return t('仅本机','This device')
+  if (!account.approved) return t('等待批准','Awaiting approval')
+  if (!inCloud) return t('已暂停','Paused')
+  if (account.conflicts) return t('有冲突','Conflicts')
+  if (account.pending) return t('待上传 ','Pending · ')+account.pending
+  return account.lastSync?t('已同步','Synced'):t('账号资料','Account library')
+}
+
+function stamp(time?:number|null) {
+  return time ? new Date(time*1000).toLocaleString(zh?'zh-CN':'en') : t('暂无记录','No activity yet')
+}
+
+function paint(b:HTMLButtonElement) {
+  const alert=!!syncError || !!account?.conflicts
+  b.classList.toggle('attention',alert)
+  b.classList.toggle('connected',inCloud && !alert)
+  const glyph=icon(syncing?RefreshCw:alert?CloudOff:Cloud,22)
+  b.title=title()+' · '+status()
+  b.setAttribute('aria-label',b.title)
+  if (b.classList.contains('solo')) b.replaceChildren(glyph)
+  else b.replaceChildren(glyph,title(),el('span','cut',status()),icon(ChevronRight))
+}
+
+export function syncButton(compact=false) {
+  const b=button('',null,openSync,(compact?'solo':'pref')+' sync-open')
+  paint(b)
+  return b
+}
+
+export function syncChanged() {
+  document.querySelectorAll<HTMLButtonElement>('.sync-open').forEach(paint)
+  refresh?.()
+}
+
+function login(body:HTMLElement,foot:HTMLElement) {
+  const url=field('https://sync.example.org',account?.server || draft?.server,2048,'url')
+  url.className='sync-server'
+  url.readOnly=!!account?.server
+  const device=field(t('设备名称','Device name'),draft?.name ?? (account?.server?account.name:
+    /android/i.test(navigator.userAgent)?'Android':/ipad|macintosh/i.test(navigator.userAgent)?'iPad':'iPhone'),60)
+  device.className='sync-name'
+  const port=field(t('自动','Automatic'),draft?.port,5)
+  port.inputMode='numeric'
+  const advanced=el('details','sync-port',
+    el('summary','',t('固定回调端口（可选）','Fixed callback port (optional)')),
+    el('label','',t('仅当服务要求固定端口时填写','Only for providers requiring a fixed port'),port))
+  advanced.open=!!port.value
+  const form=el('form','fields',
+    el('label','',t('TermFerry 服务地址','TermFerry server'),url),
+    el('label','',t('这台设备','This device'),device),advanced)
+  const submit=button(t('在浏览器登录','Sign in via browser'),Cloud,()=>form.requestSubmit(),'primary sync-login')
+  form.onsubmit=e=>{
+    e.preventDefault()
+    const server=url.value.trim()
+    const name=device.value.trim()
+    let address:URL|undefined
+    try {address=new URL(server)} catch {}
+    if (!address || address.username || address.password || address.search || address.hash ||
+        /[\s\\?#]/.test(server) || !(address.protocol==='https:' ||
+        (address.protocol==='http:' && ['localhost','127.0.0.1','[::1]'].includes(address.hostname)))) {
+      url.focus()
+      return toast(t('请输入完整 HTTPS 服务地址，不含账号、参数或片段。','Enter an HTTPS URL without credentials, query or fragment.'))
+    }
+    if (!name || new TextEncoder().encode(name).length>100) {
+      device.focus()
+      return toast(t('设备名称需为 1 至 100 字节。','Enter a device name of 1 to 100 bytes.'))
+    }
+    if (port.value && (!/^\d+$/.test(port.value) || Number(port.value)<1024 || Number(port.value)>65535)) {
+      advanced.open=true
+      port.focus()
+      return toast(t('端口范围为 1024 至 65535。','Choose a port from 1024 to 65535.'))
+    }
+    draft={server,name,port:port.value}
+    void syncAction('login',{server,name,port:Number(port.value)})
+  }
+  body.append(el('p','muted',t('连接桌面端使用的自建服务。授权后切到账号资料，本机主机和片段不会自动上传。',
+    'Connect to your desktop’s self-hosted server. Approval opens a separate library. Local hosts and snippets stay on this device.')),
+    form,el('p','muted',t('只登录可信服务。开启托管的服务器可解密同步的记录，包括密码和密钥。此安装会绑定首次登录的服务和账号。',
+    'Use a trusted server. Managed servers can decrypt synced records, including passwords and keys. This installation stays linked to the first server and account.')))
+  foot.append(submit)
+}
+
+function recovery() {
+  const {body,foot,close,dialog}=sheet(t('使用离线恢复码','Use recovery code'),'recovery-form')
+  const input=field('TF1-…','',64,'password')
+  body.append(el('p','muted',t('仅输入同一账号可信设备生成的恢复码。','Use a code from a trusted device on this account.')),input)
+  foot.append(button(t('恢复','Recover'),KeyRound,()=>{
+    const code=input.value.trim()
+    if (!/^TF1-[A-Za-z0-9_-]{43}$/.test(code)) return toast(t('恢复码格式错误','Invalid recovery code'))
+    input.value=''
+    close()
+    void syncAction('recover',{code})
+  },'primary'))
+  dialog.addEventListener('close',()=>{input.value=''})
+}
+
+function deviceRow(d:SyncDevice) {
+  const self=d.id===account?.deviceId
+  const row=el('div','sync-device',
+    el('strong','',d.name+(self?t(' · 本机',' · This device'):'')),
+    el('bdi','muted',[d.platform,d.version,d.id.slice(0,8)].filter(Boolean).join(' · ')),
+    el('small','muted',(d.revoked?t('已撤销','Revoked'):d.approved?t('已批准','Approved'):t('待批准','Pending'))+' · '+stamp(d.lastActive)))
+  if (self || d.revoked) return row
+  if (!d.approved && !account?.delegated && !account?.managed) {
+    row.append(el('code','fingerprint',d.pairing),button(t('核对并批准','Review & approve'),UserCheck,()=>{
+      const {body,foot,close}=sheet(t('核对新设备','Verify new device'),'approve-device')
+      const code=field(t('新设备上的 16 位配对码','16-character pairing code'),'',24)
+      body.append(el('strong','',d.name),el('p','muted',t('请从新设备读取完整配对码。批准后此设备可解密账号资料。','Read the full pairing code on the new device. Approval grants access to the decrypted account library.')),code)
+      foot.append(button(t('批准设备','Approve device'),ShieldCheck,()=>{
+        const pairing=code.value.trim().toUpperCase().replace(/[- ]/g,'')
+        if (pairing!==d.pairing || !/^[0-9A-F]{16}$/.test(pairing)) return toast(t('配对码不匹配','Pairing code does not match'))
+        close()
+        void syncAction('approve',{id:d.id,pairing})
+      },'primary'))
+    },'subtle'))
+  }
+  row.append(button(t('撤销设备','Revoke device'),Unplug,()=>{
+    confirmAction(t('撤销设备？','Revoke this device?'),d.name+' · '+d.id.slice(0,8)+'\n'+
+      t('此设备将无法再次注册。已下载的数据无法远程擦除。','It cannot register again. Data already downloaded cannot be erased remotely.'),
+      t('撤销','Revoke'),()=>void syncAction('revoke',{id:d.id}))
+  },'red'))
+  return row
+}
+
+function reviewVersions() {
+  const {body,close}=sheet(t('处理同步冲突','Review sync conflicts'),'sync-sheet sync-review')
+  const generation=account!.generation
+  const names:Record<string,string>={
+    host:t('主机','Host'),group:t('分组','Group'),snippet:t('片段','Snippet'),
+    identity:t('身份','Identity'),forward:t('转发','Forward'),pin:t('桌面信任记录','Desktop trust record'),
+  }
+  const version=(v:Version)=>v?[names[v.kind] ?? t('其他','Other'),v.label].filter(Boolean).join(' · '):t('已删除','Deleted')
+  body.append(el('p','muted',t('这里只显示记录类型和名称。先在桌面核对内容，再决定是否采用服务器版本。此操作不影响手机或平板单独核验的指纹。',
+    'Only types and names are shown. Review details on desktop before accepting the server version. This leaves mobile trust decisions unchanged.')))
+  for (const c of account?.review ?? []) {
+    const item=el('section','sync-device',el('code','',c.id.slice(0,8)),
+      el('p','',t('本机 · ','Device · ')+version(c.local)),
+      el('p','',t('服务器 · ','Server · ')+version(c.remote)))
+    item.append(button(t('采用服务器版本','Use server version'),null,()=>{
+      confirmAction(t('替换这一条记录？','Replace this record?'),
+        t('会丢弃此设备上这条记录的不同版本，无法撤销。','The differing version on this device will be discarded permanently.'),
+        t('替换','Replace'),()=>{close();void syncAction('acceptRemote',{id:c.id,generation})})
+    },'subtle'))
+    body.append(item)
+  }
+}
+
+function openSync() {
+  const {body,foot,dialog}=sheet(title(),'sync-sheet')
+  let devices=false
+  function render() {
+    if (!dialog.open) return
+    body.replaceChildren()
+    foot.replaceChildren()
+    if (syncing) {
+      body.append(el('div','working',el('span','spinner'),syncing==='login'?
+        t('请在浏览器完成登录后返回 TermFerry。','Finish signing in in your browser, then return to TermFerry.'):
+        t('正在更新账号资料…','Updating account…')))
+      foot.append(button(t('取消','Cancel'),null,stopSync,'subtle sync-stop'))
+      return
+    }
+    if (syncError) {
+      const alert=el('div','sync-error',icon(AlertCircle),el('p','',problem(syncError)))
+      alert.role='alert'
+      body.append(alert)
+    }
+    const a=account
+    if (!a) {
+      foot.append(button(t('重试','Retry'),RefreshCw,()=>void syncAction('status'),'primary'))
+      return
+    }
+    if (!a.loggedIn) return login(body,foot)
+    const summary=el('section','sync-summary',
+      el('span','sync-symbol',icon(a.approved?Cloud:Smartphone,25)),
+      el('div','lines',el('strong','',a.name),el('bdi','',a.server),
+        el('small','',a.managed?t('托管账号','Managed account'):t('设备配对','Device pairing'))))
+    const logout=button(t('退出登录','Sign out'),LogOut,()=>{
+      confirmAction(t('退出账号？','Sign out?'),
+        (a.pending?t('还有未上传的更改。','There are pending changes. '):'')+
+        t('将切回本机资料，加密缓存和账号绑定保留。重新登录原账号后可继续。','Returns to local records. The encrypted cache and account link remain. Sign back in with the same account to continue.'),
+        t('退出登录','Sign out'),()=>void syncAction('logout'))
+    },'red sync-logout')
+    const run=button(a.approved?t('立即同步','Sync now'):t('刷新授权','Refresh status'),RefreshCw,()=>{
+      devices=false
+      void syncAction('run')
+    },'primary sync-run')
+    body.append(summary)
+    if (!a.approved) {
+      const code=el('code','fingerprint sync-pairing',a.pairing || '')
+      body.append(el('h3','',t('等待设备批准','Waiting for device approval')),code,
+        el('p','muted',a.managed?
+          t('在网页的设备管理中核对配对码并授权，再重新登录。','Verify this code in web device management, authorize the device, then sign in again.'):
+          t('在已信任的设备上核对完整配对码并批准，再刷新授权。申请超过 15 分钟请重新登录。',
+            'Compare the full code on a trusted device and approve, then refresh. Sign in again if the request is over 15 minutes old.')),
+        button(t('重新登录','Sign in again'),null,()=>{body.replaceChildren();foot.replaceChildren();login(body,foot)},'subtle'),
+        button(t('使用恢复码','Use recovery code'),KeyRound,recovery,'subtle sync-recover'),logout)
+      foot.append(run)
+      return
+    }
+    if (devices) {
+      body.append(el('h3','',t('账号设备','Account devices')),...(a.devices ?? []).map(deviceRow))
+      foot.append(button(t('返回','Back'),null,()=>{devices=false;render()},'subtle'),
+        button(t('刷新','Refresh'),RefreshCw,()=>void syncAction('devices'),'primary'))
+      return
+    }
+    draft=undefined
+    const data=a.data!
+    const counts=el('div','sync-numbers')
+    for (const [label,value] of [[t('主机','Hosts'),data.hosts.length],[t('片段','Snippets'),data.snippets.length],
+      [t('待上传','Pending'),a.pending ?? 0]] as const) counts.append(el('div','',el('strong','',String(value)),el('small','',label)))
+    body.append(counts,el('div','sync-detail',el('strong','',status()),
+      el('p','muted',t('最近同步 · ','Last sync · ')+stamp(a.lastSync))))
+    if (a.conflicts) body.append(button(t('检查同步冲突 · ','Review conflicts · ')+a.conflicts,AlertCircle,reviewVersions,'sync-error sync-conflicts'))
+    if (a.skipped) body.append(el('p','muted',t('以下数量的主机或片段超出移动端支持范围，原记录已保留 · ',
+      'Unsupported hosts or snippets, kept unchanged · ')+a.skipped))
+    const switcher=el('div','segmented',
+      button(t('本机资料','Local'),HardDrive,()=>void syncAction('local'),'sync-local'),
+      button(t('账号资料','Account'),Cloud,()=>void syncAction('cloud'),'sync-cloud'))
+    switcher.children[Number(inCloud)].setAttribute('aria-pressed','true')
+    body.append(switcher,el('p','muted',inCloud?
+      t('前台自动同步。修改和删除会传到其他设备。收藏、指纹、会话历史和设备密钥只留在本机。','Syncs in the foreground. Edits and deletions reach other devices. Favorites, trust, session history and device keys stay here.'):
+      t('使用本机资料时暂停自动同步。','Automatic sync pauses while you use local records.')))
+    const tools=el('div','sync-tools')
+    if (inCloud && (local.hosts.length || local.snippets.length)) {
+      tools.append(button(t('从本机复制到账号','Copy local records to account'),CloudUpload,
+        ()=>copyLocal(local,()=>{render();void syncAction('run')}),'sync-copy-open'))
+    }
+    tools.append(button(t('管理设备','Manage devices'),Laptop,()=>{
+      devices=true
+      void syncAction('devices')
+    },'sync-devices'))
+    if (!a.delegated) tools.append(button(t('查看离线恢复码','View recovery code'),KeyRound,()=>{
+      void request('sync',{action:'recovery',language:zh?'zh':'en'}).catch(()=>toast(t('无法查看恢复码。','Recovery code unavailable.')))
+    },'sync-recovery'))
+    else tools.append(button(t('使用恢复码','Use recovery code'),KeyRound,recovery,'sync-recover'))
+    tools.append(logout)
+    body.append(tools)
+    foot.append(run)
+  }
+  refresh=render
+  dialog.addEventListener('close',()=>{
+    if (refresh===render) refresh=undefined
+    if (syncing==='login') stopSync()
+  })
+  if (!account && !syncing) void syncAction('status')
+  else render()
+}

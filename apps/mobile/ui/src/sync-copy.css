@@ -1,0 +1,5 @@
+.copy-controls,.copy-row{display:flex;align-items:center;gap:12px}
+.copy-controls{justify-content:space-between}
+.copy-row{min-height:50px;overflow-wrap:anywhere;border-top:1px solid var(--line);padding:8px 0}
+.copy-row>input[type=checkbox]{width:22px;height:22px;flex-shrink:0;margin:0;accent-color:var(--accent)}
+.copy-row bdi{white-space:pre-wrap;direction:ltr}

@@ -1,7 +1,7 @@
 import { Braces, Pencil, Plus, Search, Trash2 } from 'lucide'
 import { identifier } from './bridge'
 import { type Snippet, validCommand } from './model'
-import { prefs, edit } from './store'
+import { prefs, edit, inCloud } from './store'
 import { button, confirmAction, el, field, icon, sheet, t, toast } from './ui'
 import './snippets.css'
 
@@ -19,7 +19,7 @@ function editor(refresh:()=>void, existing?:Snippet) {
   command.setAttribute('autocorrect','off')
   const form=el('form','fields',el('label','',t('名称','Name'),name),
     el('label','',t('单行命令','Single-line command'),command),
-    el('p','muted',t('片段以明文保存在本机。请勿填写密码、密钥或令牌。',
+    el('p','muted',inCloud?t('此命令会同步到账号。请勿填写密码、密钥或令牌。','This command will sync. Omit passwords, keys and tokens.'):t('片段以明文保存在本机。请勿填写密码、密钥或令牌。',
       'Snippets are stored as plain text on this device. Omit passwords, keys and tokens.')))
   body.append(form)
   const save=button(t('保存','Save'),null,()=>form.requestSubmit(),'primary')
@@ -42,7 +42,8 @@ function editor(refresh:()=>void, existing?:Snippet) {
     if (ok) {close();refresh()}
   }
   if (existing) foot.append(button(t('删除片段','Delete snippet'),Trash2,()=>{
-    confirmAction(t('删除片段？','Delete snippet?'),existing.name,t('删除','Delete'),async()=>{
+    confirmAction(t('删除片段？','Delete snippet?'),existing.name+(inCloud?t(' · 将从所有同步设备移除。',' · Removes this snippet on all synced devices.'):''),
+        t('删除','Delete'),async()=>{
       if (await edit(p=>{p.snippets=p.snippets.filter(v=>v.id!==existing.id)})) {close();refresh()}
     })
   },'solo red push'))
