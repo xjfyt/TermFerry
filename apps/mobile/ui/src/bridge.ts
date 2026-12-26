@@ -6,7 +6,7 @@ export type Frame = FileResult
   | { id: string; type: 'output'; data: string }
   | { id: string; type: 'closed'; reason: string }
 
-interface Response { ok: boolean; value?: string | null; events?: Frame[]; error?: string }
+interface Response { ok: boolean; kind?: 'key' | 'password' | null; value?: string | null; events?: Frame[]; error?: string }
 declare global {
   interface Window {
     TermFerry?: { request(message: string): string }

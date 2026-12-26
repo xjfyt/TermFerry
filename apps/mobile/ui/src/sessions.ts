@@ -92,7 +92,7 @@ async function tick() {
         const s=sessions.find(s=>s.id===frame.id)
         if (s && s.state!=='closed') {
           if (frame.type==='output') writes.push(s.term.write(decode(frame.data)))
-          if (frame.type==='directory' || frame.type==='preview' || frame.type==='fileError') s.files.handle(frame)
+          if ('token' in frame) s.files.handle(frame)
           if (frame.type==='ready') s.connected()
           if (frame.type==='closed') s.finish(frame.reason)
         }

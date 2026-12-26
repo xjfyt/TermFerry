@@ -1,0 +1,28 @@
+.files .file-actions,.files .entry-row,.files .transfer-actions{
+  display:flex;align-items:center;gap:8px;min-width:0
+}
+.files .file-actions .quick{min-width:0;flex:1;padding-left:12px}
+.files .entry-row{gap:0;border-bottom:1px solid var(--line)}
+.files .entry-row .entry{flex:1;min-width:0;border-bottom:0}
+.files .entry-row button.download{color:var(--accent)}
+.files .transfer-target,.files .transfer-name,.files .transfer-status{
+  display:grid;gap:8px;grid-template-columns:minmax(0,1fr);overflow-wrap:anywhere
+}
+.files .transfer-name,.files .transfer-target,.files .transfer-status{margin-top:10px}
+.files .transfer-error{color:var(--red)}
+.files .transfer-error:empty{display:none}
+.files .transfer-note,.files .transfer-target bdi{color:var(--dim);font-size:14px}
+.files .transfer-target bdi{font-family:"Source Code Pro",monospace}
+.files .transfer-status progress{width:100%;height:12px;accent-color:var(--accent)}
+.files .transfer-status .cancel-transfer{justify-self:start;margin-top:8px}
+.files .transfer-actions{justify-content:flex-end;flex-wrap:wrap;padding-block:4px}
+.files .toast{background:#174542;color:var(--accent);border-color:#388677}
+@media(max-height:400px){
+  .files .transfer-target,.files .transfer-status,.files .transfer-name{margin-top:0;gap:4px}
+  .files .transfer-actions{position:sticky;bottom:0;background:var(--panel)}
+}
+@media(max-width:360px){
+  .files .file-actions .quick{gap:0;padding-left:8px}
+  .files .upload,.files .transfer-actions button{padding-inline:12px}
+  .files .entry-row .entry{gap:8px}
+}

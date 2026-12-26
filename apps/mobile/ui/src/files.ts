@@ -1,14 +1,26 @@
-import { ArrowUp, ChevronRight, File, FileText, Folder, House, RefreshCw, Search } from 'lucide'
+import { ArrowUp, ChevronRight, Download, File, FileText, Folder, House, RefreshCw, Search, Upload } from 'lucide'
 import { identifier, request } from './bridge'
-import { button, el, field, icon, sheet, t } from './ui'
+import { button, el, field, icon, sheet, t, toast } from './ui'
+import './files.css'
 
 type Entry = { name:string; kind:'dir'|'file'|'other'; size:number }
-type Result = { id:string; token:string } & (
+export type FileResult = { id:string; token:string } & (
   | { type:'directory'; path:string; entries:Entry[]; truncated:boolean }
   | { type:'preview'; path:string; text:string; truncated:boolean }
   | { type:'fileError'; reason:string }
+  | { type:'progress'|'transferred'; bytes:number; total:number }
 )
-export type FileResult=Result
+type NativeFile = { token:string; ok:boolean; name?:string; size?:number; error?:string }
+declare global {
+  interface Window { termferryFileResult?:(result:NativeFile)=>void }
+}
+
+// One native document picker and private staging slot across all sessions.
+// Only native code sees the local path. Match both the session and request
+// when an operation completes after the drawer has been closed or reopened.
+let current:Transfer|undefined
+window.termferryFileResult=result=>current?.picked(result)
+const limit=128*1024*1024
 
 function fileSize(n:number) {
   if (n<1024) return n+' B'
@@ -16,25 +28,216 @@ function fileSize(n:number) {
   return (n/(1024*1024)).toFixed(1)+' MiB'
 }
 
-// Never interpolate an entry into a shell command. Only a user-selected
-// regular file can be requested for display as plain text.
+function message(reason:string) {
+  switch (reason) {
+    case 'exists':return t('远端已存在同名文件，未覆盖。请换一个名称。','That name already exists. Nothing was overwritten. Choose another name.')
+    case 'limit':return t('单个文件不能超过 128 MiB。','Files must be 128 MiB or smaller.')
+    case 'storage':return t('本机文件操作失败，请检查权限和剩余空间。','Check device permissions and free space.')
+    case 'binary':return t('无法预览此文件。可返回目录后点下载图标。','No text preview. Return to the folder to download this file.')
+    case 'timeout':return t('文件操作超时，请重试。','File operation timed out. Try again.')
+    case 'unsupported':return t('服务器或文件类型不支持此操作。','The server or file type does not support this operation.')
+    case 'busy':return t('正在处理其他文件请求，请重试。','File request in progress. Try again.')
+    default:return t('文件操作失败。请检查路径和访问权限。','File operation failed. Check the path and permissions.')
+  }
+}
+
+function child(dir:string,name:string) { return (dir==='/'?'':dir)+'/'+name }
+
+class Transfer {
+  readonly token=identifier()
+  readonly id:string
+  private readonly dialog:HTMLDialogElement
+  private readonly body:HTMLElement
+  private readonly refresh:()=>void
+  private phase:'pick'|'confirm'|'copy'|'cancel'|'export'|'done'='pick'
+  private progress=el('progress')
+  private bytes=el('span','muted')
+  private name=''
+
+  constructor(id:string,dialog:HTMLDialogElement,body:HTMLElement,refresh:()=>void) {
+    this.id=id
+    this.dialog=dialog
+    this.body=body
+    this.refresh=refresh
+  }
+
+  private get active() { return this.dialog.open && current===this }
+  private get uploading() { return this.uploadTo!==undefined }
+  private uploadTo?:{dir:string; entries:Entry[]}
+
+  begin(dir:string,entries:Entry[],download?:Entry) {
+    if (current) return toast(message('busy'))
+    current=this
+    if (download) {
+      if (download.size>limit) return this.finish('limit')
+      this.copy(dir,download.name,download.size)
+    } else {
+      this.uploadTo={dir,entries}
+      this.wait(t('正在选择本机文件…','Selecting a file…'))
+      this.send('pickUpload')
+    }
+  }
+
+  private send(op:string,data:object={}) {
+    const phase=this.phase
+    void request(op,{token:this.token,...data}).catch(error=>{
+      // The user can close the panel before WKWebView returns a rejection.
+      // A rejected start will never have a terminal event from Rust.
+      if (!this.active) return this.release()
+      if (phase==='copy' && this.phase==='cancel') this.finish('cancelled')
+      else if (this.phase===phase) this.finish(error.message)
+    })
+  }
+
+  private wait(label:string) {
+    this.body.replaceChildren(el('div','working',el('span','spinner'),label))
+  }
+
+  picked(result:NativeFile) {
+    if (!this.active || result.token!==this.token || (this.phase!=='pick' && this.phase!=='export')) return
+    if (!result.ok) return this.finish(result.error || 'storage')
+    if (this.phase==='export') return this.finish()
+    const {name,size}=result
+    if (typeof name!=='string' || size===undefined || !Number.isSafeInteger(size) || size<0)
+      return this.finish('storage')
+    if (size>limit) return this.finish('limit')
+    this.phase='confirm'
+    const {dir,entries}=this.uploadTo!
+    const filename=field(t('输入文件名','Enter a filename'),name,255)
+    filename.className='upload-name'
+    const error=el('p','transfer-error')
+    error.role='alert'
+    const submit=button(t('确认上传','Upload'),Upload,()=>{
+      const dest=filename.value
+      if (!dest.trim() || dest==='.' || dest==='..' ||
+        /[\\/\x00-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]/u.test(dest) ||
+        new TextEncoder().encode(dest).length>255 || new TextEncoder().encode(child(dir,dest)).length>4096) {
+        error.textContent=t('请填写有效的文件名。','Enter a valid filename.')
+      } else if (entries.some(entry=>entry.name===dest)) error.textContent=message('exists')
+      else this.copy(dir,dest,size)
+    },'primary confirm-upload')
+    filename.oninput=()=>{error.textContent=''}
+    this.body.replaceChildren(
+      el('div','transfer-target',el('strong','',t('上传到','Upload to')),el('bdi','',dir)),
+      el('label','transfer-name',t('远端文件名','Remote filename')+' · '+fileSize(size),filename),
+      error,el('p','transfer-note',t('不会覆盖远端同名文件。','Existing files will not be overwritten.')),
+      el('div','transfer-actions',button(t('取消','Cancel'),null,()=>this.finish('cancelled'),'subtle cancel-transfer'),submit))
+  }
+
+  private copy(dir:string,name:string,size:number) {
+    this.phase='copy'
+    this.name=name
+    const label=this.uploading?t('正在上传','Uploading'):t('正在下载','Downloading')
+    this.progress.setAttribute('aria-label',label)
+    this.update(0,size)
+    const cancel=button(t('取消传输','Cancel transfer'),null,()=>this.cancel(),'subtle cancel-transfer')
+    this.body.replaceChildren(el('div','transfer-status',
+      el('strong','',label),el('bdi','',name),this.progress,this.bytes,
+      el('span','muted',t('关闭文件面板将取消传输。','Closing this panel cancels the transfer.')),cancel))
+    this.send(this.uploading?'upload':'download',{id:this.id,path:child(dir,name)})
+  }
+
+  private cancel() {
+    if (this.phase!=='copy') return
+    this.phase='cancel'
+    this.wait(t('正在取消…','Cancelling…'))
+    this.requestCancellation(2)
+  }
+
+  private requestCancellation(retries:number) {
+    if (this.phase!=='cancel') return
+    void request('cancel',{id:this.id,token:this.token}).catch(error=>{
+      if (this.phase!=='cancel') return
+      if (error.message==='closed') return this.active ? this.finish('cancelled') : this.release()
+      if (error.message==='busy' && retries>0) {
+        window.setTimeout(()=>this.requestCancellation(retries-1),150)
+        return
+      }
+      // A rejected cancellation does not prove the write has stopped.
+      if (!this.active) return
+      this.phase='copy'
+      this.body.replaceChildren(el('p','transfer-error',message('busy')),
+        button(t('重试取消','Retry cancellation'),null,()=>this.cancel(),'subtle cancel-transfer'))
+    })
+  }
+
+  private update(bytes:number,total:number) {
+    this.progress.max=Math.max(total,1)
+    this.progress.value=bytes
+    this.bytes.textContent=fileSize(bytes)+' / '+fileSize(total)
+  }
+
+  handle(frame:FileResult) {
+    if (frame.id!==this.id || frame.token!==this.token ||
+        (this.phase!=='copy' && this.phase!=='cancel')) return
+    if (!this.active) {
+      if (frame.type==='transferred' || frame.type==='fileError') this.release()
+      return
+    }
+    if (frame.type==='fileError') return this.finish(frame.reason)
+    if (frame.type==='progress') this.update(frame.bytes,frame.total)
+    if (frame.type!=='transferred') return
+    if (this.uploading) return this.finish()
+    if (this.phase==='cancel') return this.finish('cancelled')
+    this.phase='export'
+    this.wait(t('请选择保存位置…','Choose a save location…'))
+    this.send('exportDownload',{name:this.name})
+  }
+
+  private finish(reason?:string) {
+    if (!this.active) return
+    this.release()
+    if (reason && reason!=='cancelled') {
+      this.body.replaceChildren(el('p','transfer-error',message(reason)),
+        button(t('返回目录','Back to folder'),ArrowUp,this.refresh,'subtle back-files'))
+    } else {
+      this.refresh()
+      if (!reason) toast(this.uploading?t('上传完成','Upload complete'):t('已保存文件','File saved'))
+    }
+  }
+
+  dismiss(dialog:HTMLDialogElement) {
+    if (dialog!==this.dialog) return
+    // Keep the staged payload until Rust has acknowledged cancellation.
+    if (this.phase==='copy') this.cancel()
+    else if (this.phase!=='cancel') this.release()
+  }
+
+  release() {
+    if (current!==this) return
+    current=undefined
+    this.phase='done'
+    void request('discardFile',{token:this.token}).catch(()=>{})
+  }
+}
+
 export class Files {
   private dir='.'
   private token=''
-  private show?:(result:Result)=>void
+  private show?:(result:FileResult)=>void
   private dialog?:HTMLDialogElement
   private readonly id:string
 
   constructor(id:string) { this.id=id }
 
-  close() {
+  private dismiss() {
     this.token=''
     this.show=undefined
-    this.dialog?.close()
-    this.dialog=undefined
+    if (this.dialog) {
+      current?.dismiss(this.dialog)
+      this.dialog.close()
+      this.dialog=undefined
+    }
   }
 
-  handle(frame:Result) {
+  close() {
+    // Session teardown also stops Rust's jobs, so no more frames will arrive.
+    this.dismiss()
+    if (current?.id===this.id) current.release()
+  }
+
+  handle(frame:FileResult) {
+    if (current?.token===frame.token) return current.handle(frame)
     if (this.dialog?.open && this.token===frame.token && this.id===frame.id) {
       this.token=''
       this.show?.(frame)
@@ -43,10 +246,10 @@ export class Files {
 
   open(title:string) {
     if (this.dialog?.open) return
-    this.close() // Invalidate a prior dialog before its asynchronous close event.
+    this.dismiss()
     const {body,dialog}=sheet('SFTP · '+title,'files')
     this.dialog=dialog
-    dialog.onclose=()=>{ if (this.dialog===dialog) this.close() }
+    dialog.onclose=()=>{ if (this.dialog===dialog) this.dismiss() }
     const load=(path:string,preview=false)=>{
       if (this.token) return
       const token=this.token=identifier()
@@ -58,15 +261,10 @@ export class Files {
     }
     const home=()=>load('.')
     const refresh=()=>load(this.dir)
-    const here=()=>button(t('返回目录','Back to folder'),ArrowUp,refresh,'subtle')
+    const here=()=>button(t('返回目录','Back to folder'),ArrowUp,refresh,'subtle back-files')
     this.show=result=>{
       if (result.type==='fileError') {
-        const message=result.reason==='binary'?t('无法预览二进制文件或非 UTF-8 文本。','Preview requires a UTF-8 text file.'):
-          result.reason==='timeout'?t('读取超时','Request timed out'):
-          result.reason==='unsupported'?t('服务器或文件类型不支持此操作。','The server or file type does not support this operation.'):
-          result.reason==='busy'?t('正在处理其他文件请求，请重试。','File request in progress. Try again.'):
-          t('无法读取。请检查文件类型或访问权限。','Check the file type and permissions.')
-        body.replaceChildren(el('p','muted',message),el('div','row',here(),
+        body.replaceChildren(el('p','transfer-error',message(result.reason)),el('div','row',here(),
           button(t('主目录','Home'),House,home,'subtle')))
         return
       }
@@ -76,7 +274,9 @@ export class Files {
         body.append(el('pre','file-preview',result.text || t('空文件','Empty file')))
         return
       }
+      if (result.type!=='directory') return
       this.dir=result.path
+      const transfer=(file?:Entry)=>new Transfer(this.id,dialog,body,refresh).begin(this.dir,result.entries,file)
       const parent=button(t('上级目录','Parent folder'),ArrowUp,()=>{
         load(this.dir.slice(0,this.dir.lastIndexOf('/')) || '/')
       },'solo')
@@ -91,24 +291,28 @@ export class Files {
         a.name.localeCompare(b.name))
       const render=()=>{
         entries.replaceChildren()
-        for (const {name,kind,size} of sorted) {
+        for (const file of sorted) {
+          const {name,kind,size}=file
           if (!name.toLowerCase().includes(input.value.trim().toLowerCase())) continue
           const folder=kind==='dir'
-          const path=(this.dir==='/'?'':this.dir)+'/'+name
-          const item=button('',null,()=>load(path,!folder),'entry')
+          const item=button('',null,()=>load(child(this.dir,name),!folder),'entry')
           item.disabled=kind==='other'
           item.append(icon(folder?Folder:kind==='file'?FileText:File),
             el('bdi','',name),folder?icon(ChevronRight):el('small','',kind==='file'?fileSize(size):'—'))
-          entries.append(item)
+          const row=el('div','entry-row',item)
+          if (kind==='file') row.append(button(t('下载','Download')+' '+name,Download,()=>transfer(file),'solo download'))
+          entries.append(row)
         }
         if (!entries.childElementCount) entries.append(el('p','muted',
           input.value?t('没有匹配项','No matches'):t('空目录','Empty directory')))
       }
       input.oninput=render
       render()
-      body.replaceChildren(heading,el('div','quick',icon(Search),input),entries,
+      const tools=el('div','file-actions',el('div','quick',icon(Search),input),
+        button(t('上传','Upload'),Upload,()=>transfer(),'primary upload'))
+      body.replaceChildren(heading,tools,entries,
         el('p','muted',result.truncated?t('仅显示部分目录项。','Only some entries are shown.'):
-          t('只读浏览 · 点按文件预览文本','Read-only · Tap a file to preview text')))
+          t('点按文件预览文本 · 单个文件最多传输 128 MiB','Tap to preview text · Transfer up to 128 MiB per file')))
     }
     refresh()
   }
