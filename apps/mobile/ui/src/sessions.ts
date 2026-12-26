@@ -1,9 +1,12 @@
-import { ArrowLeft, Braces, CircleStop, Ellipsis, Search, FolderOpen, PanelLeftClose, PanelLeftOpen, ShieldCheck, RotateCw, ZoomIn, ZoomOut } from 'lucide'
+import { ArrowLeft, Braces, CircleStop, Ellipsis, Search, FolderOpen, Network, PanelLeftClose, PanelLeftOpen, ShieldCheck, RotateCw, ZoomIn, ZoomOut } from 'lucide'
 import { chunks, decode, identifier, request, type Frame } from './bridge'
-import { type Host, endpoint } from './model'
+import { type Host, endpoint, pinKey } from './model'
 import { edit, prefs } from './store'
 import { button, confirmAction, el, icon, sheet, t, toast, zh } from './ui'
-import { type Login, promptLogin, saveAfterLogin } from './credentials'
+import { type Login, promptLogin, saveAfterLogin, sameLogin } from './credentials'
+import { Questions } from './challenge'
+import { jumpFor, promptJump, viaLabel } from './routes'
+import { Tunnels } from './tunnels'
 import { pickSnippet } from './snippets'
 import { Files } from './files'
 import { MobileTerminal } from './terminal'
@@ -20,6 +23,13 @@ let navigate:(page:'hosts'|'sessions'|'terminal')=>void
 export function initSessions(changed:typeof refresh, go:typeof navigate) {
   refresh=changed
   navigate=go
+  document.addEventListener('visibilitychange',()=>{
+    if (!document.hidden && sessions.length) {
+      active?.questions.show()
+      poll()
+    }
+  })
+  window.addEventListener('online',()=>{if (sessions.length) poll()})
 }
 
 export function choose(session?:Session) {
@@ -32,6 +42,7 @@ export function choose(session?:Session) {
   if (session) {
     navigate('terminal')
     toolbar(session)
+    session.questions.show()
   }
 }
 
@@ -61,18 +72,27 @@ function toolbar(s:Session) {
     item.disabled=s.state!=='live'
     return item
   }
+  function forwards(before?:()=>void) {
+    const action=button(t('端口转发','Port forwarding'),Network,()=>{
+      before?.()
+      if (s===active && s.state==='live') s.tunnels.open(s.title)
+    },before?'open-tunnels':'solo open-tunnels')
+    action.disabled=s.state!=='live'
+    return action
+  }
   function more() {
     const {body,close}=sheet(t('终端工具','Terminal tools'),'terminal-menu')
     const value=el('span','',String(s.font))
     const step=(delta:number)=>{zoom(delta);value.textContent=String(s.font)}
-    body.append(snippets(close),el('div','pref',t('终端字号','Font size'),el('div','stepper',
+    body.append(snippets(close),forwards(close),el('div','pref',t('终端字号','Font size'),el('div','stepper',
       button(t('缩小','Zoom out'),ZoomOut,()=>step(-1),'solo'),value,
       button(t('放大','Zoom in'),ZoomIn,()=>step(1),'solo'))))
   }
+  header.classList.toggle('forwarding',s.tunnels.count>0)
   header.replaceChildren(
     button(t('全部会话','All sessions'),ArrowLeft,()=>navigate('sessions'),'solo back'),toggle,
     el('span','dot '+s.state),el('strong','cut',s.title), el('span','remote cut',s.destination),
-    find,files,snippets(),
+    find,files,snippets(),forwards(),
     button(t('缩小','Zoom out'),ZoomOut,()=>zoom(-1),'solo zoom'),
     button(t('放大','Zoom in'),ZoomIn,()=>zoom(1),'solo zoom'),
     button(t('终端工具','Terminal tools'),Ellipsis,more,'solo more-tools'),
@@ -81,6 +101,8 @@ function toolbar(s:Session) {
 
 function reason(code:string) {
   switch (code) {
+    case 'route': return t('跳板机不可用，请先重新连接跳板机。','Jump host unavailable. Reconnect to the jump host first.')
+    case 'cancelled': return t('认证已取消','Sign-in cancelled')
     case 'closed': return t('会话已结束','Session ended')
     case 'vault': return t('已保存的凭据不可用，请重连并手动输入。','Saved login unavailable. Retry with a password or key.')
     case 'auth': return t('登录失败，请检查用户名和认证信息','Login failed. Check your username and credentials.')
@@ -120,6 +142,17 @@ async function tick() {
         if (s && s.state!=='closed') {
           if (frame.type==='output') writes.push(s.term.write(decode(frame.data)))
           if ('token' in frame) s.files.handle(frame)
+          if ('rule' in frame) {
+            s.tunnels.handle(frame)
+            if (s===active) toolbar(s)
+            refresh()
+          }
+          if (frame.type==='challenge' && s.state==='opening') {
+            s.questions.ask(frame)
+            s.status.replaceChildren(button(t('回答登录问题','Answer prompts'),ShieldCheck,()=>s.questions.show(),'primary'))
+            if (s===active) s.questions.show()
+            refresh()
+          }
           if (frame.type==='ready') s.connected()
           if (frame.type==='closed') s.finish(frame.reason)
         }
@@ -139,7 +172,10 @@ async function tick() {
 export class Session {
   readonly id=identifier()
   readonly files=new Files(this.id)
+  readonly tunnels=new Tunnels(this.id)
+  readonly questions:Questions
   readonly host:Host
+  readonly fromProfile:boolean
   readonly title:string
   readonly destination:string
   readonly panel=el('div','session-pane')
@@ -149,11 +185,20 @@ export class Session {
   font=prefs.font
   private saveCredential?: ()=>Promise<void>
 
-  constructor(host:Host, fingerprint:string, login:Login) {
+  constructor(host:Host, readonly fingerprint:string, login:Login, readonly via?:string,
+              private afterConnect?:(session:Session)=>void) {
     this.host=host
-    if (!login.saved && login.remember) this.saveCredential=saveAfterLogin(host,fingerprint,login.secret)
+    this.fromProfile=prefs.hosts.some(h=>h.id===host.id)
+    if (login.mode==='manual' && login.remember) this.saveCredential=saveAfterLogin(host,fingerprint,login.secret)
     this.title=host.label || host.host
-    this.destination=host.username+'@'+endpoint(host)
+    const jump=jumpFor(host)
+    const address=host.username+'@'+endpoint(host)
+    this.destination=jump?viaLabel(address,jump):address
+    this.questions=new Questions(this.destination,()=>{
+      if (this.state!=='opening') return
+      void request('close',{id:this.id}).catch(()=>{})
+      this.finish('cancelled')
+    })
     this.status.append(el('span','spinner'),t('正在连接…','Connecting…'))
     this.panel.append(this.status)
     // Mount in the final layout before xterm measures the initial PTY.
@@ -173,12 +218,14 @@ export class Session {
     if (this.state!=='opening') return
     const {host,port,username}=this.host
     this.term.fitNow()
-    const usingVault=login.saved
-    const auth=login.saved?{slot:this.host.id}:login.secret
-    void request(login.saved?'connectSaved':'connect',{id:this.id,host,port,username,
+    const op=login.mode==='saved'?'connectSaved':login.mode==='identity'?'connectIdentity':'connect'
+    const auth=login.mode==='saved'?{slot:this.host.id}:login.mode==='interactive'?{interactive:true}:
+      login.mode==='identity'?{keyId:login.keyId}:login.secret
+    if (this.host.jumpId && !this.via) return this.finish('route')
+    void request(op,{id:this.id,host,port,username,via:this.via,
       fingerprint,...auth,...this.term.size()}).then(poll).catch(error=>{
         if (this.state!=='opening') return
-        this.finish(usingVault?'vault':error.message==='busy'?'busy':'network')
+        this.finish(error.message==='route'?'route':error.message==='busy'?'busy':op==='connect'?'network':'vault')
       })
   }
 
@@ -198,6 +245,14 @@ export class Session {
 
   connected() {
     this.state='live'
+    this.questions.clear()
+    // Store identifiers only. Process eviction never replays commands or signs in.
+    if (prefs.hosts.some(h=>sameLogin(h,this.host))) {
+      void edit(p=>{
+        if (p.hosts.some(h=>sameLogin(h,this.host)))
+          p.resume=[this.host.id,...p.resume.filter(id=>id!==this.host.id)].slice(0,8)
+      })
+    }
     void this.saveCredential?.()
     this.saveCredential=undefined
     this.status.hidden=true
@@ -205,6 +260,9 @@ export class Session {
     this.resize(cols,rows)
     if (this===active) toolbar(this)
     refresh()
+    const next=this.afterConnect
+    this.afterConnect=undefined
+    if (next && this===active && !document.hidden && !document.querySelector('dialog[open]')) next(this)
   }
 
   fail() {
@@ -214,7 +272,10 @@ export class Session {
   }
 
   finish(code:string) {
+    this.questions.clear()
+    this.tunnels.close()
     this.files.close()
+    this.afterConnect=undefined
     this.saveCredential=undefined
     this.state='closed'
     this.term.readOnly()
@@ -227,19 +288,29 @@ export class Session {
   }
 
   close() {
+    if (sessions.some(s=>s.via===this.id && s.state!=='closed'))
+      return toast(t('请先关闭通过此跳板机连接的会话。','Close sessions using this jump host first.'))
     if (this.state!=='live') return this.remove()
-    confirmAction(t('断开 SSH 会话？','Disconnect SSH session?'),this.destination,
+    const info=this.destination+(this.tunnels.count?t(' · 将一并停止端口转发。',' · Port forwarding will also stop.'):'')
+    confirmAction(t('断开 SSH 会话？','Disconnect SSH session?'),info,
       t('断开','Disconnect'),()=>this.remove())
   }
 
-  remove() {
+  remove(retrying=false) {
     const index=sessions.indexOf(this)
     if (index<0) return
     if (this.state!=='closed') void request('close',{id:this.id}).catch(()=>{})
+    this.questions.clear()
+    this.tunnels.close()
     this.files.close()
+    this.afterConnect=undefined
     this.saveCredential=undefined
     this.state='closed'
     sessions.splice(index,1)
+    if (!retrying && !sessions.some(s=>s.host.id===this.host.id) && prefs.hosts.some(h=>h.id===this.host.id)) {
+      // Queue after the ready edit, even if it is still writing to disk.
+      void edit(p=>{p.resume=p.resume.filter(id=>id!==this.host.id)}).then(refresh)
+    }
     this.term.dispose()
     this.panel.remove()
     if (this===active) {
@@ -252,8 +323,30 @@ export class Session {
 
 export function connect(host:Host, previous?:Session) {
   if (pendingProbe) return
-  if (!previous && sessions.length>=8) return toast(t('最多打开 8 个会话，请先关闭不需要的会话。','Close a session before opening another. The limit is eight.'))
-  const addr=endpoint(host)
+  if (previous?.fromProfile) {
+    // A stale tab must never silently bypass a jump host added after login.
+    const current=prefs.hosts.find(h=>h.id===host.id)
+    if (!current || current.host!==host.host || current.port!==host.port || current.jumpId!==host.jumpId)
+      return toast(t('主机或跳板机资料已更改，请从主机列表重新连接。','Connection details changed. Reconnect from Hosts.'))
+  }
+  const jump=jumpFor(host)
+  if (host.jumpId && !jump) return toast(reason('route'))
+  const via=jump && sessions.find(s=>s.state==='live' && sameLogin(s.host,jump) &&
+    prefs.pins[pinKey(jump)]===s.fingerprint)
+  const required=(previous?0:1)+(jump && !via?1:0)
+  if (sessions.length+required>8) return toast(t('最多打开 8 个会话，请先关闭不需要的会话。','Close a session before opening another. The limit is eight.'))
+  if (jump && !via) return promptJump(host,jump,()=>begin(jump,undefined,undefined,session=>{
+    if (sameLogin(session.host,jump)) begin(host,previous,session)
+    else toast(t('跳板机用户名已更改，请重新选择目标。','Jump username changed. Select the target again.'))
+  }))
+  begin(host,previous,via)
+}
+
+function begin(host:Host,previous?:Session,via?:Session,afterConnect?:(s:Session)=>void) {
+  if (pendingProbe) return
+  if (host.jumpId && (via?.state!=='live' || via.host.id!==host.jumpId)) return toast(reason('route'))
+  const addr=via?viaLabel(endpoint(host),via.host):endpoint(host)
+  const key=pinKey(host)
   const {dialog,body,foot,close}=sheet(host.label || host.host,'auth')
   const id=identifier()
   body.append(el('bdi','endpoint',addr),el('div','working',el('span','spinner'),
@@ -280,11 +373,12 @@ export function connect(host:Host, previous?:Session) {
     if (!dialog.open) return
     if (frame.type!=='fingerprint') return failed(frame.type==='closed'?frame.reason:'network')
     const fp=frame.fingerprint
-    const pin=prefs.pins[addr]
+    const pin=prefs.pins[key]
     if (pin && pin!==fp) return failed('changed')
-    const login=()=>void promptLogin({dialog,body,foot,cancel,host,fingerprint:fp,start:(target,choice)=>{
-      previous?.remove()
-      new Session(target,fp,choice)
+    const login=()=>void promptLogin({dialog,body,foot,cancel,host,route:addr,fingerprint:fp,start:(target,choice)=>{
+      if (via && via.state!=='live') return toast(reason('route'))
+      previous?.remove(true)
+      new Session(target,fp,choice,via?.id,afterConnect)
     }})
     if (pin) return login()
     body.replaceChildren(el('bdi','endpoint',addr),el('h3','row',icon(ShieldCheck),t('首次连接，核对指纹','Verify this host key')),
@@ -292,7 +386,7 @@ export function connect(host:Host, previous?:Session) {
     const remember=button(t('信任并保存','Trust and save'),null,async()=>{
       remember.disabled=true
       once.disabled=true
-      const saved=await edit(p=>{ p.pins[addr]=fp })
+      const saved=await edit(p=>{ p.pins[key]=fp })
       remember.disabled=false
       once.disabled=false
       if (saved) login()
@@ -301,6 +395,6 @@ export function connect(host:Host, previous?:Session) {
     foot.replaceChildren(cancel,once,remember)
   }
   pendingProbe={id,done}
-  void request('probe',{id,host:host.host,port:host.port}).then(poll)
-    .catch(()=>done({type:'closed',id,reason:'network'}))
+  void request('probe',{id,host:host.host,port:host.port,via:via?.id}).then(poll)
+    .catch(error=>done({type:'closed',id,reason:error.message==='route'?'route':'network'}))
 }

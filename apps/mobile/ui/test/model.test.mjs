@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { defaults,endpoint,matchHost,parseTarget,profile } from '../src/model.ts'
+import { defaults,endpoint,matchHost,parseTarget,profile,pinKey,splitPin } from '../src/model.ts'
 import { chunks,decode } from '../src/bridge.ts'
 
 test('quick connect accepts user, DNS names and bracketed IPv6', () => {
@@ -39,4 +39,23 @@ test('v1 profiles keep existing hosts and accept only single line command snippe
   for (const command of ['','  ','a\r','echo\nls','a\x1b','\x03','\t','\u009b','\u2028','\u2029','\u202e','a'.repeat(4097)]) {
     assert.throws(()=>restore({...sample,command}))
   }
+})
+
+test('recovery stores only saved host IDs and jump trust is separate from a direct connection',()=>{
+  const a={id:'a'.repeat(32),label:'jump',group:'',username:'demo',host:'jump.example',port:22,favorite:false}
+  const b={...a,id:'b'.repeat(32),host:'target.example',jumpId:a.id}
+  const p={...defaults(),hosts:[a,b],resume:[b.id,a.id]}
+  assert.notEqual(pinKey(b),endpoint(b))
+  assert.deepEqual(splitPin(pinKey(b)),{jumpId:a.id,addr:endpoint(b)})
+  p.pins[pinKey(b)]='SHA256:'+'A'.repeat(43)
+  p.pins[endpoint(b)]='SHA256:'+'B'.repeat(43)
+  assert.deepEqual(profile(p),p)
+  for (const resume of [['unknown'],[a.id,a.id],[{id:a.id}],null]) assert.throws(()=>profile({...p,resume}))
+  const {resume,...legacy}=p
+  assert.deepEqual(profile(legacy).resume,[])
+  for (const jumpId of [b.id,'c'.repeat(32),'',false,null]) {
+    assert.throws(()=>profile({...p,hosts:[a,{...b,jumpId}]}))
+  }
+  assert.throws(()=>profile({...p,hosts:[{...a,jumpId:b.id},b]}))
+  assert.throws(()=>profile({...defaults(),pins:p.pins}))
 })

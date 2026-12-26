@@ -1,20 +1,22 @@
 import { request } from './bridge'
-import { type Host, endpoint } from './model'
+import { type Host, endpoint, pinKey } from './model'
+import { identities } from './identities'
 import { prefs } from './store'
 import { button, confirmAction, el, field, icon, t, toast } from './ui'
-import { KeyRound, LockKeyhole, ShieldCheck, ShieldX } from 'lucide'
+import { MessageSquareLock, KeyRound, LockKeyhole, ShieldCheck, ShieldX } from 'lucide'
 
 type Secret = { password:string } | { privateKey:string; passphrase?:string }
-export type Login = { saved:true } | { saved:false; secret:Secret; remember:boolean }
+export type Login = { mode:'saved' } | { mode:'interactive' } | { mode:'identity'; keyId:string }
+  | { mode:'manual'; secret:Secret; remember:boolean }
 type StoredKind='password'|'key'
 const generation=new Map<string,number>()
 
 export function sameLogin(a:Host,b:Host) {
-  return a.id===b.id && a.host===b.host && a.port===b.port && a.username===b.username
+  return a.id===b.id && a.jumpId===b.jumpId && a.host===b.host && a.port===b.port && a.username===b.username
 }
 
 function eligible(host:Host,fingerprint:string) {
-  return prefs.pins[endpoint(host)]===fingerprint && prefs.hosts.some(h=>sameLogin(host,h))
+  return prefs.pins[pinKey(host)]===fingerprint && prefs.hosts.some(h=>sameLogin(host,h))
 }
 
 export async function storedKind(slot:string):Promise<StoredKind|null> {
@@ -55,11 +57,12 @@ interface Prompt {
   foot:HTMLElement
   cancel:HTMLButtonElement
   host:Host
+  route?:string
   fingerprint:string
   start:(host:Host,login:Login)=>void
 }
 
-export async function promptLogin({dialog,body,foot,cancel,host,fingerprint,start}:Prompt) {
+export async function promptLogin({dialog,body,foot,cancel,host,route,fingerprint,start}:Prompt) {
   if (!dialog.open) return
   const canStore=eligible(host,fingerprint) && /^[0-9a-f]{32}$/.test(host.id)
   let stored:StoredKind|null=null
@@ -69,6 +72,26 @@ export async function promptLogin({dialog,body,foot,cancel,host,fingerprint,star
     foot.replaceChildren(cancel)
     try { stored=await storedKind(host.id) } catch { unavailable=true }
     if (!dialog.open) return
+  }
+  const select=el('select','identity-select')
+  select.append(new Option(t('手动输入私钥','Enter key manually'),''))
+  const manual=el('div','fields')
+  const identityInfo=el('code','fingerprint')
+  const source=el('label','',t('密钥来源','Key source'),select)
+  source.hidden=true
+  const publicInfo=new Map<string,string>()
+  let listed=false
+  function listKeys() {
+    if (listed) return
+    listed=true
+    void identities().then(keys=>{
+      if (!dialog.open || !keys.length) return
+      for (const item of keys) {
+        select.append(new Option(item.name+' · '+item.fingerprint.slice(7,15),item.keyId))
+        publicInfo.set(item.keyId,item.fingerprint)
+      }
+      source.hidden=false
+    }).catch(()=>{listed=false; toast(t('无法读取本机密钥，可以手动输入。','Cannot list device keys. Enter a key manually.'))})
   }
   const name=field(t('用户名','Username'),host.username,128)
   const password=field(t('输入密码','Enter password'),'',8192,'password')
@@ -89,18 +112,24 @@ export async function promptLogin({dialog,body,foot,cancel,host,fingerprint,star
   const actions=el('div','segmented')
   const savedBtn=button(t('已保存','Saved'),ShieldCheck,()=>mode('saved'))
   const pwdBtn=button(t('密码','Password'),LockKeyhole,()=>mode('password'))
+  const interactive=button(t('交互','Interactive'),MessageSquareLock,()=>mode('interactive'),'interactive')
   const keyBtn=button(t('私钥','Key'),KeyRound,()=>mode('key'))
   if (stored) actions.append(savedBtn)
-  actions.append(pwdBtn,keyBtn)
+  actions.append(pwdBtn,interactive,keyBtn)
+  manual.append(el('label','',t('私钥内容','Private key'),key),el('label','',t('密钥口令','Passphrase'),pass))
   const submit=button(t('连接','Connect'),null,()=>form.requestSubmit(),'primary')
-  let choice:'password'|'key'|'saved'
+  let choice:'password'|'key'|'saved'|'interactive'
   function update() {
-    const visible=canStore && !unavailable && choice!=='saved' && name.value.trim()===host.username
+    const fromList=choice==='key' && !!select.value
+    manual.hidden=fromList
+    identityInfo.hidden=!fromList
+    identityInfo.textContent=publicInfo.get(select.value) ?? ''
+    const visible=canStore && !unavailable && (choice==='password' || (choice==='key' && !fromList)) && name.value.trim()===host.username
     option.hidden=!visible
     if (!visible) remember.checked=false
     rememberText.textContent=stored?t('登录成功后替换本机凭据','Replace saved login after sign-in'):
       t('登录成功后在本机保存','Save on this device after sign-in')
-    note.hidden=choice==='saved'
+    note.hidden=choice==='saved' || choice==='interactive' || fromList
     if (unavailable) note.textContent=t('本机凭据暂不可用。可以仅登录本次。','Saved login unavailable. You can sign in just this once.')
     else if (visible && remember.checked) note.textContent=choice==='key'?
       t('设备将保护这份私钥和口令。仅用于这台主机和当前用户名。','The protected key and passphrase are tied to this host and username.'):
@@ -111,6 +140,7 @@ export async function promptLogin({dialog,body,foot,cancel,host,fingerprint,star
     else note.textContent=t('仅本次登录。保存主机并信任指纹后，可记住该主机用户名的凭据。',
       'One-time login. To remember credentials, use the saved username and trust the host key.')
   }
+  select.onchange=update
   name.oninput=update
   remember.onchange=update
   function mode(next:typeof choice) {
@@ -120,14 +150,17 @@ export async function promptLogin({dialog,body,foot,cancel,host,fingerprint,star
     if (name.readOnly) name.value=host.username
     savedBtn.setAttribute('aria-pressed',String(choice==='saved'))
     pwdBtn.setAttribute('aria-pressed',String(choice==='password'))
+    interactive.setAttribute('aria-pressed',String(choice==='interactive'))
     keyBtn.setAttribute('aria-pressed',String(choice==='key'))
     if (choice==='saved') {
       fields.replaceChildren(el('div','saved-hint',icon(ShieldCheck,23),
         el('span','',stored==='key'?t('使用本机保存的私钥','Use the key saved on this device'):
           t('使用本机保存的密码','Use the password saved on this device'))))
     } else if (choice==='key') {
-      fields.replaceChildren(el('label','',t('私钥内容','Private key'),key),
-        el('label','',t('密钥口令','Passphrase'),pass))
+      fields.replaceChildren(source,identityInfo,manual)
+      listKeys()
+    } else if (choice==='interactive') {
+      fields.replaceChildren(el('p','muted',t('连接后按服务器提示输入密码、验证码等。回答仅用于本次认证。','Follow server prompts for passwords or codes. Answers are used for this sign-in only.')))
     } else fields.replaceChildren(el('label','',t('密码','Password'),password))
     update()
   }
@@ -143,15 +176,17 @@ export async function promptLogin({dialog,body,foot,cancel,host,fingerprint,star
     if (!dialog.open || submit.disabled) return
     const username=name.value.trim()
     if (!username) return name.focus()
-    if (choice==='key' && !key.value.trim()) return key.focus()
+    if (choice==='key' && !select.value && !key.value.trim()) return key.focus()
     if (choice==='password' && !password.value) return password.focus()
     const target={...host,username}
     if (choice==='saved' && !eligible(target,fingerprint)) {
       mode('password')
       return toast(t('主机资料已变化，请重新输入。','Host details changed. Enter your credentials again.'))
     }
-    const login:Login=choice==='saved'?{saved:true}:{
-      saved:false,remember:remember.checked && eligible(target,fingerprint),
+    const login:Login=choice==='saved'?{mode:'saved'}:
+      choice==='interactive'?{mode:'interactive'}:
+      choice==='key' && select.value?{mode:'identity',keyId:select.value}:{
+      mode:'manual',remember:remember.checked && eligible(target,fingerprint),
       secret:choice==='key'?{privateKey:key.value,passphrase:pass.value || undefined}:{password:password.value}
     }
     submit.disabled=true
@@ -159,7 +194,7 @@ export async function promptLogin({dialog,body,foot,cancel,host,fingerprint,star
     dialog.close()
     start(target,login)
   }
-  body.replaceChildren(el('bdi','endpoint',endpoint(host)),form)
+  body.replaceChildren(el('bdi','endpoint',route || endpoint(host)),form)
   foot.replaceChildren(cancel,submit)
   body.scrollTop=0
 }

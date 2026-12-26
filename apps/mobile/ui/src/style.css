@@ -331,3 +331,37 @@ dialog.files .sheet-body{min-height:0;flex:1;gap:10px;padding:8px 15px 14px}
 @media(max-height:330px) and (min-width:600px){
   .nav button{min-height:50px;gap:1px;padding-block:3px}
 }
+.main .session-list .resume-title,.resume-title{
+  font-size:14px;grid-column:1/-1;color:var(--dim);font-weight:550;padding:12px 8px 4px
+}
+.resume-link svg,.lines .route-hint{color:var(--accent)}
+.fields .jump-host,.fields .identity-select{width:100%;max-width:100%;height:48px;color:var(--ink)}
+.fields label:has(select){grid-template-columns:minmax(0,1fr)}
+.remote-question{white-space:pre-wrap;overflow-wrap:anywhere;unicode-bidi:plaintext}
+.challenge .endpoint{color:var(--accent)}
+.challenge .fields{padding:12px;border-radius:12px;border:1px solid var(--line);background:var(--nav)}
+.challenge .fields input{background:var(--panel)}
+.auth .segmented button{font-size:14px}
+.auth .segmented:has(button:nth-child(4)) svg{display:none}
+@media(max-width:439px){
+  .auth .segmented button{font-size:clamp(12px,3.6vw,14px)}
+  .auth .segmented svg{display:none}
+  .nav{padding-inline:5px;gap:2px}
+}
+@media(max-width:959px){
+  .term-head .open-tunnels{display:none}
+}
+.terminal-menu .open-tunnels{justify-content:flex-start;padding:0}
+.term-head .opening + strong{color:var(--dim)}
+@media(max-height:300px) and (min-width:600px){
+  .nav{gap:0;padding-block:2px}
+  .nav button{min-height:46px;font-size:11px;padding-block:1px}
+  .nav svg{width:20px;height:20px}
+}
+
+.recover-count{background:#35516d;color:#e1eeff}
+.quick-route .route-hint{overflow-wrap:anywhere;unicode-bidi:plaintext}
+.term-head.forwarding .open-tunnels,.term-head.forwarding .more-tools{position:relative;color:var(--accent)}
+.term-head.forwarding .open-tunnels:after,.term-head.forwarding .more-tools:after{
+  content:"";position:absolute;top:6px;right:6px;width:6px;height:6px;border-radius:50%;background:var(--accent)
+}

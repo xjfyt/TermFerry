@@ -5,6 +5,7 @@ export interface Host extends Endpoint {
   username: string
   group: string
   favorite: boolean
+  jumpId?: string
 }
 export interface Snippet {
   id: string
@@ -14,6 +15,7 @@ export interface Snippet {
 export interface Profile {
   version: 1
   hosts: Host[]
+  resume: string[]
   snippets: Snippet[]
   pins: Record<string, string>
   font: number
@@ -21,11 +23,22 @@ export interface Profile {
 }
 
 export function defaults(): Profile {
-  return { version: 1, hosts: [], snippets: [], pins: {}, font: 14, language: 'system' }
+  return { version: 1, hosts: [], resume: [], snippets: [], pins: {}, font: 14, language: 'system' }
 }
 
 export function endpoint({host, port}: Endpoint) {
   return (host.includes(':') ? '[' + host + ']' : host) + ':' + port
+}
+
+// Private DNS names can identify different servers behind different gateways.
+// Never share their trust records with direct connections or other jump hosts.
+export function pinKey(host:Host) {
+  return (host.jumpId ? 'via/'+host.jumpId+'/' : '')+endpoint(host)
+}
+
+export function splitPin(key:string) {
+  const parts=/^via\/([a-f0-9]{32})\/(.+)$/.exec(key)
+  return {jumpId:parts?.[1],addr:parts?.[2] ?? key}
 }
 
 const clean = (value: unknown, max: number): value is string =>
@@ -73,19 +86,26 @@ export function profile(data: unknown): Profile {
     typeof p.pins !== 'object' || !Number.isInteger(p.font) || p.font < 10 || p.font > 28 ||
     !['en','zh','system'].includes(p.language)) throw Error('profile')
   const ids = new Set<string>()
-  const hosts = p.hosts.map(({id, host, port, username, label, group, favorite}) => {
+  const hosts:Host[] = p.hosts.map(({id, host, port, username, label, group, favorite, jumpId}) => {
     if (!clean(id,64) || !id || ids.has(id) || !clean(host,253) || !Number.isInteger(port) ||
       !clean(username,128) || !username.trim() || !clean(label,96) || !clean(group,64) ||
       typeof favorite !== 'boolean') throw Error('host')
     const parsed = parseTarget(endpoint({host,port}))
     if (!parsed || host !== parsed.host || port !== parsed.port) throw Error('endpoint')
+    if (jumpId!==undefined && (typeof jumpId!=='string' || !/^[a-f0-9]{32}$/.test(jumpId))) throw Error('jump')
     ids.add(id)
-    return {id,host,port,username,label,group,favorite}
+    return {id,host,port,username,label,group,favorite,...(jumpId?{jumpId}:{})}
   })
+  const direct=new Set(hosts.filter(h=>!h.jumpId).map(h=>h.id))
+  if (hosts.some(h=>h.jumpId && !direct.has(h.jumpId))) throw Error('jump')
+  const resume=p.resume===undefined ? [] : p.resume
+  if (!Array.isArray(resume) || resume.length>8 || resume.some(id=>!ids.has(id)) ||
+      new Set(resume).size!==resume.length) throw Error('resume')
   const pins: Record<string,string> = {}
   for (const [key,fp] of Object.entries(p.pins)) {
-    const parsed = parseTarget(key)
-    if (!parsed || endpoint(parsed) !== key || typeof fp !== 'string' || !/^SHA256:[\w+/]{43}$/.test(fp))
+    const {jumpId,addr}=splitPin(key)
+    const parsed = parseTarget(addr)
+    if ((jumpId && !direct.has(jumpId)) || !parsed || endpoint(parsed) !== addr || typeof fp !== 'string' || !/^SHA256:[\w+/]{43}$/.test(fp))
       throw Error('fingerprint')
     pins[key] = fp
   }
@@ -98,5 +118,5 @@ export function profile(data: unknown): Profile {
     seen.add(id)
     return {id,name,command}
   })
-  return {version:1, hosts, snippets, pins, font:p.font, language:p.language}
+  return {version:1, hosts, resume:[...resume], snippets, pins, font:p.font, language:p.language}
 }
