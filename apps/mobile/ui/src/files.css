@@ -14,7 +14,6 @@
 .files .transfer-note,.files .transfer-target bdi{color:var(--dim);font-size:14px}
 .files .transfer-target bdi{font-family:"Source Code Pro",monospace}
 .files .transfer-status progress{width:100%;height:12px;accent-color:var(--accent)}
-.files .transfer-status .cancel-transfer{justify-self:start;margin-top:8px}
 .files .transfer-actions{justify-content:flex-end;flex-wrap:wrap;padding-block:4px}
 .files .toast{background:#174542;color:var(--accent);border-color:#388677}
 @media(max-height:400px){
@@ -44,4 +43,22 @@
   .files .entry-row .entry svg:first-child{grid-row:1/3}
   .files .entry-row .entry small{grid-column:2;margin-left:0}
   .files .entry-row .entry svg:last-child{display:none}
+}
+.files button.batch-open,.files .batch-item.saved small{color:var(--accent)}
+.files .batch-entry[aria-checked=true]{background:var(--green)}
+.files .batch-entry[aria-checked=false] svg{color:var(--dim)}
+.files .batch-item{display:grid;gap:4px;padding:10px 8px;border-bottom:1px solid var(--line);overflow-wrap:anywhere}
+.files .batch-item.skipped small{color:var(--dim)}
+.files .batch-item.failed small{color:var(--red)}
+.files .batch-item bdi,.files .batch-export,.files .transfer-status bdi{white-space:pre-wrap;overflow-wrap:anywhere}
+.files .transfer-status bdi,.files .batch-export{max-height:4.5em;overflow:auto}
+.files .transfer-status .transfer-actions{justify-content:flex-start}
+@media(max-width:380px){
+  .files .batch-results + .transfer-actions{gap:4px}
+  .files .batch-results + .transfer-actions button{font-size:14px;padding-inline:8px;gap:4px}
+  .files .batch-results + .transfer-actions svg{display:none}
+}
+@media(max-height:350px){
+  .files .transfer-status bdi,.files .batch-export{max-height:1.6em}
+  .files .transfer-status .muted:nth-last-child(2){display:none}
 }

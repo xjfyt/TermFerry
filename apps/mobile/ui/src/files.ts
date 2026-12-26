@@ -1,9 +1,10 @@
 import { ArrowUp, ChevronRight, Download, Ellipsis, File, FileText, Folder, FolderPlus, House, Pencil, RefreshCw, Search, Trash2, Upload } from 'lucide'
 import { identifier, request } from './bridge'
 import { button, el, field, icon, sheet, t, toast } from './ui'
+import { batchButton, type QueueStep } from './download-queue'
+import { child, fileSize, limit, message, validName, type Entry } from './file-meta'
 import './files.css'
 
-type Entry = { name:string; kind:'dir'|'file'|'other'; size:number }
 export type FileResult = { id:string; token:string } & (
   | { type:'directory'; path:string; entries:Entry[]; truncated:boolean }
   | { type:'preview'; path:string; text:string; truncated:boolean }
@@ -21,35 +22,6 @@ declare global {
 // when an operation completes after the drawer has been closed or reopened.
 let current:Transfer|undefined
 window.termferryFileResult=result=>current?.picked(result)
-const limit=128*1024*1024
-
-function fileSize(n:number) {
-  if (n<1024) return n+' B'
-  if (n<1024*1024) return (n/1024).toFixed(1)+' KiB'
-  return (n/(1024*1024)).toFixed(1)+' MiB'
-}
-
-function message(reason:string) {
-  switch (reason) {
-    case 'exists':return t('远端已存在同名项，未覆盖。请换一个名称。','That name already exists. Nothing was overwritten. Choose another name.')
-    case 'limit':return t('单个文件不能超过 128 MiB。','Files must be 128 MiB or smaller.')
-    case 'storage':return t('本机文件操作失败，请检查权限和剩余空间。','Check device permissions and free space.')
-    case 'binary':return t('无法预览此文件。可返回目录后点下载图标。','No text preview. Return to the folder to download this file.')
-    case 'timeout':return t('文件操作超时，请重试。','File operation timed out. Try again.')
-    case 'unsupported':return t('服务器或文件类型不支持此操作。','The server or file type does not support this operation.')
-    case 'busy':return t('正在处理其他文件请求，请重试。','File request in progress. Try again.')
-    default:return t('文件操作失败。请检查路径和访问权限。','File operation failed. Check the path and permissions.')
-  }
-}
-
-function child(dir:string,name:string) { return (dir==='/'?'':dir)+'/'+name }
-
-function validName(dir:string,name:string) {
-  const utf8=new TextEncoder()
-  return !!name.trim() && name!=='.' && name!=='..' &&
-    !/[\\/\x00-\x1f\x7f-\x9f\u061c\u200e\u200f\u2028-\u202e\u2066-\u2069]/u.test(name) &&
-    utf8.encode(name).length<=255 && utf8.encode(child(dir,name)).length<=4096
-}
 
 type Change={action:'mkdir'|'rename'|'remove';path:string;kind:'dir'|'file';name?:string}
 
@@ -107,11 +79,12 @@ class Transfer {
   private readonly body:HTMLElement
   private readonly refresh:()=>void
   private phase:'pick'|'confirm'|'copy'|'cancel'|'export'|'done'='pick'
+  private cancelRequested=false
   private progress=el('progress')
   private bytes=el('span','muted')
   private name=''
 
-  constructor(id:string,dialog:HTMLDialogElement,body:HTMLElement,refresh:()=>void) {
+  constructor(id:string,dialog:HTMLDialogElement,body:HTMLElement,refresh:()=>void,private readonly batch?:QueueStep) {
     this.id=id
     this.dialog=dialog
     this.body=body
@@ -123,7 +96,13 @@ class Transfer {
   private uploadTo?:{dir:string; entries:Entry[]}
 
   begin(dir:string,entries:Entry[],download?:Entry) {
-    if (current) return toast(message('busy'))
+    if (current) {
+      if (this.batch) {
+        this.batch.stopped=true
+        return this.batch.complete('busy',true)
+      }
+      return toast(message('busy'))
+    }
     current=this
     if (download) {
       if (download.size>limit) return this.finish('limit')
@@ -185,15 +164,26 @@ class Transfer {
     const label=this.uploading?t('正在上传','Uploading'):t('正在下载','Downloading')
     this.progress.setAttribute('aria-label',label)
     this.update(0,size)
-    const cancel=button(t('取消传输','Cancel transfer'),null,()=>this.cancel(),'subtle cancel-transfer')
+    const batch=this.batch
+    const cancel=button(batch?t('跳过','Skip'):t('取消传输','Cancel transfer'),
+      null,()=>this.cancel(),'subtle cancel-transfer')
+    const controls=el('div','transfer-actions',cancel)
+    if (batch) controls.append(button(t('停止队列','Stop queue'),null,()=>{
+      batch.stopped=true
+      this.cancel()
+    },'red batch-stop'))
+    this.body.scrollTop=0
     this.body.replaceChildren(el('div','transfer-status',
-      el('strong','',label),el('bdi','',name),this.progress,this.bytes,
-      el('span','muted',t('关闭文件面板将取消传输。','Closing this panel cancels the transfer.')),cancel))
+      el('strong','',batch?label+' · '+batch.position:label),el('bdi','',name),this.progress,this.bytes,
+      el('span','muted',t('关闭文件面板将取消传输。','Closing this panel cancels the transfer.')),controls))
     this.send(this.uploading?'upload':'download',{id:this.id,path:child(dir,name)})
   }
 
   private cancel() {
     if (this.phase!=='copy') return
+    // If the cancellation request itself is rejected, the transfer may
+    // still finish before a retry. Do not show a save dialog after Skip.
+    this.cancelRequested=true
     this.phase='cancel'
     this.wait(t('正在取消…','Cancelling…'))
     this.requestCancellation(2)
@@ -203,7 +193,11 @@ class Transfer {
     if (this.phase!=='cancel') return
     void request('cancel',{id:this.id,token:this.token}).catch(error=>{
       if (this.phase!=='cancel') return
-      if (error.message==='closed') return this.active ? this.finish('cancelled') : this.release()
+      if (error.message==='closed') {
+        if (this.active) this.finish('cancelled')
+        else void this.release()
+        return
+      }
       if (error.message==='busy' && retries>0) {
         window.setTimeout(()=>this.requestCancellation(retries-1),150)
         return
@@ -233,15 +227,29 @@ class Transfer {
     if (frame.type==='progress') this.update(frame.bytes,frame.total)
     if (frame.type!=='transferred') return
     if (this.uploading) return this.finish()
-    if (this.phase==='cancel') return this.finish('cancelled')
+    if (this.cancelRequested) return this.finish('cancelled')
     this.phase='export'
     this.wait(t('请选择保存位置…','Choose a save location…'))
+    const batch=this.batch
+    if (batch) {
+      const stop=button(t('本项结束后停止','Stop after this file'),null,()=>{
+        batch.stopped=true
+        stop.disabled=true
+      },'subtle batch-stop')
+      this.body.append(el('bdi','batch-export',batch.position+' · '+this.name),stop)
+    }
     this.send('exportDownload',{name:this.name})
   }
 
   private finish(reason?:string) {
     if (!this.active) return
-    this.release()
+    const released=this.release()
+    if (this.batch) {
+      void released.then(ok=>{
+        if (this.dialog.open) this.batch?.complete(reason,ok)
+      })
+      return
+    }
     if (reason && reason!=='cancelled') {
       this.body.replaceChildren(el('p','transfer-error',message(reason)),
         button(t('返回目录','Back to folder'),ArrowUp,this.refresh,'subtle back-files'))
@@ -259,10 +267,10 @@ class Transfer {
   }
 
   release() {
-    if (current!==this) return
+    if (current!==this) return Promise.resolve(false)
     current=undefined
     this.phase='done'
-    void request('discardFile',{token:this.token}).catch(()=>{})
+    return request('discardFile',{token:this.token}).then(()=>true,()=>false)
   }
 }
 
@@ -362,6 +370,9 @@ export class Files {
       const entries=el('div','entries')
       const sorted=result.entries.sort((a,b)=>Number(b.kind==='dir')-Number(a.kind==='dir') ||
         a.name.localeCompare(b.name))
+      heading.append(batchButton(body,this.dir,sorted,input,(entry,step)=>{
+        new Transfer(this.id,dialog,body,refresh,step).begin(result.path,result.entries,entry)
+      },refresh))
       const render=()=>{
         entries.replaceChildren()
         for (const file of sorted) {
