@@ -1,0 +1,4 @@
+.build/
+xcuserdata/
+*.xcuserstate
+Assets.xcassets/AppIcon.appiconset/TermFerry.png

@@ -1,0 +1,121 @@
+// !$*UTF8*$!
+{
+    archiveVersion = 1;
+    classes = {};
+    objectVersion = 56;
+    objects = {
+
+/* Begin PBXBuildFile section */
+        000000000000000000000101 = {isa = PBXBuildFile; fileRef = 000000000000000000000001 /* TermFerry.swift */; };
+        000000000000000000000102 = {isa = PBXBuildFile; fileRef = 000000000000000000000002 /* Bridge.swift */; };
+        000000000000000000000103 = {isa = PBXBuildFile; fileRef = 000000000000000000000003 /* Assets.xcassets */; };
+        000000000000000000000104 = {isa = PBXBuildFile; fileRef = 000000000000000000000004 /* dist */; };
+        000000000000000000000105 = {isa = PBXBuildFile; fileRef = 000000000000000000000005 /* InfoPlist.strings */; };
+/* End PBXBuildFile section */
+
+/* Begin PBXFileReference section */
+        000000000000000000000001 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TermFerry.swift; sourceTree = "<group>"; };
+        000000000000000000000002 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Bridge.swift; sourceTree = "<group>"; };
+        000000000000000000000003 = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
+        000000000000000000000004 = {isa = PBXFileReference; lastKnownFileType = folder; name = dist; path = ../dist; sourceTree = "<group>"; };
+        000000000000000000000006 = {isa = PBXFileReference; lastKnownFileType = text.plist.strings; name = en; path = en.lproj/InfoPlist.strings; sourceTree = "<group>"; };
+        000000000000000000000007 = {isa = PBXFileReference; lastKnownFileType = text.plist.strings; name = "zh-Hans"; path = "zh-Hans.lproj/InfoPlist.strings"; sourceTree = "<group>"; };
+        000000000000000000000008 = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
+        000000000000000000000009 = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = TermFerry.h; sourceTree = "<group>"; };
+        000000000000000000000010 = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; path = Config.xcconfig; sourceTree = "<group>"; };
+        000000000000000000000011 = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = TermFerry.app; sourceTree = BUILT_PRODUCTS_DIR; };
+/* End PBXFileReference section */
+
+        000000000000000000000005 = {
+            isa = PBXVariantGroup;
+            children = (000000000000000000000006, 000000000000000000000007);
+            name = InfoPlist.strings;
+            sourceTree = "<group>";
+        };
+        000000000000000000000201 = {
+            isa = PBXGroup;
+            children = (
+                000000000000000000000001 /* TermFerry.swift */,
+                000000000000000000000002 /* Bridge.swift */,
+                000000000000000000000009 /* TermFerry.h */,
+                000000000000000000000003 /* Assets.xcassets */,
+                000000000000000000000004 /* dist */,
+                000000000000000000000005 /* InfoPlist.strings */,
+                000000000000000000000008 /* Info.plist */,
+                000000000000000000000010 /* Config.xcconfig */,
+                000000000000000000000202 /* Products */,
+            );
+            sourceTree = "<group>";
+        };
+        000000000000000000000202 = {
+            isa = PBXGroup;
+            children = (000000000000000000000011);
+            name = Products;
+            sourceTree = "<group>";
+        };
+        000000000000000000000301 = {
+            isa = PBXSourcesBuildPhase;
+            buildActionMask = 2147483647;
+            files = (000000000000000000000101, 000000000000000000000102);
+            runOnlyForDeploymentPostprocessing = 0;
+        };
+        000000000000000000000302 = {
+            isa = PBXResourcesBuildPhase;
+            buildActionMask = 2147483647;
+            files = (000000000000000000000103, 000000000000000000000104, 000000000000000000000105);
+            runOnlyForDeploymentPostprocessing = 0;
+        };
+        000000000000000000000401 = {
+            isa = PBXNativeTarget;
+            buildConfigurationList = 000000000000000000000601;
+            buildPhases = (000000000000000000000301, 000000000000000000000302);
+            buildRules = ();
+            dependencies = ();
+            name = TermFerry;
+            productName = TermFerry;
+            productReference = 000000000000000000000011;
+            productType = "com.apple.product-type.application";
+        };
+        000000000000000000000402 = {
+            isa = PBXProject;
+            attributes = { BuildIndependentTargetsInParallel = YES; };
+            buildConfigurationList = 000000000000000000000602;
+            compatibilityVersion = "Xcode 14.0";
+            developmentRegion = en;
+            hasScannedForEncodings = 0;
+            knownRegions = (en, "zh-Hans");
+            mainGroup = 000000000000000000000201;
+            productRefGroup = 000000000000000000000202;
+            projectDirPath = "";
+            projectRoot = "";
+            targets = (000000000000000000000401);
+        };
+        000000000000000000000501 = {
+            isa = XCBuildConfiguration;
+            baseConfigurationReference = 000000000000000000000010;
+            buildSettings = { RUST_PROFILE = debug; SWIFT_OPTIMIZATION_LEVEL = "-Onone"; };
+            name = Debug;
+        };
+        000000000000000000000502 = {
+            isa = XCBuildConfiguration;
+            baseConfigurationReference = 000000000000000000000010;
+            buildSettings = { RUST_PROFILE = release; SWIFT_COMPILATION_MODE = wholemodule; };
+            name = Release;
+        };
+        000000000000000000000503 = {isa = XCBuildConfiguration; buildSettings = { SDKROOT = iphoneos; }; name = Debug; };
+        000000000000000000000504 = {isa = XCBuildConfiguration; buildSettings = { SDKROOT = iphoneos; }; name = Release; };
+        000000000000000000000601 = {
+            isa = XCConfigurationList;
+            buildConfigurations = (000000000000000000000501, 000000000000000000000502);
+            defaultConfigurationIsVisible = 0;
+            defaultConfigurationName = Release;
+        };
+        000000000000000000000602 = {
+            isa = XCConfigurationList;
+            buildConfigurations = (000000000000000000000503, 000000000000000000000504);
+            defaultConfigurationIsVisible = 0;
+            defaultConfigurationName = Release;
+        };
+    };
+    rootObject = 000000000000000000000402;
+}
