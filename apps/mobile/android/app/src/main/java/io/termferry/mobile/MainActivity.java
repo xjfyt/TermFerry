@@ -37,6 +37,8 @@ public final class MainActivity extends Activity {
 
     static { System.loadLibrary("termferry_mobile"); }
     static native String request(String json);
+    // Internal use only. The result can contain a private key.
+    static native String identity(String json);
 
     private WebView web;
     private Bridge bridge;

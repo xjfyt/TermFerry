@@ -27,7 +27,7 @@ public final class Bridge {
         File noBackupDir = activity.getNoBackupFilesDir();
         preferences = new AtomicFile(new File(noBackupDir, "preferences.json"));
         transfers = new DocumentTransfers(activity);
-        vault = new CredentialVault(noBackupDir);
+        vault = new CredentialVault(new VaultFiles(noBackupDir), MainActivity::identity, MainActivity::request);
     }
 
     @JavascriptInterface
@@ -41,10 +41,13 @@ public final class Bridge {
             return switch (op) {
                 case "load" -> load();
                 case "save" -> save(message.opt("value"));
-                case "vaultInfo", "vaultSave", "vaultDelete", "connectSaved" -> vault.request(message);
+                case "vaultInfo", "vaultSave", "vaultDelete", "connectSaved",
+                     "identityList", "identityCreate", "identityDelete", "connectIdentity" ->
+                    vault.request(message);
                 case "pickUpload", "upload", "download", "exportDownload", "discardFile" ->
                     transfers.request(op, message);
-                case "probe", "connect", "input", "resize", "list", "preview", "cancel" ->
+                case "probe", "connect", "input", "resize", "list", "preview", "cancel",
+                     "answer", "manage", "forward", "unforward" ->
                     MainActivity.request(message.toString());
                 case "poll" -> transfers.observe(MainActivity.request("{\"op\":\"poll\"}"));
                 case "close" -> {
