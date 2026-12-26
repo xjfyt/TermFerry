@@ -2,6 +2,7 @@ package io.termferry.mobile;
 
 import android.annotation.SuppressLint;
 import android.app.Activity;
+import android.content.Intent;
 import android.content.pm.ApplicationInfo;
 import android.content.res.Configuration;
 import android.graphics.Bitmap;
@@ -20,6 +21,8 @@ import android.webkit.WebView;
 import android.webkit.WebViewClient;
 import android.widget.FrameLayout;
 import android.window.OnBackInvokedDispatcher;
+
+import org.json.JSONObject;
 
 import java.io.IOException;
 import java.util.Map;
@@ -76,13 +79,25 @@ public final class MainActivity extends Activity {
 
         // JavaScript interfaces are exposed to all frames. Only our bundled document
         // can navigate, its CSP forbids frames, and every resource request is intercepted.
-        bridge = new Bridge(getNoBackupFilesDir());
+        bridge = new Bridge(this);
         web.setWebViewClient(new LocalClient());
         web.setWebChromeClient(new WebChromeClient());
         web.addJavascriptInterface(bridge, BRIDGE);
         frame.addView(web);
         setContentView(frame);
         web.loadUrl(ENTRY);
+    }
+
+    @Override
+    protected void onActivityResult(int code, int status, Intent data) {
+        super.onActivityResult(code, status, data);
+        if (web != null) bridge.documentResult(code, status, data);
+    }
+
+    void reportFileResult(JSONObject result) {
+        if (web == null || !ENTRY.equals(web.getUrl())) return;
+        String payload = result.toString().replace("\u2028", "\\u2028").replace("\u2029", "\\u2029");
+        web.evaluateJavascript("window.termferryFileResult?.(" + payload + ")", null);
     }
 
     private final class LocalClient extends WebViewClient {

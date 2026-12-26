@@ -1,5 +1,6 @@
 package io.termferry.mobile;
 
+import android.content.Intent;
 import android.util.AtomicFile;
 import android.webkit.JavascriptInterface;
 
@@ -18,10 +19,15 @@ public final class Bridge {
     private static final String STORAGE_ERROR = "{\"ok\":false,\"error\":\"storage\"}";
     private static final String INVALID = "{\"ok\":false,\"error\":\"invalid\"}";
     private final AtomicFile preferences;
+    private final DocumentTransfers transfers;
+    private final CredentialVault vault;
     private boolean closed;
 
-    Bridge(File noBackupDir) {
+    Bridge(MainActivity activity) {
+        File noBackupDir = activity.getNoBackupFilesDir();
         preferences = new AtomicFile(new File(noBackupDir, "preferences.json"));
+        transfers = new DocumentTransfers(activity);
+        vault = new CredentialVault(noBackupDir);
     }
 
     @JavascriptInterface
@@ -30,14 +36,28 @@ public final class Bridge {
         if (closed || json == null || json.length() > 6 * MAX_BYTES + 512) return INVALID;
         try {
             JSONObject message = new JSONObject(json);
-            return switch (message.getString("op")) {
+            // Only native code supplies the path to a private staging file.
+            if (message.has("local") || !(message.opt("op") instanceof String op)) return INVALID;
+            return switch (op) {
                 case "load" -> load();
                 case "save" -> save(message.opt("value"));
-                default -> MainActivity.request(json);
+                case "vaultInfo", "vaultSave", "vaultDelete", "connectSaved" -> vault.request(message);
+                case "pickUpload", "upload", "download", "exportDownload", "discardFile" ->
+                    transfers.request(op, message);
+                case "probe", "connect", "input", "resize", "list", "preview", "cancel" ->
+                    MainActivity.request(message.toString());
+                case "poll" -> transfers.observe(MainActivity.request("{\"op\":\"poll\"}"));
+                case "close" -> {
+                    String result = MainActivity.request(message.toString());
+                    transfers.closeSession(message.optString("id"));
+                    yield result;
+                }
+                case "reset" -> reset();
+                default -> INVALID;
             };
         } catch (JSONException e) {
             return INVALID;
-        } catch (IOException e) {
+        } catch (IOException | RuntimeException e) {
             return STORAGE_ERROR;
         }
     }
@@ -65,12 +85,19 @@ public final class Bridge {
         }
     }
 
-    synchronized void reset() {
-        MainActivity.request("{\"op\":\"reset\"}");
+    void documentResult(int code, int status, Intent data) {
+        transfers.onResult(code, status, data);
+    }
+
+    synchronized String reset() {
+        String result = MainActivity.request("{\"op\":\"reset\"}");
+        transfers.reset();
+        return result;
     }
 
     synchronized void close() {
         closed = true;
         reset();
+        transfers.shutdown();
     }
 }

@@ -10,9 +10,12 @@ android {
     namespace "io.termferry.mobile"
     compileSdk 35
 
-    // Use the local debug signature without exposing a terminal inspector by default.
+    // Keep test WebViews and their private data separate from the installed client.
     buildTypes {
-        debug { debuggable = System.getenv('TF_WEBVIEW_DEBUG') == '1' }
+        debug {
+            debuggable = System.getenv('TF_WEBVIEW_DEBUG') == '1'
+            if (debuggable) applicationIdSuffix ".verification"
+        }
     }
 
     defaultConfig {
@@ -34,6 +37,10 @@ android {
         sourceCompatibility JavaVersion.VERSION_17
         targetCompatibility JavaVersion.VERSION_17
     }
+}
+
+dependencies {
+    testImplementation 'junit:junit:4.13.2'
 }
 
 tasks.named("preBuild").configure { dependsOn orbit }
