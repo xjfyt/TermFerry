@@ -1,1 +1,1 @@
-"NSLocalNetworkUsageDescription" = "TermFerry uses the local network to connect to SSH hosts you select.";
+"NSLocalNetworkUsageDescription" = "TermFerry uses the local network to reach your SSH hosts and optional sync server.";

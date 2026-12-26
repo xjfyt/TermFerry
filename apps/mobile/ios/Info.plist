@@ -26,6 +26,6 @@
         <string>UIInterfaceOrientationLandscapeRight</string>
     </array>
     <key>NSLocalNetworkUsageDescription</key>
-    <string>TermFerry uses the local network to connect to SSH hosts you select.</string>
+    <string>TermFerry uses the local network to reach your SSH hosts and optional sync server.</string>
 </dict>
 </plist>

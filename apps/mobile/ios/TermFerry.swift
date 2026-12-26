@@ -31,6 +31,10 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
     }
 
     // Hide sensitive snapshots without blanking a visible, unfocused iPad window.
+    func sceneWillResignActive(_ scene: UIScene) {
+        (window?.rootViewController as? TerminalController)?.bridge.hideRecovery()
+    }
+
     func sceneDidEnterBackground(_ scene: UIScene) {
         window?.rootViewController?.view.isHidden = true
     }

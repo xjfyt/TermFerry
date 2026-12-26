@@ -19,15 +19,33 @@ final class DocumentPicker: NSObject, UIDocumentPickerDelegate, UIAdaptivePresen
     }
 
     func show(ticket: UUID, export: URL?, selected: @escaping (URL?) -> Void) {
+        guard pending == nil else { selected(nil); return }
+        self.ticket = ticket
+        pending = selected
+        present(ticket: ticket, export: export, retries: 12)
+    }
+
+    private func present(ticket: UUID, export: URL?, retries: Int) {
+        guard self.ticket == ticket, controller == nil, let selected = pending else { return }
+        // A small second download can finish before UIKit dismisses the previous picker.
+        // A queued presentation still belongs to its ticket and can be cancelled.
+        if retries > 0, let old = host?.presentedViewController as? UIDocumentPickerViewController {
+            let resume: () -> Void = { [weak self] in
+                self?.present(ticket: ticket, export: export, retries: retries - 1)
+            }
+            if old.transitionCoordinator?.animate(alongsideTransition: nil, completion: { _ in
+                DispatchQueue.main.async { resume() }
+            }) == true { return }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { resume() }
+            return
+        }
         guard let host, host.viewIfLoaded?.window != nil, host.presentedViewController == nil,
-              web?.url == entry, pending == nil else { selected(nil); return }
+              web?.url == entry else { dismiss(ticket); selected(nil); return }
         let picker = export.map { UIDocumentPickerViewController(forExporting: [$0], asCopy: true) }
             ?? UIDocumentPickerViewController(forOpeningContentTypes: [.data], asCopy: false)
         picker.delegate = self
         picker.allowsMultipleSelection = false
         picker.shouldShowFileExtensions = true
-        self.ticket = ticket
-        pending = selected
         controller = picker
         host.present(picker, animated: true)
         picker.presentationController?.delegate = self
