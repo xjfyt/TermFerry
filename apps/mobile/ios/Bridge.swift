@@ -41,6 +41,12 @@ private enum NativeRequests {
         return String(validatingCString: result) ?? invalidRequest
     }
 
+    private static func prepareKey(_ json: String) -> String {
+        guard let result = json.withCString({ tf_identity($0) }) else { return invalidRequest }
+        defer { tf_free(result) }
+        return String(validatingCString: result) ?? invalidRequest
+    }
+
     static func handle(_ json: String, files: FileTransfers) -> String {
         // Each byte in a saved string can expand to a six-byte JSON escape.
         guard json.utf8.count <= 6 * maxBytes + 512,
@@ -56,8 +62,9 @@ private enum NativeRequests {
                 }
                 try Data(value.utf8).write(to: storageURL(), options: [.atomic, .completeFileProtection])
                 return #"{"ok":true}"#
-            case "vaultInfo", "vaultSave", "vaultDelete", "connectSaved":
-                return CredentialVault.handle(request, rust: rust)
+            case "vaultInfo", "vaultSave", "vaultDelete", "connectSaved",
+                 "identityCreate", "identityList", "identityDelete", "connectIdentity":
+                return CredentialVault.handle(request, rust: rust, prepareKey: prepareKey)
             case "pickUpload", "exportDownload", "discardFile", "download", "upload":
                 return files.handle(op, request, rust: rust)
             case "poll":
@@ -70,8 +77,11 @@ private enum NativeRequests {
             case "reset":
                 files.reset()
                 return rust(json)
-            default:
+            case "probe", "connect", "input", "resize", "list", "preview", "cancel",
+                 "manage", "answer", "forward", "unforward":
                 return rust(json)
+            default:
+                return invalidRequest
             }
         } catch {
             return storageError
