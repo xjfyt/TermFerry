@@ -9046,6 +9046,7 @@ dependencies = [
  "russh-sftp",
  "serde",
  "serde_json",
+ "tempfile",
  "termferry-ssh",
  "tokio",
  "zeroize",

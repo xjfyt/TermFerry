@@ -6,6 +6,7 @@ use zeroize::Zeroizing;
 mod bridge;
 mod files;
 mod session;
+mod transfer;
 
 const FAILURE: &str = r#"{"ok":false,"error":"invalid"}"#;
 

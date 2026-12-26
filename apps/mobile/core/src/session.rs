@@ -1,7 +1,7 @@
-use crate::files;
+use crate::{files, transfer};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use serde::Serialize;
-use termferry_ssh::{Config, ConnectFailure, connect, probe};
+use termferry_ssh::{Config, ConnectFailure, connect_with_keepalive, probe};
 use tokio::{
     runtime::Runtime,
     sync::{mpsc, watch},
@@ -36,6 +36,16 @@ pub(crate) enum Event {
         text: String,
         truncated: bool,
     },
+    Progress {
+        token: String,
+        bytes: u64,
+        total: u64,
+    },
+    Transferred {
+        token: String,
+        bytes: u64,
+        total: u64,
+    },
     #[serde(rename = "fileError")]
     FileError {
         token: String,
@@ -46,6 +56,13 @@ pub(crate) enum Event {
     },
 }
 
+pub(crate) enum FileCommand {
+    Browse(files::Request),
+    Upload(transfer::Request),
+    Download(transfer::Request),
+    Cancel(String),
+}
+
 type Input = Zeroizing<Vec<u8>>;
 type Size = (u16, u16);
 
@@ -53,7 +70,7 @@ pub(crate) struct Job {
     task: JoinHandle<()>,
     input: mpsc::Sender<Input>,
     size: watch::Sender<Size>,
-    files: mpsc::Sender<files::Request>,
+    files: mpsc::Sender<FileCommand>,
     events: mpsc::Receiver<Event>,
 }
 
@@ -101,8 +118,18 @@ impl Job {
         })
     }
 
-    pub(crate) fn file(&self, request: files::Request) -> Result<(), &'static str> {
-        if request.token.is_empty() || request.token.len() > 128 || request.path.len() > 4096 {
+    pub(crate) fn file(&self, request: FileCommand) -> Result<(), &'static str> {
+        let (token, path) = match &request {
+            FileCommand::Browse(r) => (&r.token, r.path.as_str()),
+            FileCommand::Upload(r) | FileCommand::Download(r) => {
+                if !r.local.is_absolute() || r.local.as_os_str().len() > 4096 {
+                    return Err("invalid");
+                }
+                (&r.token, r.path.as_str())
+            }
+            FileCommand::Cancel(token) => (token, ""),
+        };
+        if token.is_empty() || token.len() > 128 || path.len() > 4096 {
             return Err("invalid");
         }
         self.files.try_send(request).map_err(|err| match err {
@@ -148,24 +175,30 @@ async fn run(
     (cols, rows): Size,
     mut input: mpsc::Receiver<Input>,
     mut size: watch::Receiver<Size>,
-    mut requests: mpsc::Receiver<files::Request>,
+    mut requests: mpsc::Receiver<FileCommand>,
     events: &mpsc::Sender<Event>,
 ) -> anyhow::Result<Event> {
-    let session = connect(&config).await?;
+    let session = connect_with_keepalive(&config, 30).await?;
     drop(config); // Release Auth as soon as sign-in finishes.
     let mut pty = session.pty(cols.into(), rows.into()).await?;
-    // Dropping this set aborts any SFTP work on exit, close or reset.
+    // Browsing can be aborted immediately. Transfers keep their own channel
+    // until cooperative cancellation has removed the staging file.
     let mut browsing = JoinSet::new();
+    let mut transfer = transfer::Active::default();
     events.send(Event::Ready).await?;
     loop {
         tokio::select! {
-            Some(request) = requests.recv() => {
-                if browsing.is_empty() {
+            Some(request) = requests.recv() => match request {
+                FileCommand::Browse(request) if browsing.is_empty() => {
                     browsing.spawn(request.execute(session.clone()));
-                } else {
+                }
+                FileCommand::Browse(request) => {
                     events.send(Event::FileError { token: request.token, reason: "busy" }).await?;
                 }
-            }
+                FileCommand::Upload(request) => transfer.start(request, true, &session, events).await?,
+                FileCommand::Download(request) => transfer.start(request, false, &session, events).await?,
+                FileCommand::Cancel(token) => transfer.cancel(&token),
+            },
             Some(Ok(event)) = browsing.join_next(), if !browsing.is_empty() => {
                 events.send(event).await?;
             }

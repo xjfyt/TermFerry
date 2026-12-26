@@ -50,19 +50,7 @@ impl Request {
         // timeout or tab cancellation. Never disconnect the shared transport.
         let sftp = RawSftpSession::new(stream);
         sftp.init().await.map_err(reason)?;
-        let mut paths = sftp.realpath(&self.path).await.map_err(reason)?.files;
-        if paths.len() != 1 {
-            return Err(UNSUPPORTED);
-        }
-        let path = paths
-            .remove(0)
-            .filename
-            .into_string()
-            .map_err(|_| UNSUPPORTED)?;
-        if !absolute(&path) || (self.path != "." && self.path != path) {
-            return Err(UNSUPPORTED);
-        }
-        let attrs = sftp.lstat(&path).await.map_err(reason)?.attrs;
+        let (path, attrs) = canonical(&sftp, &self.path).await?;
         let token = self.token.clone();
         if self.preview && attrs.is_regular() {
             let handle = sftp
@@ -96,7 +84,27 @@ impl Request {
     }
 }
 
-fn reason(error: Error) -> &'static str {
+pub(crate) async fn canonical(
+    sftp: &RawSftpSession,
+    requested: &str,
+) -> Result<(String, FileAttributes)> {
+    let mut paths = sftp.realpath(requested).await.map_err(reason)?.files;
+    if paths.len() != 1 {
+        return Err(UNSUPPORTED);
+    }
+    let path = paths
+        .remove(0)
+        .filename
+        .into_string()
+        .map_err(|_| UNSUPPORTED)?;
+    if !absolute(&path) || (requested != "." && requested != path) {
+        return Err(UNSUPPORTED);
+    }
+    let attrs = sftp.lstat(&path).await.map_err(reason)?.attrs;
+    Ok((path, attrs))
+}
+
+pub(crate) fn reason(error: Error) -> &'static str {
     match error {
         Error::Timeout => "timeout",
         Error::Status(status) if status.status_code != StatusCode::OpUnsupported => "denied",
@@ -112,7 +120,7 @@ fn component(name: &str) -> bool {
         })
 }
 
-fn absolute(path: &str) -> bool {
+pub(crate) fn absolute(path: &str) -> bool {
     path == "/"
         || (path.len() <= MAX_PATH
             && path

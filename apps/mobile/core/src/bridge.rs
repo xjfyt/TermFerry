@@ -9,8 +9,8 @@ use termferry_ssh::{Auth, Config};
 use tokio::runtime::{Builder, Runtime};
 use zeroize::Zeroizing;
 
-use crate::files;
-use crate::session::{Event, Job, Start};
+use crate::session::{Event, FileCommand, Job, Start};
+use crate::{files, transfer};
 
 const LIMIT: usize = 8;
 const INVALID: &str = "invalid";
@@ -55,6 +55,22 @@ enum Request {
         id: String,
         token: String,
         path: String,
+    },
+    Upload {
+        id: String,
+        token: String,
+        path: String,
+        local: std::path::PathBuf,
+    },
+    Download {
+        id: String,
+        token: String,
+        path: String,
+        local: std::path::PathBuf,
+    },
+    Cancel {
+        id: String,
+        token: String,
     },
     Close {
         id: String,
@@ -218,23 +234,56 @@ fn handle(request: Request) -> Result<Option<Vec<Frame>>, &'static str> {
                 .jobs
                 .get(&id)
                 .ok_or("closed")?
-                .file(files::Request {
+                .file(FileCommand::Browse(files::Request {
                     token,
                     path,
                     preview: false,
-                })?;
+                }))?;
         }
         Request::Preview { id, token, path } => {
             registry
                 .jobs
                 .get(&id)
                 .ok_or("closed")?
-                .file(files::Request {
+                .file(FileCommand::Browse(files::Request {
                     token,
                     path,
                     preview: true,
-                })?;
+                }))?;
         }
+        Request::Upload {
+            id,
+            token,
+            path,
+            local,
+        } => registry
+            .jobs
+            .get(&id)
+            .ok_or("closed")?
+            .file(FileCommand::Upload(transfer::Request {
+                token,
+                path,
+                local,
+            }))?,
+        Request::Download {
+            id,
+            token,
+            path,
+            local,
+        } => registry
+            .jobs
+            .get(&id)
+            .ok_or("closed")?
+            .file(FileCommand::Download(transfer::Request {
+                token,
+                path,
+                local,
+            }))?,
+        Request::Cancel { id, token } => registry
+            .jobs
+            .get(&id)
+            .ok_or("closed")?
+            .file(FileCommand::Cancel(token))?,
         Request::Close { id } => registry.close(id),
         Request::Reset => *registry = Registry::default(),
         Request::Poll => return Ok(Some(registry.poll())),
@@ -293,6 +342,9 @@ mod tests {
                    "username":"fixture","fingerprint":"","password":"never echo this","cols":80,"rows":24}),
             json!({"op":"input","id":"bad","data":"%%%"}),
             json!({"op":"input","id":"bad","data":STANDARD.encode(vec![0;8193])}),
+            json!({"op":"upload","id":"bad","path":"/demo.txt","token":"missing-local"}),
+            json!({"op":"download","id":"bad","path":"/demo.txt","local":null,"token":"null-local"}),
+            json!({"op":"cancel","id":"bad","token":"job","local":"unexpected"}),
             json!({"op":"unknown","password":"never echo this"}),
         ];
         for value in invalid {
