@@ -52,6 +52,12 @@ jobs:
           npm ci --ignore-scripts --no-audit --no-fund
           npm test
           npm run build
+      - name: Check shared mobile UI
+        working-directory: apps/mobile/ui
+        run: |
+          npm ci --ignore-scripts --no-audit --no-fund
+          npm test
+          npm run build
       - name: Prepare Rust
         run: |
           bash packaging/ubuntu.sh
