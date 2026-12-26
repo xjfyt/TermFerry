@@ -3,7 +3,7 @@
 > **对应代码** — [API 路由](../../apps/server/src/main.rs)、[设备](../../apps/server/src/devices.rs)、[同步](../../apps/server/src/sync.rs)、[网关授权](../../crates/web/src/api.rs)
 >
 > **维护提示** — 路由、字段、权限、错误和兼容规则变化时更新
-> **最后验证** — 2026-12-26（移动进程内请求与事件）
+> **最后验证** — 2026-12-27（移动账号库与进程内协议）
 
 **CURRENT**。下表使用绝对路由。身份来自服务端验证的会话。所有设备、库与操作 ID 使用 UUID，记录 ID 使用不透明字符串。请求的 JSON 体上限为 1 MiB。
 
@@ -81,7 +81,7 @@ Web 使用 HttpOnly、SameSite=Lax 的 `tf_session` Cookie，HTTPS 时设置 Sec
 
 | 操作 | 约定 |
 |---|---|
-| `load`、`save` | 原生层处理。UTF-8 的 `value` 上限 1 MiB，首次读取为空。版本 1 的字段为 `hosts`、`pins`、`snippets`、`resume`、`font` 和 `language`。旧资料缺少片段或恢复列表时按空数组读取。每个片段含 `id`、`name` 与最多 4096 个 UTF-16 单元的单行 `command` |
+| `load`、`save` | 原生层处理。UTF-8 的 `value` 上限 1 MiB，首次读取为空。版本 1 的字段为 `hosts`、`pins`、`snippets`、`resume`、`font` 和 `language`。可选的 `accountView=true` 表示重开时检查账号库，不得把账号记录写入该文件。旧资料缺少片段或恢复列表时按空数组读取。每个片段含 `id`、`name` 与最多 4096 个 UTF-16 单元的单行 `command` |
 | `vaultInfo`、`vaultSave`、`vaultDelete` | 原生凭据索引用 `slot`，值为主机 ID 的 32 个小写十六进制字符。查询仅返回 `kind` 为 `password`、`key` 或空。确认登录成功且勾选保存后才提交目标、指纹和认证字段。删除可重复执行 |
 | `connectSaved` | 提交 `slot`、会话 ID、行列和目标，不提交认证字段。原生核对 `host`、`port`、`username` 和 `fingerprint`，在本机补全 `connect`，Rust 在认证前核验服务端密钥 |
 | `identityList`、`identityCreate`、`identityDelete` | 使用独立的 `keyId`，格式与 `slot` 相同。创建时提交 `name` 与可选的 `privateKey`、`passphrase`，省略私钥时生成 Ed25519。列表 `identities` 只返回标识、名称、`publicKey` 和 `fingerprint` |
@@ -95,7 +95,7 @@ Web 使用 HttpOnly、SameSite=Lax 的 `tf_session` Cookie，HTTPS 时设置 Sec
 | `manage` | 会话 ID、`token`、绝对 `path`、`kind` 和 `action`。新建用 `mkdir` 与 `dir`。同目录 `rename` 另带单一名称 `name`。非递归 `remove` 仅允许普通文件或空目录。结果为 `managed` 或 `fileError` |
 | `pickUpload`、`exportDownload`、`discardFile` | 原生层以 32 个小写十六进制字符的 `token` 关联唯一的暂存文件。上传选择和下载另存通过 `termferryFileResult({token,ok,name?,size?,error?})` 异步应答。导出要带 `name`，仅在下载完成后允许。释放时按标识清理 |
 | `upload`、`download`、`cancel` | 传入会话 `id`、`token`，前两者另带远端绝对路径 `path`。宿主拒绝页面提供的 `local`，自行传入私有文件路径。上限 128 MiB。Rust 回报 `progress`、`transferred` 的 `bytes`、`total` 或 `fileError.reason`。取消以最终事件为准 |
-| `poll`、`close`、`reset` | `events` 按会话 ID 分发，`output.data` 保留原始字节的 Base64。终止时 `closed.reason` 区分正常结束、认证、密钥变化和网络等。关闭单页取消对应任务，页面重载和销毁清理全部任务 |
+| `poll`、`close`、`reset` | `events` 按会话 ID 分发，`output.data` 保留原始字节的 Base64。终止时 `closed.reason` 区分正常结束、认证、密钥变化和网络等。关闭单页取消对应任务，页面重载和销毁清理 SSH 任务。账号任务使用独立的 `sync` 操作取消 |
 
 [主机](../../apps/mobile/ui/src/model.ts)可带 `jumpId`，引用已保存的直连主机。跳板目标的信任键使用 `via/<jumpId>/<endpoint>`，直连键保持原格式。恢复列表 `resume` 最多 8 个已保存的主机 ID，仅用于显示重新登录入口。
 
@@ -104,6 +104,21 @@ Web 使用 HttpOnly、SameSite=Lax 的 `tf_session` Cookie，HTTPS 时设置 Sec
 [原生密钥入口](../../apps/mobile/core/src/identity.rs)仅供 JNI 和 Swift 调用。C 调用方对 `tf_identity` 的结果也须调用一次 `tf_free`。生成与导入结果含私钥，禁止转发给页面。可复用密钥与主机登录资料分区保存，前者由用户在登录时显式选择。
 
 [传输](../../apps/mobile/core/src/transfer.rs)使用单独的 SSH 通道，按 32 KiB 分块。进度通知至多每秒 10 次，单次响应超时 15 秒，流式阶段最长 30 分钟。上传仅使用标准 SFTP v3 无覆盖重命名，不使用覆盖扩展。
+
+### 1、账号桥接
+
+[账号操作](../../apps/mobile/core/src/sync.rs)使用 `op=sync` 和下表的 `action`。原生桥在请求外层补充私有 SQLite 路径、32 字节本机解锁密钥的标准 Base64 与页面请求 `request`，专用 JNI 或 `tf_sync` 接收，C 返回值使用 `tf_free` 释放。仅原生层处理 `openUrl` 和 `recoveryCode`，页面不得自行指定外层参数。普通 SSH 不依赖账号库。
+
+| action | 字段与结果 |
+|---|---|
+| `status`、`cancel` | 网络操作先返回 `busy=true`，页面轮询至完成。登录链接只交给当前状态轮询一次。取消请求释放监听，不撤回已提交的服务器操作 |
+| `login`、`logout`、`run` | 登录传 `server`、`name` 与可选回调 `port`，0 表示系统分配。退出清令牌，保留账号绑定。手动同步复用增量协议 |
+| `devices`、`approve`、`revoke` | 查询设备摘要。批准传 `id` 和完整 `pairing`，重新查询待批设备核对后才发放授权。撤销传其他设备的 `id` |
+| `recovery`、`recover` | 前者传 `language`，仅主密钥设备原生二次确认后展示恢复码。后者传用户输入的 `code` 完成恢复和同步 |
+| `save`、`acceptRemote` | 必须带最近读取的 `generation`。前者提交完整移动 `data`，在同一快照保存差异与设备偏好。后者传冲突记录 `id`，单条采用服务器版本。过期返回 `stale` |
+| `connect` | 传 `hostId`、会话 `id`、`host`、`port`、`username`、`fingerprint`、`cols`、`rows`。仅已授权且移动端保存指纹的指定直连主机允许。Rust 查关联身份并复用 SSH 连接检查，不允许 `via` 或自行指定密钥 |
+
+完成后返回 `loggedIn`、`approved`、`managed`、`delegated`、`generation` 和可选故障分类 `fault`。仅已授权时返回[可编辑资料](../../apps/mobile/core/src/sync/projection.rs)及 `identities` 按主机标识列出的认证类型、`skipped`、`pending`、`lastSync`、`conflicts` 与可选的 `review`。不会将完整桌面记录、已保存密码、私钥或登录令牌交给页面。参见[账号回环](../../apps/mobile/core/tests/sync_roundtrip.rs)。
 
 最多同时存在 8 个探测或会话。UI 只对当前连接回放显示数据，无自动重发。回归入口见 [C ABI 回环测试](../../apps/mobile/core/tests/loopback.rs)和[布局测试](../../apps/mobile/ui/test/layout.mjs)。
 

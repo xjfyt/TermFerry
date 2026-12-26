@@ -1,7 +1,7 @@
 # 模块职责与依赖方向
 
 > **维护提示** — 新增进程、共享模型或运行依赖时更新
-> **最后验证** — 2026-12-26（新增移动宿主和进程内桥接）
+> **最后验证** — 2026-12-27（移动账号和同步模块）
 
 > **对应代码** — [工作区清单](../../Cargo.toml)。
 
@@ -14,7 +14,7 @@
 | 位置 | 责任 | 不允许的依赖 |
 |---|---|---|
 | `apps/desktop` | GPUI 窗口、主题、语言、操作分发、后台任务入口 | 直接查询云数据库 |
-| [移动核心](../../apps/mobile/core/src/bridge.rs) | 处理 SSH、跳板与交互认证、PTY、SFTP、回环端口转发和原生密钥操作 | GPUI、浏览器、桌面资料和账户 |
+| [移动核心](../../apps/mobile/core/src/bridge.rs) | 处理 SSH、跳板、交互认证、PTY、SFTP、转发、原生密钥操作与[账号同步](../../apps/mobile/core/src/sync.rs) | GPUI、浏览器、桌面本地文件 |
 | [移动界面](../../apps/mobile/ui/src/main.ts)、[Android](../../apps/mobile/android/build.sh)、[iOS](../../apps/mobile/ios/build.sh) | 离线包资源、原生窗口、键盘、私有资料、系统凭据、文件选择器与会话桥接 | 远端脚本、桌面主密钥和 Web 网关身份 |
 | `apps/server` | Axum、设备、同步事务、Web 路由、授权决策 | GPUI、桌面密钥 |
 | `apps/gateway` | 受控 SSH 出口、WebSocket、会话回收 | 直接遍历加密数据 |
@@ -31,7 +31,7 @@
 - [SSH、终端与文件传输](02-terminal.md)
 - [加密同步与恢复](03-sync.md)
 - [浏览器 SSH](04-web-ssh.md)
-- [移动端](../11-hosts/03-mobile/01-overview.md)通过本地桥接调用 `termferry-ssh`。目录与[单文件传输](../../apps/mobile/core/src/transfer.rs)通过 `Session::sftp_stream` 在现有连接上单独开通道。原生层管理私有暂存文件路径和已保存的凭据。界面使用请求标识，不接收已保存的凭据明文或文件传输载荷。桌面调用方式保持不变。移动独立密钥通过原生专用接口生成或导入，设备保管私钥，页面仅可查询公开资料。手动传递直连配置时使用[桌面导出](../../apps/desktop/src/hosts/config.rs)与[移动解析](../../apps/mobile/ui/src/ssh-config.ts)都支持的 SSH 配置字段。
+- [移动端](../11-hosts/03-mobile/01-overview.md)通过本地桥接调用 `termferry-ssh`。目录与[文件传输](../../apps/mobile/core/src/transfer.rs)通过 `Session::sftp_stream` 在现有连接上单独开通道。原生层管理私有暂存文件路径和已保存的凭据。界面使用请求标识，不接收已保存的凭据明文或文件传输载荷。桌面调用方式保持不变。移动独立密钥通过原生专用接口生成或导入，设备保管私钥，页面仅可查询公开资料。手动传递直连配置时使用[桌面导出](../../apps/desktop/src/hosts/config.rs)与[移动解析](../../apps/mobile/ui/src/ssh-config.ts)都支持的 SSH 配置字段。
 - [双栏传输](05-files.md)
 - [主机与身份编辑](06-editing.md)
 - [服务接口](../10-developer-api/00-overview.md)
