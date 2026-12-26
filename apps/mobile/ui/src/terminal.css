@@ -1,0 +1,122 @@
+.tf-terminal {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  grid-template-rows: minmax(0, 1fr) auto;
+  grid-template-columns: minmax(0, 1fr);
+  overflow: hidden;
+  color: #e6edf7;
+  background: #0b1120;
+  text-align: left;
+  -webkit-text-size-adjust: 100%;
+}
+.tf-term-view {
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+  margin: 8px 2px 6px 10px;
+  touch-action: none;
+  overscroll-behavior: contain;
+}
+.tf-term-view .xterm .xterm-helper-textarea {
+  min-width: 0;
+  min-height: 0;
+  font-size: 16px;
+  outline: none;
+  text-transform: none;
+  transition: none;
+}
+.tf-term-view .xterm .composition-view {
+  color: #f2f8ff;
+  background: #243859;
+}
+.tf-term-tools, .tf-term-keys, .tf-term-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+.tf-term-tools {
+  border-top: 1px solid #263249;
+  padding: 5px 0 5px 6px;
+  background: #121d30;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
+}
+.tf-term-keys {
+  flex: 1;
+  min-width: 0;
+  overflow: auto hidden;
+  padding: 0 6px 0 5px;
+  border-left: 1px solid #2d3b53;
+  overscroll-behavior-inline: contain;
+  scrollbar-width: none;
+}
+.tf-term-keys::-webkit-scrollbar { display: none }
+.tf-term-tools button, .tf-term-actions button {
+  display: inline-flex;
+  justify-content: center;
+  align-items: center;
+  flex: 0 0 auto;
+  min-width: 44px;
+  min-height: 44px;
+  padding: 0 9px;
+  border: 1px solid #2a374f;
+  border-radius: 9px;
+  background: #1d2a40;
+  color: #e2ecfa;
+  font: 600 14px/1 system-ui, sans-serif;
+  touch-action: manipulation;
+  white-space: nowrap;
+  -webkit-tap-highlight-color: transparent;
+}
+.tf-term-tools > button { background: transparent; border-color: transparent; color: #9eafc9 }
+.tf-term-tools button[aria-pressed="true"], .tf-term-tools button:active, .tf-term-actions button:active {
+  background: #204741;
+  color: #6be2c1;
+  border-color: #398874;
+}
+.tf-term-tools button:focus-visible, .tf-term-actions button:focus-visible {
+  outline: 2px solid #6be2c1;
+  outline-offset: -2px;
+}
+.tf-term-dialog {
+  box-sizing: border-box;
+  width: min(440px, 94vw);
+  max-height: 94vh;
+  max-height: 94dvh;
+  overflow: auto;
+  margin: auto;
+  padding: 18px;
+  color: #e6edf7;
+  background: #162036;
+  border: 1px solid #34405a;
+  border-radius: 18px;
+}
+.tf-term-dialog::backdrop { background: #050a17b8 }
+.tf-term-dialog textarea {
+  display: block;
+  box-sizing: border-box;
+  width: 100%;
+  height: clamp(54px, 26vh, 180px);
+  margin-block: 12px;
+  background: #0b1120;
+  color: #e6edf7;
+  border: 1px solid #36425a;
+  border-radius: 10px;
+  padding: 10px;
+  font: 16px/1.3 "Source Code Pro", monospace;
+  resize: none;
+  user-select: text;
+  -webkit-user-select: text;
+  -webkit-touch-callout: default;
+}
+.tf-term-dialog p { color: #f6cf86; font-size: 14px; margin: 10px 0 }
+.tf-term-actions { justify-content: flex-end; gap: 10px }
+.tf-term-actions button { padding: 0 16px }
+.tf-term-actions button + button { color: #092c27; background: #6be2c1 }
+.tf-term-actions button:disabled { opacity: .5 }
+@media (max-height: 420px) {
+  .tf-term-view { margin-block: 2px }
+  .tf-term-tools { padding-block: 1px }
+}
