@@ -1,7 +1,7 @@
 //! Exercise the mobile ABI with an in-memory SSH echo service and virtual SFTP files.
 use std::{
     collections::{HashMap, VecDeque},
-    ffi::{CStr, CString},
+    ffi::{CStr, CString, c_char},
     fs,
     path::Path,
     sync::{
@@ -14,10 +14,7 @@ use std::{
 use base64::{Engine, engine::general_purpose::STANDARD};
 use russh::{
     Channel, ChannelId,
-    keys::{
-        HashAlg, PrivateKey,
-        ssh_key::{LineEnding, private::Ed25519Keypair},
-    },
+    keys::{HashAlg, PrivateKey, ssh_key::private::Ed25519Keypair},
     server::{self, Auth, ChannelOpenHandle, Msg, Session},
 };
 use russh_sftp::protocol::{
@@ -25,7 +22,7 @@ use russh_sftp::protocol::{
     StatusCode,
 };
 use serde_json::{Value, json};
-use termferry_mobile::{tf_free, tf_request};
+use termferry_mobile::{tf_free, tf_identity, tf_request};
 use tokio::{
     net::TcpListener,
     sync::oneshot,
@@ -245,6 +242,7 @@ impl russh_sftp::server::Handler for Files {
 }
 
 struct Echo {
+    authorized_key: String,
     remote: Arc<Mutex<Remote>>,
     attempts: Arc<AtomicUsize>,
     pending: HashMap<ChannelId, Channel<Msg>>,
@@ -266,13 +264,15 @@ impl server::Handler for Echo {
     async fn auth_publickey(
         &mut self,
         user: &str,
-        _: server::VerifiedPublicKey<'_>,
+        key: server::VerifiedPublicKey<'_>,
     ) -> Result<Auth, Self::Error> {
-        Ok(if user == "fixture" {
-            Auth::Accept
-        } else {
-            Auth::reject()
-        })
+        Ok(
+            if user == "fixture" && key.public_key.to_openssh().unwrap() == self.authorized_key {
+                Auth::Accept
+            } else {
+                Auth::reject()
+            },
+        )
     }
 
     async fn channel_open_session(
@@ -361,10 +361,14 @@ impl server::Handler for Echo {
 }
 
 fn submit(command: Value) -> Value {
+    invoke(tf_request, command)
+}
+
+fn invoke(entry: unsafe extern "C" fn(*const c_char) -> *mut c_char, command: Value) -> Value {
     let request = CString::new(command.to_string()).unwrap();
     // SAFETY: request lives through the call. Copy the response before freeing it once.
     let response = unsafe {
-        let raw = tf_request(request.as_ptr());
+        let raw = entry(request.as_ptr());
         assert!(!raw.is_null());
         let bytes = CStr::from_ptr(raw).to_bytes().to_vec();
         tf_free(raw);
@@ -590,9 +594,12 @@ async fn mobile_abi_checks_trust_before_login_and_resizes_the_same_shell() {
         ..Remote::default()
     }));
     let directory = remote.clone();
+    let identity = invoke(tf_identity, json!({}));
+    let authorized_key = identity["publicKey"].as_str().unwrap().to_owned();
     let server = tokio::spawn(async move {
         while let Ok((stream, _)) = listener.accept().await {
             let handler = Echo {
+                authorized_key: authorized_key.clone(),
                 remote: directory.clone(),
                 attempts: count.clone(),
                 pending: HashMap::new(),
@@ -676,7 +683,7 @@ async fn mobile_abi_checks_trust_before_login_and_resizes_the_same_shell() {
     let key_login = |id: &str, key: &str| {
         submit(json!({
             "op":"connect","id":id,"host":"127.0.0.1","port":port,
-            "username":"fixture","fingerprint":pin,"password":"","privateKey":key,"passphrase":"",
+            "username":"fixture","fingerprint":pin,"privateKey":key,
             "cols":40,"rows":12
         }));
     };
@@ -685,9 +692,7 @@ async fn mobile_abi_checks_trust_before_login_and_resizes_the_same_shell() {
         next(&mut pending).await,
         json!({"id":"invalid","type":"closed","reason":"key"})
     );
-    getrandom::fill(&mut seed).unwrap();
-    let identity: PrivateKey = Ed25519Keypair::from_seed(&seed).into();
-    key_login("second", &identity.to_openssh(LineEnding::LF).unwrap());
+    key_login("second", identity["privateKey"].as_str().unwrap());
     assert_eq!(
         next(&mut pending).await,
         json!({"id":"second","type":"ready"})
