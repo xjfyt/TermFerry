@@ -1,7 +1,7 @@
 [workspace]
 resolver = "3"
 members = [
-  "apps/desktop", "apps/server", "apps/gateway",
+  "apps/desktop", "apps/server", "apps/gateway", "apps/mobile/core",
   "crates/record-crypto", "crates/model", "crates/icons", "crates/ssh", "crates/terminal", "crates/vault",
   "crates/files", "crates/forms", "crates/settings", "crates/web",
 ]

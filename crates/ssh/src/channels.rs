@@ -128,6 +128,20 @@ impl Session {
     /// Each transfer owns a channel, so cancellation cannot close another tab.
     pub async fn sftp(&self) -> Result<SftpSession> {
         timeout(OPEN_TIMEOUT, async {
+            SftpSession::new(self.sftp_stream().await?)
+                .await
+                .context("Cannot initialize SFTP")
+        })
+        .await
+        .context("Opening SFTP channel timed out")?
+    }
+
+    /// Open the authenticated subsystem without buffering directory contents.
+    /// Callers supply their own SFTP client and bound its initialization.
+    pub async fn sftp_stream(
+        &self,
+    ) -> Result<impl AsyncRead + AsyncWrite + Unpin + Send + 'static + use<>> {
+        timeout(OPEN_TIMEOUT, async {
             let mut channel = PendingChannel(Some(self.0.transport.channel_open_session().await?));
             let ch = channel.0.as_mut().expect("pending channel");
             ch.request_subsystem(true, "sftp").await?;
@@ -138,13 +152,10 @@ impl Session {
                     _ => bail!("SSH server refused the SFTP subsystem"),
                 }
             }
-            let stream = LeasedStream {
+            Ok(LeasedStream {
                 inner: channel.0.take().expect("pending channel").into_stream(),
                 _lease: self.clone(),
-            };
-            SftpSession::new(stream)
-                .await
-                .context("Cannot initialize SFTP")
+            })
         })
         .await
         .context("Opening SFTP channel timed out")?
