@@ -12,7 +12,9 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
     }
 
     func applicationWillTerminate(_ application: UIApplication) {
-        Bridge.reset()
+        for scene in application.connectedScenes {
+            (scene.delegate as? SceneDelegate)?.reset()
+        }
     }
 }
 
@@ -37,8 +39,12 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
         window?.rootViewController?.view.isHidden = false
     }
 
+    func reset() {
+        (window?.rootViewController as? TerminalController)?.bridge.reset()
+    }
+
     func sceneDidDisconnect(_ scene: UIScene) {
-        Bridge.reset()
+        reset()
         window = nil
     }
 }
@@ -47,12 +53,14 @@ final class TerminalController: UIViewController, WKNavigationDelegate {
     private let entry = Bundle.main.url(forResource: "index", withExtension: "html",
                                         subdirectory: "dist")!
 
+    private(set) lazy var bridge = Bridge(entry: entry, host: self)
+
     override func viewDidLoad() {
         super.viewDidLoad()
         let configuration = WKWebViewConfiguration()
         configuration.websiteDataStore = .nonPersistent()
         configuration.userContentController.addScriptMessageHandler(
-            Bridge(entry: entry), contentWorld: .page, name: "termferry")
+            bridge, contentWorld: .page, name: "termferry")
         let web = WKWebView(frame: .zero, configuration: configuration)
         web.navigationDelegate = self
         web.isOpaque = false
@@ -83,11 +91,11 @@ final class TerminalController: UIViewController, WKNavigationDelegate {
     }
 
     func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
-        Bridge.reset()
+        bridge.reset()
     }
 
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
-        Bridge.reset()
+        bridge.reset()
         load(webView)
     }
 }

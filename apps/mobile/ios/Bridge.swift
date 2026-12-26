@@ -1,5 +1,6 @@
 import Foundation
 import WebKit
+import UIKit
 
 private enum NativeRequests {
     private static let maxBytes = 1024 * 1024
@@ -40,11 +41,11 @@ private enum NativeRequests {
         return String(validatingCString: result) ?? invalidRequest
     }
 
-    static func handle(_ json: String) -> String {
+    static func handle(_ json: String, files: FileTransfers) -> String {
         // Each byte in a saved string can expand to a six-byte JSON escape.
         guard json.utf8.count <= 6 * maxBytes + 512,
               let request = try? JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: Any],
-              let op = request["op"] as? String else { return invalidRequest }
+              let op = request["op"] as? String, request["local"] == nil else { return invalidRequest }
         do {
             switch op {
             case "load":
@@ -55,6 +56,20 @@ private enum NativeRequests {
                 }
                 try Data(value.utf8).write(to: storageURL(), options: [.atomic, .completeFileProtection])
                 return #"{"ok":true}"#
+            case "vaultInfo", "vaultSave", "vaultDelete", "connectSaved":
+                return CredentialVault.handle(request, rust: rust)
+            case "pickUpload", "exportDownload", "discardFile", "download", "upload":
+                return files.handle(op, request, rust: rust)
+            case "poll":
+                let response = rust(json)
+                files.observe(response)
+                return response
+            case "close":
+                if let id = request["id"] as? String { files.close(session: id) }
+                return rust(json)
+            case "reset":
+                files.reset()
+                return rust(json)
             default:
                 return rust(json)
             }
@@ -70,12 +85,20 @@ final class Bridge: NSObject, WKScriptMessageHandlerWithReply {
     private static let queue = DispatchQueue(label: "io.termferry.mobile.requests", qos: .userInitiated)
     let entry: URL
 
-    init(entry: URL) {
+    private let picker: DocumentPicker
+    private let files: FileTransfers
+
+    init(entry: URL, host: UIViewController) {
         self.entry = entry
+        picker = DocumentPicker(host: host, entry: entry)
+        files = FileTransfers(queue: Self.queue, picker: picker)
     }
 
-    static func reset() {
-        queue.async { _ = NativeRequests.rust(#"{"op":"reset"}"#) }
+    func reset() {
+        Self.queue.async { [files] in
+            _ = NativeRequests.rust(#"{"op":"reset"}"#)
+            files.reset()
+        }
     }
 
     func userContentController(_ userContentController: WKUserContentController,
@@ -86,8 +109,9 @@ final class Bridge: NSObject, WKScriptMessageHandlerWithReply {
             replyHandler(nil, "Invalid TermFerry request")
             return
         }
-        Self.queue.async {
-            let result = NativeRequests.handle(json)
+        picker.web = message.webView
+        Self.queue.async { [files] in
+            let result = NativeRequests.handle(json, files: files)
             DispatchQueue.main.async { replyHandler(result, nil) }
         }
     }
