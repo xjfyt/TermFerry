@@ -23,20 +23,30 @@ import javax.crypto.spec.GCMParameterSpec;
 /** Sealed records in the application's no-backup directory. Host slots retain
  * their previous filenames and AAD. Reusable identities have a disjoint prefix. */
 final class VaultFiles implements CredentialVault.Records {
-    private static final String PREFIX = "ssh-v1-";
     private static final String KEYSTORE = "AndroidKeyStore";
-    private static final String ALIAS = "io.termferry.mobile.ssh.v1";
     private static final String TRANSFORMATION = "AES/GCM/NoPadding";
     private static final int IV_BYTES = 12;
     private static final int MAX_BYTES = 1024 * 1024;
     private final File directory;
+    private final String prefix;
+    private final String alias;
 
     VaultFiles(File directory) {
+        this(directory, "ssh");
+    }
+
+    static VaultFiles sync(File directory) {
+        return new VaultFiles(directory, "sync");
+    }
+
+    private VaultFiles(File directory, String scope) {
         this.directory = directory;
+        prefix = scope + "-v1-";
+        alias = "io.termferry.mobile." + scope + ".v1";
     }
 
     private AtomicFile file(String slot) {
-        return new AtomicFile(new File(directory, PREFIX + slot));
+        return new AtomicFile(new File(directory, prefix + slot));
     }
 
     @Override public boolean exists(String slot) {
@@ -50,7 +60,7 @@ final class VaultFiles implements CredentialVault.Records {
     }
 
     @Override public String[] identities() throws IOException {
-        String prefix = PREFIX + CredentialVault.IDENTITY;
+        String prefix = this.prefix + CredentialVault.IDENTITY;
         String[] names = directory.list((dir, name) -> name.startsWith(prefix)
             && name.substring(prefix.length()).matches("[0-9a-f]{32}"));
         if (names == null) throw new IOException();
@@ -110,13 +120,13 @@ final class VaultFiles implements CredentialVault.Records {
         }
     }
 
-    private static SecretKey key(boolean create) throws GeneralSecurityException, IOException {
+    private SecretKey key(boolean create) throws GeneralSecurityException, IOException {
         KeyStore store = KeyStore.getInstance(KEYSTORE);
         store.load(null);
-        if (store.getKey(ALIAS, null) instanceof SecretKey existing) return existing;
-        if (!create || store.containsAlias(ALIAS)) throw new GeneralSecurityException();
+        if (store.getKey(alias, null) instanceof SecretKey existing) return existing;
+        if (!create || store.containsAlias(alias)) throw new GeneralSecurityException();
         KeyGenerator generator = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, KEYSTORE);
-        generator.init(new KeyGenParameterSpec.Builder(ALIAS,
+        generator.init(new KeyGenParameterSpec.Builder(alias,
                 KeyProperties.PURPOSE_ENCRYPT | KeyProperties.PURPOSE_DECRYPT)
             .setKeySize(256)
             .setBlockModes(KeyProperties.BLOCK_MODE_GCM)

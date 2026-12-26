@@ -21,6 +21,9 @@ public final class Bridge {
     private final AtomicFile preferences;
     private final DocumentTransfers transfers;
     private final CredentialVault vault;
+    private final SyncVault sync;
+    private volatile int browserTicket;
+    private volatile int failedTicket = -1;
     private boolean closed;
 
     Bridge(MainActivity activity) {
@@ -28,6 +31,16 @@ public final class Bridge {
         preferences = new AtomicFile(new File(noBackupDir, "preferences.json"));
         transfers = new DocumentTransfers(activity);
         vault = new CredentialVault(new VaultFiles(noBackupDir), MainActivity::identity, MainActivity::request);
+        sync = new SyncVault(noBackupDir, VaultFiles.sync(noBackupDir), MainActivity::sync,
+            url -> {
+                int ticket = ++browserTicket;
+                // Never block the WebView bridge waiting on the UI thread. Surface
+                // a failed launch on the next status poll of this login attempt.
+                activity.runOnUiThread(() -> {
+                    if (ticket == browserTicket && !activity.openLogin(url)) failedTicket = ticket;
+                });
+            },
+            (code, zh) -> activity.runOnUiThread(() -> activity.confirmRecovery(code, zh)));
     }
 
     @JavascriptInterface
@@ -41,6 +54,15 @@ public final class Bridge {
             return switch (op) {
                 case "load" -> load();
                 case "save" -> save(message.opt("value"));
+                case "sync" -> {
+                    String action = message.optString("action");
+                    if ("cancel".equals(action) || "login".equals(action)) ++browserTicket;
+                    if ("status".equals(action) && failedTicket == browserTicket) {
+                        ++browserTicket;
+                        yield SyncVault.BROWSER;
+                    }
+                    yield sync.request(message);
+                }
                 case "vaultInfo", "vaultSave", "vaultDelete", "connectSaved",
                      "identityList", "identityCreate", "identityDelete", "connectIdentity" ->
                     vault.request(message);
@@ -93,6 +115,7 @@ public final class Bridge {
     }
 
     synchronized String reset() {
+        ++browserTicket;
         String result = MainActivity.request("{\"op\":\"reset\"}");
         transfers.reset();
         return result;

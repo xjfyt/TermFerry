@@ -2,16 +2,20 @@ package io.termferry.mobile;
 
 import android.annotation.SuppressLint;
 import android.app.Activity;
+import android.app.AlertDialog;
 import android.content.Intent;
 import android.content.pm.ApplicationInfo;
 import android.content.res.Configuration;
 import android.graphics.Bitmap;
 import android.graphics.Insets;
+import android.graphics.Typeface;
+import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.WindowInsets;
+import android.view.WindowManager;
 import android.webkit.RenderProcessGoneDetail;
 import android.webkit.WebChromeClient;
 import android.webkit.WebResourceRequest;
@@ -20,6 +24,7 @@ import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
 import android.widget.FrameLayout;
+import android.widget.TextView;
 import android.window.OnBackInvokedDispatcher;
 
 import org.json.JSONObject;
@@ -39,9 +44,12 @@ public final class MainActivity extends Activity {
     static native String request(String json);
     // Internal use only. The result can contain a private key.
     static native String identity(String json);
+    // Native-only device key and browser/recovery envelope.
+    static native String sync(String json);
 
     private WebView web;
     private Bridge bridge;
+    private AlertDialog recovery;
 
     @Override
     @SuppressLint("SetJavaScriptEnabled")
@@ -88,6 +96,66 @@ public final class MainActivity extends Activity {
         frame.addView(web);
         setContentView(frame);
         web.loadUrl(ENTRY);
+    }
+
+    boolean openLogin(String url) {
+        if (web == null || isFinishing() || isDestroyed()) return false;
+        try {
+            startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(url)).addCategory(Intent.CATEGORY_BROWSABLE));
+            return true;
+        } catch (RuntimeException e) {
+            return false;
+        }
+    }
+
+    void confirmRecovery(String code, boolean zh) {
+        if (web == null || !hasWindowFocus() || isFinishing() || isDestroyed() || recovery != null) return;
+        AlertDialog prompt = new AlertDialog.Builder(this)
+            .setTitle(zh ? "显示恢复码？" : "Show recovery code?")
+            .setMessage(zh ? "请确认周围安全。恢复码可以解锁账号资料，请抄写并离线保管。"
+                : "Check that your screen is private. This code unlocks your account library. Write it down and keep it offline.")
+            .setNegativeButton(zh ? "取消" : "Cancel", null)
+            .setPositiveButton(zh ? "显示" : "Show", (dialog, which) -> {
+                if (dialog != recovery || isFinishing() || isDestroyed()) return;
+                AlertDialog reveal = new AlertDialog.Builder(this)
+                    .setTitle(zh ? "恢复码" : "Recovery code")
+                    .setMessage(code)
+                    .setPositiveButton(zh ? "关闭" : "Close", null)
+                    .create();
+                presentSecurely(reveal);
+                TextView message = reveal.findViewById(android.R.id.message);
+                if (message != null) {
+                    message.setTextIsSelectable(false);
+                    message.setLongClickable(false);
+                    message.setSaveEnabled(false);
+                    message.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO);
+                    message.setImportantForContentCapture(View.IMPORTANT_FOR_CONTENT_CAPTURE_NO);
+                    message.setTypeface(Typeface.MONOSPACE);
+                }
+            }).create();
+        presentSecurely(prompt);
+    }
+
+    private void presentSecurely(AlertDialog dialog) {
+        recovery = dialog;
+        dialog.getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
+        dialog.setOnDismissListener(d -> {
+            dialog.setMessage(null);
+            if (recovery == dialog) recovery = null;
+        });
+        dialog.show();
+        dialog.getWindow().getDecorView().getViewTreeObserver().addOnWindowFocusChangeListener(focused -> {
+            if (!focused && recovery == dialog) dialog.dismiss();
+        });
+    }
+
+    @Override
+    protected void onPause() {
+        if (recovery != null) {
+            recovery.dismiss();
+            recovery = null;
+        }
+        super.onPause();
     }
 
     @Override
