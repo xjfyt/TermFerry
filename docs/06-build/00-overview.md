@@ -67,7 +67,7 @@ Windows 作业在临时运行器上依次静默安装、重装和卸载，用 `d
 ```sh
 cargo test --locked -p termferry-mobile -p termferry-ssh
 (cd apps/mobile/ui && npm ci --ignore-scripts && npm test && npm run build)
-(cd apps/mobile/ui && npx playwright install chromium && npm run test:layout)
+(cd apps/mobile/ui && npx playwright install chromium && npm run test:mobile)
 ```
 
 [Android 脚本](../../apps/mobile/android/build.sh)支持 macOS 和 Linux 构建主机。准备 JDK 17、Gradle 8.14.3、Android SDK Platform 35、Build Tools 35.0.0、Platform Tools 和 NDK r27c。配置 `JAVA_HOME`、`ANDROID_HOME`，可用 `ANDROID_NDK_HOME` 指定 NDK 目录，`GRADLE` 指定 Gradle 可执行文件。已装好依赖时可以加 `--offline`。安装前确认选择的是测试设备。
@@ -75,16 +75,18 @@ cargo test --locked -p termferry-mobile -p termferry-ssh
 ```sh
 rustup target add aarch64-linux-android
 apps/mobile/android/build.sh
+gradle -p apps/mobile/android :app:testDebugUnitTest :app:lintDebug
 adb install -r -t apps/mobile/android/app/build/outputs/apk/debug/app-debug.apk
 adb shell am start -n io.termferry.mobile/.MainActivity
 ```
 
-APK 只含 arm64-v8a 和优化后的 Rust 库，使用本地调试签名，默认关闭调试器。仅在隔离夹具下使用 `TF_WEBVIEW_DEBUG=1` 重新构建开启检查器。脚本校验 16 KiB 对齐，发行签名、商店上传、其他 ABI 和旧系统另验。
+APK 只含 arm64-v8a 和优化后的 Rust 库，使用本地调试签名，默认关闭调试器。仅在隔离夹具下使用 `TF_WEBVIEW_DEBUG=1` 重新构建开启检查器。此时使用独立包名 `io.termferry.mobile.verification`，启动组件为 `io.termferry.mobile.verification/io.termferry.mobile.MainActivity`，与常规应用的本机资料分开。脚本校验 16 KiB 对齐，发行签名、商店上传、其他 ABI 和旧系统另验。
 
 [Apple 脚本](../../apps/mobile/ios/build.sh)在 Apple Silicon 和完整 Xcode 环境生成本机模拟器包及未签名真机包。两次构建均静态链接 Rust，默认 Debug 配置。先用脚本准备库、图标和界面，再在 [Xcode 工程](../../apps/mobile/ios/TermFerry.xcodeproj/project.pbxproj)中选择设备和签名团队进行真机安装。
 
 ```sh
 rustup target add aarch64-apple-ios-sim aarch64-apple-ios
+apps/mobile/ios/test.sh
 apps/mobile/ios/build.sh simulator
 apps/mobile/ios/build.sh device
 ```

@@ -3,9 +3,11 @@
 > **对应代码** — [服务入口](../../apps/server/src/main.rs)、[配置读取](../../apps/server/src/config.rs)、[登录处理](../../apps/server/src/auth.rs)、[迁移](../../apps/server/migrations/0001_core.sql)、[部署文件](../../deploy/compose.yaml)
 >
 > **维护提示** — 身份、数据库、网络、密钥或恢复方式变化时更新
-> **最后验证** — 2026-12-22（实现对照，正式 Casdoor 实例仍需联调）
+> **最后验证** — 2026-12-26（复核移动端身份边界，正式 Casdoor 实例仍需联调）
 
 **CURRENT**。TermFerry 面向个人自建环境。服务端使用 PostgreSQL 和两个 Casdoor 应用。网络连通、OIDC 协议、设备授权、加密数据解密需要分别验证。
+
+[手机和平板](../11-hosts/03-mobile/01-overview.md)当前直连 SSH，不读取本页的服务端配置。本机凭据仅交给设备保管，不能通过自建账号同步或恢复。
 
 ## 一、环境变量
 

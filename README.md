@@ -31,7 +31,7 @@ SFTP 左右栏均可选择本地目录或远端主机，支持两台主机间复
 
 ### 1、手机和平板
 
-[Android、iPhone 和 iPad 开发预览](docs/11-hosts/03-mobile/01-overview.md)复用 Rust SSH 核心，支持本机主机、直接连接、多会话、触控辅助键和只读 SFTP 浏览。移动端暂未接入账号同步，登录凭据只用于当次连接。见[本地构建](docs/06-build/00-overview.md)。移动包未进入正式发行渠道。
+[Android、iPhone 和 iPad 开发预览](docs/11-hosts/03-mobile/01-overview.md)复用 Rust SSH 核心，支持本机主机、直接连接、多会话、触控辅助键、输出查找、命令片段和 SFTP 单文件上传下载。登录默认仅本次，可按主机选择在设备上保存凭据。移动端暂未接入账号同步。见[本地构建](docs/06-build/00-overview.md)。移动包未进入正式发行渠道。
 
 ## 二、从另一台电脑连接
 

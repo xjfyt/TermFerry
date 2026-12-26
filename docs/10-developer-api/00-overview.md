@@ -81,12 +81,18 @@ Web 使用 HttpOnly、SameSite=Lax 的 `tf_session` Cookie，HTTPS 时设置 Sec
 
 | 操作 | 约定 |
 |---|---|
-| `load`、`save` | 原生层处理。UTF-8 的 `value` 上限 1 MiB，首次读取为空。只持久化版本 1 的 `hosts`、`pins`、`font` 和 `language` |
+| `load`、`save` | 原生层处理。UTF-8 的 `value` 上限 1 MiB，首次读取为空。版本 1 的字段为 `hosts`、`pins`、`snippets`、`font` 和 `language`。旧资料缺少 `snippets` 时按空数组读取。每个片段含 `id`、`name` 与最多 4096 个 UTF-16 单元的单行 `command` |
+| `vaultInfo`、`vaultSave`、`vaultDelete` | 原生凭据索引用 `slot`，值为主机 ID 的 32 个小写十六进制字符。查询仅返回 `kind` 为 `password`、`key` 或空。确认登录成功且勾选保存后才提交目标、指纹和认证字段。删除可重复执行 |
+| `connectSaved` | 提交 `slot`、会话 ID、行列和目标，不提交认证字段。原生核对 `host`、`port`、`username` 和 `fingerprint`，在本机补全 `connect`，Rust 在认证前核验服务端密钥 |
 | `probe` | 每次使用新字符串 `id`，发送 `host` 和 `port`。在 `poll` 收到 `fingerprint` 或 `closed` 后终止本次探测 |
 | `connect` | 独立 `id`，目标、`username`、核对后的 `fingerprint`、`cols`、`rows` 和当次 `password` 或 `privateKey` 与可选 `passphrase`。仅在 `ready` 后传输终端输入 |
 | `input`、`resize` | 关联会话 ID。输入 `data` 为标准 Base64，解码后每次最多 8192 字节。调整只保留最新行列数 |
-| `list`、`preview` | 每次另带 `token`，目录起点为 `.`，后续为绝对路径。响应 `directory`、`preview` 或 `fileError`。同一会话同时处理一个文件请求，15 秒超时，忽略过期结果 |
+| `list`、`preview` | 每次另带 `token`，目录起点为 `.`，后续为绝对路径。响应 `directory`、`preview` 或 `fileError`。同一会话同时处理一个浏览请求，15 秒超时，忽略过期结果 |
+| `pickUpload`、`exportDownload`、`discardFile` | 原生层以 32 个小写十六进制字符的 `token` 关联唯一的暂存文件。上传选择和下载另存通过 `termferryFileResult({token,ok,name?,size?,error?})` 异步应答。导出要带 `name`，仅在下载完成后允许。释放时按标识清理 |
+| `upload`、`download`、`cancel` | 传入会话 `id`、`token`，前两者另带远端绝对路径 `path`。宿主拒绝页面提供的 `local`，自行传入私有文件路径。上限 128 MiB。Rust 回报 `progress`、`transferred` 的 `bytes`、`total` 或 `fileError.reason`。取消以最终事件为准 |
 | `poll`、`close`、`reset` | `events` 按会话 ID 分发，`output.data` 保留原始字节的 Base64。终止时 `closed.reason` 区分正常结束、认证、密钥变化和网络等。关闭单页取消对应任务，页面重载和销毁清理全部任务 |
+
+[传输](../../apps/mobile/core/src/transfer.rs)使用单独的 SSH 通道，按 32 KiB 分块。进度通知至多每秒 10 次，单次响应超时 15 秒，流式阶段最长 30 分钟。上传仅使用标准 SFTP v3 无覆盖重命名，不使用覆盖扩展。
 
 最多同时存在 8 个探测或会话。UI 只对当前连接回放显示数据，无自动重发。回归入口见 [C ABI 回环测试](../../apps/mobile/core/tests/loopback.rs)和[布局测试](../../apps/mobile/ui/test/layout.mjs)。
 
