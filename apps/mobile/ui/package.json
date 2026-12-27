@@ -10,7 +10,7 @@
     "typecheck": "tsc --noEmit",
     "dev": "vite build --watch",
     "test:layout": "npm run build && node test/layout.mjs",
-    "test:mobile": "npm run test:layout && node test/credentials.mjs && node test/transfer.mjs && node test/snippets.mjs && node test/find.mjs && node test/config.mjs && node test/identities.mjs && node test/routes.mjs && node test/recovery.mjs && node test/tunnels.mjs && node test/manage.mjs && node test/batch-download.mjs && node test/reconnect.mjs && node test/sync.mjs && node test/sync-resume.mjs && node test/hosts.mjs && node test/cloud-identities.mjs && node test/cloud-login.mjs && node test/settings.mjs && node test/terminal-touch.mjs && node test/session-tabs.mjs && node test/servers.mjs"
+    "test:mobile": "npm run test:layout && node test/credentials.mjs && node test/transfer.mjs && node test/snippets.mjs && node test/find.mjs && node test/config.mjs && node test/identities.mjs && node test/routes.mjs && node test/recovery.mjs && node test/tunnels.mjs && node test/manage.mjs && node test/batch-download.mjs && node test/reconnect.mjs && node test/sync.mjs && node test/sync-resume.mjs && node test/hosts.mjs && node test/cloud-identities.mjs && node test/cloud-login.mjs && node test/settings.mjs && node test/terminal-touch.mjs && node test/session-tabs.mjs && node test/servers.mjs && node test/workspace-tools.mjs"
   },
   "dependencies": {
     "@xterm/addon-fit": "0.11.0",
