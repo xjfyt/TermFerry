@@ -1,5 +1,5 @@
 #!/bin/bash
-# Run file staging and credential/sync routing with an isolated cache,
+# Run browser routing, file staging and credential/sync routing with an isolated cache,
 # simulated picker and in-memory keychain on macOS.
 set -euo pipefail
 cd "$(dirname "$0")"
@@ -11,3 +11,5 @@ xcrun --sdk macosx swiftc -swift-version 5 CredentialVault.swift tests/Credentia
 "$work/vault"
 xcrun --sdk macosx swiftc -swift-version 5 CredentialVault.swift SyncVault.swift tests/SyncVaultTests.swift -o "$work/sync"
 "$work/sync" "$work"
+xcrun --sdk macosx swiftc -swift-version 5 BrowserRoute.swift tests/BrowserRouteTests.swift -o "$work/browser"
+"$work/browser" "$work"

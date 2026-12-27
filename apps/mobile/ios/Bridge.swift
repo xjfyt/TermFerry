@@ -53,18 +53,27 @@ private enum NativeRequests {
         return String(validatingCString: result) ?? invalidRequest
     }
 
-    static func handle(_ json: String, files: FileTransfers) -> SyncVault.Reply {
+    static func handle(_ json: String, files: FileTransfers, ports: BrowserPorts) -> (SyncVault.Reply, BrowserAction?) {
         // Each byte in a saved string can expand to a six-byte JSON escape.
         guard json.utf8.count <= 6 * maxBytes + 512,
               let request = try? JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: Any],
               let op = request["op"] as? String, request["local"] == nil else {
-            return SyncVault.Reply(text: invalidRequest)
+            return (SyncVault.Reply(text: invalidRequest), nil)
         }
         if op == "sync" {
-            guard let url = try? storageURL("account.sqlite3") else { return SyncVault.Reply(text: storageError) }
-            return SyncVault.handle(request, database: url, rust: sync)
+            guard let url = try? storageURL("account.sqlite3") else { return (SyncVault.Reply(text: storageError), nil) }
+            return (SyncVault.handle(request, database: url, rust: sync), nil)
         }
-        return SyncVault.Reply(text: local(json, op: op, request: request, files: files))
+        if op == "browse" {
+            guard let route = ports.open(request) else { return (SyncVault.Reply(text: invalidRequest), nil) }
+            return (SyncVault.Reply(text: #"{"ok":true}"#), .open(route))
+        }
+        if op == "closeBrowser" {
+            guard let owner = BrowserOwner(request) else { return (SyncVault.Reply(text: invalidRequest), nil) }
+            return (SyncVault.Reply(text: #"{"ok":true}"#), .close(owner))
+        }
+        let text = local(json, op: op, request: request, files: files)
+        return (SyncVault.Reply(text: text), ports.observe(op, request, text))
     }
 
     private static func local(_ json: String, op: String, request: [String: Any], files: FileTransfers) -> String {
@@ -113,6 +122,8 @@ final class Bridge: NSObject, WKScriptMessageHandlerWithReply {
 
     private let picker: DocumentPicker
     private let files: FileTransfers
+    private let ports = BrowserPorts(queue: Bridge.queue)
+    private var browser: ForwardedBrowser?
     private weak var host: UIViewController?
     private var page = UUID()
     private var loginTask = UIBackgroundTaskIdentifier.invalid
@@ -130,10 +141,45 @@ final class Bridge: NSObject, WKScriptMessageHandlerWithReply {
         page = UUID()
         hideRecovery()
         endLogin()
-        Self.queue.async { [files] in
+        browser?.close()
+        browser = nil
+        Self.queue.async { [files, ports] in
+            ports.reset()
             _ = NativeRequests.rust(#"{"op":"reset"}"#)
             files.reset()
         }
+    }
+
+    private func apply(_ action: BrowserAction, web: WKWebView?) -> Bool {
+        switch action {
+        case .open(let route):
+            guard browser == nil, let host, host.presentedViewController == nil, let web,
+                  web.url == entry, let container = host.viewIfLoaded,
+                  container.window?.windowScene?.activationState == .foregroundActive else { return false }
+            let panel = ForwardedBrowser(route: route)
+            browser = panel
+            let current = page
+            panel.onClose = { [weak self, weak panel, weak web] failed in
+                guard let self, self.page == current, let panel, self.browser === panel else { return }
+                panel.close()
+                self.browser = nil
+                guard let web, web.url == self.entry else { return }
+                var result = ["id": route.owner.id, "rule": route.owner.rule]
+                if failed { result["error"] = "browser" }
+                web.callAsyncJavaScript("window.termferryBrowserClosed?.(result)", arguments: ["result": result],
+                                        in: nil, in: .page, completionHandler: nil)
+            }
+            panel.show(in: container)
+        case .close(let owner):
+            guard owner == browser?.route.owner else { return true }
+            browser?.close()
+            browser = nil
+        case .invalidate(let owners):
+            guard let owner = browser?.route.owner, owners.contains(owner) else { return true }
+            browser?.close()
+            browser = nil
+        }
+        return true
     }
 
     private func endLogin() {
@@ -201,11 +247,15 @@ final class Bridge: NSObject, WKScriptMessageHandlerWithReply {
         }
         picker.web = message.webView
         let current = page
-        Self.queue.async { [weak self, files] in
-            let result = NativeRequests.handle(json, files: files)
+        Self.queue.async { [weak self, files, ports] in
+            let (result, action) = NativeRequests.handle(json, files: files, ports: ports)
             DispatchQueue.main.async { [weak self] in
                 guard let self, self.page == current else {
                     replyHandler(nil, "TermFerry page closed")
+                    return
+                }
+                if let action, !self.apply(action, web: self.picker.web) {
+                    replyHandler(SyncVault.browserError, nil)
                     return
                 }
                 if result.busy == false { self.endLogin() }
