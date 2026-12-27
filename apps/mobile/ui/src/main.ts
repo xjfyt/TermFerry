@@ -1,34 +1,34 @@
 import {
-  ArrowRight, ArrowUpRight, ChevronRight, X, HardDrive, KeyRound, Languages, Monitor,
+  ArrowRight, ArrowUpRight, X, KeyRound,
   Server, Plus, Settings, ShieldCheck, SquareTerminal, Trash2,
-  Braces, Minus, FileText, CircleAlert,
+  Braces, CircleAlert,
 } from 'lucide'
 import { forget, removeLoginAction, sameLogin, storedKind } from './credentials'
-import { identityPage } from './identities'
-import { configAction } from './config'
+import { identityPage, refreshIdentities } from './identities'
+import { SettingsPage } from './settings'
+import { refreshSessionTabs } from './session-tabs'
+import { bindingForm } from './cloud-login'
 import { HostDirectory } from './hosts'
 import { describePin } from './routes'
 import { snippetPage } from './snippets'
-import searchLicense from '../node_modules/@xterm/addon-search/LICENSE?raw'
 import { identifier } from './bridge'
 import { type Host, endpoint, parseTarget, pinKey } from './model'
 import { account, inCloud, initSync, prefs, edit, load } from './store'
-import { showReadOnly, syncButton, syncChanged } from './sync'
+import { showReadOnly, syncChanged } from './sync'
 import { active, choose, connect, initSessions, sessions, workspace } from './sessions'
 import { button, confirmAction, el, field, icon, language, sheet, t, toast } from './ui'
 import logo from '../../../../assets/TermFerry.png'
-import notices from '../../../console/public/notices.txt?raw'
-import fontNotice from '../../../../assets/LICENSE-SourceCodePro?raw'
 import './style.css'
 
 type Page='hosts'|'sessions'|'terminal'|'snippets'|'keys'|'settings'
 let page:Page='hosts'
 const library=new HostDirectory(hostEditor,quickConnect)
+const preferences=new SettingsPage(refresh,()=>go('keys'))
 const root=document.getElementById('app')!
 const nav=el('nav','nav')
 const main=el('main','main')
 const side=el('aside','side')
-const dock=el('div','dock',side,workspace)
+const dock=el('div','dock expanded',side,workspace)
 root.append(nav,main,dock)
 initSessions(refresh,go)
 
@@ -45,7 +45,7 @@ function go(next:Page) {
   if (page==='hosts') library.mount(main)
   if (page==='snippets') snippetPage(main)
   if (page==='keys') identityPage(main)
-  if (page==='settings') settings()
+  if (page==='settings') preferences.mount(main)
   main.scrollTop=0
   refresh()
 }
@@ -71,6 +71,7 @@ function refresh() {
   nav.replaceChildren(el('div','nav-brand',brand,el('strong','','TermFerry')),...tabs)
   if (page==='hosts') library.render()
   if (page==='sessions' || page==='terminal') sessionList()
+  refreshSessionTabs()
 }
 
 function sessionList() {
@@ -160,9 +161,7 @@ function hostEditor(existing?:Host,initialGroup='') {
   group.setAttribute('list',choices.id)
   const help=el('p','muted',t('连接时再输入密码或私钥。','Enter your password or private key when connecting.'))
   const login=el('div','fields',help)
-  if (inCloud) help.textContent=existing && account?.identities?.[h.id]?
-    t('已关联同步身份。在本机核对并保存指纹后可使用。','A synced identity is available after you verify and save the host key here.'):
-    t('更改会同步到其他设备。登录时可手动输入凭据。','Edits sync to other devices. Enter credentials when connecting.')
+  const link=inCloud?bindingForm(h,login,user,addr,port,jump):undefined
   if (existing && !inCloud) void storedKind(h.id).then(kind=>{
     if (kind && dialog.open) login.replaceChildren(
       el('div','saved-hint',icon(ShieldCheck),kind==='key'?t('本机已保存私钥','Key saved on device'):t('本机已保存密码','Password saved on device')),
@@ -204,6 +203,7 @@ function hostEditor(existing?:Host,initialGroup='') {
     if (jump.value) result.jumpId=jump.value
     const changed=existing && !sameLogin(h,result)
     if (changed && dependent) return inUse()
+    const binding=link?.change()
     async function commit() {
       if (!dialog.open || saving) return
       saving=true
@@ -215,17 +215,18 @@ function hostEditor(existing?:Host,initialGroup='') {
           p.resume=p.resume.filter(id=>id!==h.id)
           for (const key of Object.keys(p.pins)) if (key.startsWith('via/'+h.id+'/')) delete p.pins[key]
         }
-      },changed?()=>forget(h):undefined)
+      },changed?()=>forget(h):undefined,binding)
       saving=false
       if (!ok) return
       const shouldOpen=open && dialog.open
       close()
-      library.reset(result)
+      const actual=prefs.hosts.find(row=>row.id===result.id) ?? result
+      library.reset(actual)
       go('hosts')
-      if (shouldOpen) connect(result)
+      if (shouldOpen) connect(actual)
     }
-    if (changed) confirmAction(t('更改登录信息？','Change login details?'),
-      inCloud?t('会同步到其他设备，并解除原有的身份和启动片段关联。','This change syncs to other devices and detaches any linked identity and startup snippet.'):
+    if (changed || (existing && binding)) confirmAction(t('更改登录信息？','Change login details?'),
+      binding?link!.confirmation(result,!!changed):inCloud?t('会同步到其他设备，并解除原有的身份和启动片段关联。','This change syncs to other devices and detaches any linked identity and startup snippet.'):
       t('更改地址、端口、用户名或跳板机会移除此主机的本机凭据。','Changing the address, port, username or jump host removes the saved login.'),
       t('更改','Change'),commit)
     else void commit()
@@ -249,76 +250,10 @@ function hostEditor(existing?:Host,initialGroup='') {
     button(t('保存并连接','Save & connect'),null,()=>void save(true),'primary'))
 }
 
-function knownHosts() {
-  const {body}=sheet(t('已信任的主机','Trusted hosts'))
-  function render() {
-    const entries=Object.entries(prefs.pins)
-    body.replaceChildren(el('p','muted',entries.length?
-      t('只在已核实服务器更换密钥时移除旧指纹。','Only remove an old key after verifying a server key rotation.'):
-      t('尚未保存主机指纹。','No saved fingerprints.')))
-    for (const [key,fp] of entries) {
-      const addr=describePin(key)
-      body.append(el('div','pin',el('bdi','cut',addr),
-        button(t('移除指纹','Forget key')+' '+addr,Trash2,()=>{
-          confirmAction(t('移除已信任的指纹？','Forget host key?'),addr+' · '+
-            (inCloud?t('下次使用同步身份前需重新核对指纹。','Verify the host key again before using the synced identity.'):
-            t('会一并移除此地址和端口下所有用户的本机凭据。','All saved logins for this address and port will also be removed.')),
-            t('移除','Forget'),async()=>{
-              if (await edit(p=>{ delete p.pins[key] },async()=>{
-                for (const host of prefs.hosts) if (pinKey(host)===key && !await forget(host)) return false
-                return true
-              })) {render();settings()}
-            })
-        },'solo red'),el('code','fingerprint',fp)))
-    }
-  }
-  render()
-}
-
-function settings() {
-  const heading=el('header','title',el('h1','',t('设置','Settings')))
-  const lang=el('select')
-  lang.setAttribute('aria-label',t('语言','Language'))
-  for (const [label,value] of [[t('跟随系统','System'),'system'],['简体中文','zh'],['English','en']])
-    lang.append(new Option(label,value))
-  lang.value=prefs.language
-  lang.onchange=async()=>{
-    if (await edit(p=>{p.language=lang.value as typeof p.language})) {
-      language(prefs.language)
-      go('settings')
-    } else lang.value=prefs.language
-  }
-  const preview=el('pre','preview','~ $ ssh dev.example\n'+t('已连接','Connected')+' ▋')
-  const value=el('span','',String(prefs.font))
-  preview.style.fontSize=prefs.font+'px'
-  const zoom=async(delta:number)=>{
-    if (await edit(p=>{p.font=Math.min(28,Math.max(10,p.font+delta))})) {
-      value.textContent=String(prefs.font)
-      preview.style.fontSize=prefs.font+'px'
-      for (const s of sessions) s.term.setFontSize(s.font=prefs.font)
-    }
-  }
-  const pin=button(t('已信任的主机','Trusted hosts'),KeyRound,knownHosts,'pref')
-  pin.append(el('span','',String(Object.keys(prefs.pins).length)),icon(ChevronRight))
-  const licenses=button(t('开源许可','Open source licenses'),FileText,()=>{
-    const {body}=sheet(t('开源许可','Open source licenses'))
-    body.append(el('pre','licenses',notices+'\n@xterm/addon-search\n'+searchLicense+'\n'+fontNotice))
-  },'pref')
-  licenses.append(icon(ChevronRight))
-  const layout=el('div','settings',el('section','setting-card',
-    el('label','pref',icon(Languages),t('语言','Language'),lang),
-    el('div','pref',icon(Monitor),t('终端字号','Font size'),el('div','stepper',
-      button(t('缩小','Smaller'),Minus,()=>void zoom(-1),'solo'),value,
-      button(t('放大','Larger'),Plus,()=>void zoom(1),'solo'))),preview),
-    el('section','setting-card',syncButton(),pin,configAction(),licenses,el('p','privacy',icon(HardDrive),
-      inCloud?t('当前使用账号资料。主机和片段的修改会同步。设备密钥和信任记录仅在本机。','Using the account library. Host and snippet changes sync. Device keys and trust stay here.'):
-      t('主机、指纹、片段和偏好仅保存在本机。可在编辑主机时移除已保存的凭据。','Hosts, keys, snippets and preferences stay on this device. Edit a host to remove its saved login.'))))
-  main.replaceChildren(heading,layout)
-}
-
 function back() {
   const dialogs=document.querySelectorAll<HTMLDialogElement>('dialog[open]')
   if (dialogs.length) { dialogs[dialogs.length-1].close();return true }
+  if (page==='settings' && preferences.back()) return true
   if (page==='terminal' && active?.term.closeSearch()) return true
   if (page==='terminal') {go('sessions');return true}
   if (page!=='hosts') {go('hosts');return true}
@@ -347,9 +282,11 @@ load().then(()=>{
       if (switched) library.reset()
       if (page==='hosts' && !switched) refresh()
       else if (page==='terminal' || page==='sessions') refresh()
-      else if (page!=='keys' || switched) go(page)
+      else if (page==='keys' && !switched) refreshIdentities()
+      else go(page)
     }
     syncChanged()
+    if (page==='settings') preferences.statusChanged()
   },()=>!sessions.length && !document.querySelector('dialog[open]:not(.sync-sheet)'))
   go('hosts')
 }).catch(()=>{
