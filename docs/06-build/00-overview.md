@@ -4,7 +4,7 @@
 >
 > **维护提示** — 更换 Rust、运行器、安装包、镜像、签名或 CI 触发方式时更新
 >
-> **最后验证** — 2026-12-27（移动 SSH 工具、浏览器与构建入口）
+> **最后验证** — 2026-12-27（移动多选、批量操作与动画回归入口）
 
 **CURRENT**。TermFerry 提供无发行签名的[版本下载](https://github.com/xjfyt/TermFerry/releases)。工作流只把制品保存在本次运行下，不会自动发布 Release、上传镜像仓库、登录测试机或获取生产凭据。部署步骤见[自建服务与恢复](01-deployment.md)。
 
@@ -70,7 +70,7 @@ cargo test --locked -p termferry-mobile -p termferry-ssh -p termferry-vault
 (cd apps/mobile/ui && npx playwright install chromium && npm run test:mobile)
 ```
 
-`npm run test:mobile` 一次构建后运行布局、凭据、文件、片段、查找、配置迁移、密钥、跳板、恢复、端口转发、目录操作、批量下载、重连、账号同步、同步恢复、主机目录、账号身份、同步登录、设置、终端触摸、会话标签、服务切换和[工具页切换与网页回收](../../apps/mobile/ui/test/workspace-tools.mjs)用例。Chromium 使用模拟桥。通过 `cargo test --locked -p termferry-mobile --test tunnels` 检查本地、远程、SOCKS5 和网页转发。Unix 上的[网页证书测试](../../apps/mobile/core/src/browser/tests.rs)调用 `openssl` 临时创建测试证书。[同步回环](../../apps/mobile/core/tests/sync_roundtrip.rs)使用真实 Rust 客户端和临时 HTTP、SSH 服务，模拟身份提供方与密文日志。完整服务端与 PostgreSQL 验证另用 `scripts/check-stack.mjs`。下列原生单测分别使用 JVM 和 macOS 上的隔离存储替身，系统密钥管理功能仍需在目标设备上验收。
+`npm run test:mobile` 一次构建后运行布局、凭据、文件、片段、查找、配置迁移、密钥、跳板、恢复、端口转发、目录操作、批量下载、重连、账号同步、同步恢复、主机目录、账号身份、同步登录、设置、终端触摸、会话标签、服务切换、[工具页切换与网页回收](../../apps/mobile/ui/test/workspace-tools.mjs)、[主机手势](../../apps/mobile/ui/test/host-gesture.mjs)、[批量修改](../../apps/mobile/ui/test/host-batch.mjs)、[批量登录](../../apps/mobile/ui/test/host-connections.mjs)和[动效](../../apps/mobile/ui/test/motion.mjs)用例。Chromium 下单独检查手势，涉及原生调用的场景使用模拟桥。通过 `cargo test --locked -p termferry-mobile --test tunnels` 检查本地、远程、SOCKS5 和网页转发。Unix 上的[网页证书测试](../../apps/mobile/core/src/browser/tests.rs)调用 `openssl` 临时创建测试证书。[同步回环](../../apps/mobile/core/tests/sync_roundtrip.rs)使用真实 Rust 客户端和临时 HTTP、SSH 服务，模拟身份提供方与密文日志。完整服务端与 PostgreSQL 验证另用 `scripts/check-stack.mjs`。下列原生单测分别使用 JVM 和 macOS 上的隔离存储替身，系统密钥管理功能仍需在目标设备上验收。
 
 移动包内置[终端色表](../../apps/mobile/ui/src/terminal-palettes.json)。调整[共享预设](../../crates/model/src/presets.rs)后运行 `UPDATE_TERMINAL_PALETTES=1 cargo test --locked -p termferry-mobile --test terminal_palettes` 更新并审查差异。常规测试只比较预设和快照。重新构建移动界面后再分别打包。
 

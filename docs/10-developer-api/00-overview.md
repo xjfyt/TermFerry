@@ -3,7 +3,7 @@
 > **对应代码** — [API 路由](../../apps/server/src/main.rs)、[设备](../../apps/server/src/devices.rs)、[同步](../../apps/server/src/sync.rs)、[网关授权](../../crates/web/src/api.rs)
 >
 > **维护提示** — 路由、字段、权限、错误和兼容规则变化时更新
-> **最后验证** — 2026-12-27（TF-67 移动端口转发与原生浏览器桥接代码核对）
+> **最后验证** — 2026-12-27（TF-68 移动主机批量操作、同步保护与触觉桥接代码核对）
 
 **CURRENT**。下表使用绝对路由。身份来自服务端验证的会话。所有设备、库与操作 ID 使用 UUID，记录 ID 使用不透明字符串。请求的 JSON 体上限为 1 MiB。
 
@@ -86,6 +86,7 @@ Web 使用 HttpOnly、SameSite=Lax 的 `tf_session` Cookie，HTTPS 时设置 Sec
 | `connectSaved` | 提交 `slot`、会话 ID、行列和目标，不提交认证字段。原生核对 `host`、`port`、`username` 和 `fingerprint`，在本机补全 `connect`，Rust 在认证前核验服务端密钥 |
 | `identityList`、`identityCreate`、`identityDelete` | 使用独立的 `keyId`，格式与 `slot` 相同。创建时提交 `name` 与可选的 `privateKey`、`passphrase`，省略私钥时生成 Ed25519。列表 `identities` 只返回标识、名称、`publicKey` 和 `fingerprint` |
 | `connectIdentity` | 提交 `keyId`、会话 ID、行列、目标及已核对的指纹。原生层取出密钥并补全 `connect`，不修改按主机保存的凭据 |
+| `selectionHaptic` | 仅原生层处理内置页面的 `{"op":"selectionHaptic"}`。多余字段返回 `error="invalid"`。`ok=true` 仅表示已接受请求，设备可能没有触觉反馈 |
 | `probe` | 每次使用新字符串 `id`，发送 `host` 和 `port`。在 `poll` 收到 `fingerprint` 或 `closed` 后终止本次探测 |
 | `connect` | 独立 `id`，目标、`username`、核对后的 `fingerprint`、`cols`、`rows` 和当次 `password` 或 `privateKey` 与可选 `passphrase`。也可单独提交 `interactive=true` 进行键盘交互认证。仅在 `ready` 后传输终端输入 |
 | `answer` | `challenge` 事件含会话 ID、单次随机标识 `challenge`、`name`、`instructions` 与 `prompts[{text,echo}]`。回复携带同一 ID、标识及等长 `answers` 数组。过期回答无效，关闭会话取消认证 |
@@ -101,6 +102,14 @@ Web 使用 HttpOnly、SameSite=Lax 的 `tf_session` Cookie，HTTPS 时设置 Sec
 可选的[本机终端偏好](../../apps/mobile/ui/src/terminal-options.ts)存于 `terminalPrefs`。配色 `theme` 可取 `default`（桌面默认 Homebrew）、`desk-<id>`（[其他桌面预设](../../apps/mobile/ui/src/terminal-palettes.json)）或移动配色 `ocean`、`black`、`dusk`、`paper`。未知值回退到默认。光标 `cursor` 取 `block`、`bar`、`underline`，`blink` 为布尔值，回滚行数 `scrollback` 取 1000、3000、5000 或 10000。辅助栏优先键组 `toolbar` 取 `standard`、`shell`、`navigation` 或 `function`。缺省值依次为 `default`、`block`、`true`、3000、`standard`。不写入账号的 `save.data`。
 
 [主机](../../apps/mobile/ui/src/model.ts)保留布尔字段 `favorite` 以兼容旧资料。新建时写 `false`，编辑时保留原值，不参与筛选和排序。主机可带 `jumpId`，引用已保存的直连主机。跳板目标的信任键使用 `via/<jumpId>/<endpoint>`，直连键保持原格式。恢复列表 `resume` 最多 8 个已保存的主机 ID，仅用于显示重新登录入口。
+
+[主机选择](../../apps/mobile/ui/src/host-selection.ts)在有效长按时请求一次触觉反馈。点图标和按键选择不发送请求。原生层仅在前台内置页可见、未被浏览器等界面遮挡时尝试反馈。[Android](../../apps/mobile/android/app/src/main/java/io/termferry/mobile/MainActivity.java)要求当前触摸仍有效，同一次按压的系统和页面 `LONG_PRESS` 反馈合并。iOS 核对内置主框架与活动窗口，使用 `UISelectionFeedbackGenerator`。该操作不进入 Rust，不传主机标识，不接受时长、强度等参数。反馈失败不影响选择。
+
+[批量编辑](../../apps/mobile/ui/src/host-batch.ts)仅处理当前范围内可编辑的主机。同步刷新后按标识核对已选主机的名称、连接目标、用户名、跳板、分组、身份引用和受信指纹。记录消失或上述信息变化时清空选择并提示重选。移动、创建副本和删除在提交时复核资料库、当前资料及账号版本，[本机资料](../../apps/mobile/ui/src/store.ts)通过 `save` 写入，账号资料通过 `sync` 提交 `action="save"` 和 `generation`。
+
+删除主机时一并清理对应的 `resume` 和以已删主机为跳板的本机信任记录。本机资料先逐项执行 `vaultDelete`，再保存资料文件。两者无法共用事务，保存失败时主机仍在，部分登录凭据可能需要重新输入。
+
+[批量连接和 SFTP](../../apps/mobile/ui/src/host-connections.ts)由页面顺序调度既有[会话](../../apps/mobile/ui/src/sessions.ts)接口。启动前核算 8 个标签的容量，计入需要新开的跳板。逐台复核目标、跳板、关联身份及指纹，沿用单台的认证和信任流程。取消、失败、资料失效、离开当前会话或切到后台后停止发起后续登录，保留已建立的会话。无需新增批量桥接操作或 HTTP 路由。
 
 `probe`、`connect`、`connectSaved` 和 `connectIdentity` 可带 `via`，其值为在线直连会话的 ID。显式空值、未知会话和嵌套跳板均拒绝。认证总时限 120 秒，每轮最多 32 个问题，回答单条不超过 16 KiB、合计不超过 64 KiB。
 

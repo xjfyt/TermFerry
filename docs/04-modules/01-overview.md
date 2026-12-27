@@ -1,7 +1,7 @@
 # 模块职责与依赖方向
 
 > **维护提示** — 新增进程、共享模型或运行依赖时更新
-> **最后验证** — 2026-12-27（移动连接管理、SSH 工具与原生网页视图）
+> **最后验证** — 2026-12-27（移动主机选择、批量操作、手势与动效）
 
 > **对应代码** — [工作区清单](../../Cargo.toml)。
 
@@ -15,7 +15,7 @@
 |---|---|---|
 | `apps/desktop` | GPUI 窗口、主题、语言、操作分发、后台任务入口 | 直接查询云数据库 |
 | [移动核心](../../apps/mobile/core/src/bridge.rs) | 处理 SSH、跳板、交互认证、PTY、SFTP、转发、原生密钥操作、[账号同步](../../apps/mobile/core/src/sync.rs)和[按服务选择资料库](../../apps/mobile/core/src/sync/servers.rs) | GPUI、浏览器、桌面本地文件 |
-| [移动界面](../../apps/mobile/ui/src/main.ts)、[Android](../../apps/mobile/android/build.sh)、[iOS](../../apps/mobile/ios/build.sh) | [主机目录](../../apps/mobile/ui/src/hosts.ts)、[SSH 工具选择](../../apps/mobile/ui/src/tool-directory.ts)、[独立网页视图](../../apps/mobile/ui/src/remote-browser.ts)、[常驻标签](../../apps/mobile/ui/src/session-tabs.ts)、[终端配色](../../apps/mobile/ui/src/terminal-options.ts)、[共享图标](../../apps/console/src/artwork.ts)、[密钥与身份](../../apps/mobile/ui/src/identities.ts)、[设置](../../apps/mobile/ui/src/settings.ts)、离线包资源、原生窗口、键盘、私有资料、系统凭据、文件选择器与会话桥接 | 在应用桥内执行远端脚本、桌面主密钥和 Web 网关身份 |
+| [移动界面](../../apps/mobile/ui/src/main.ts)、[Android](../../apps/mobile/android/build.sh)、[iOS](../../apps/mobile/ios/build.sh) | [主机目录](../../apps/mobile/ui/src/hosts.ts)、[手势](../../apps/mobile/ui/src/host-gesture.ts)、[主机选择](../../apps/mobile/ui/src/host-selection.ts)、[批量修改](../../apps/mobile/ui/src/host-batch.ts)、[批量连接](../../apps/mobile/ui/src/host-connections.ts)、[动效](../../apps/mobile/ui/src/motion.ts)、[SSH 工具选择](../../apps/mobile/ui/src/tool-directory.ts)、[独立网页视图](../../apps/mobile/ui/src/remote-browser.ts)、[常驻标签](../../apps/mobile/ui/src/session-tabs.ts)、[终端配色](../../apps/mobile/ui/src/terminal-options.ts)、[共享图标](../../apps/console/src/artwork.ts)、[密钥与身份](../../apps/mobile/ui/src/identities.ts)、[设置](../../apps/mobile/ui/src/settings.ts)、离线包资源、原生窗口、键盘、私有资料、系统凭据、文件选择器与会话桥接 | 在应用桥内执行远端脚本、桌面主密钥和 Web 网关身份 |
 | `apps/server` | Axum、设备、同步事务、Web 路由、授权决策 | GPUI、桌面密钥 |
 | `apps/gateway` | 受控 SSH 出口、WebSocket、会话回收 | 直接遍历加密数据 |
 | `apps/console` | 本地打包的 TypeScript、xterm.js | 桌面运行时、远端第三方脚本 |
