@@ -2,10 +2,12 @@ import { Terminal } from '@xterm/xterm'
 import { FitAddon } from '@xterm/addon-fit'
 import { SearchAddon } from '@xterm/addon-search'
 import {
-  ArrowDown, ArrowLeft, ArrowRight, ArrowUp, ClipboardPaste, Copy, CornerDownLeft,
-  Delete, Keyboard, X, createElement
+  ArrowDown, ArrowLeft, ArrowRight, ArrowUp, ChevronsDown, ClipboardPaste, Copy, CornerDownLeft,
+  Delete, Keyboard, KeyboardOff, X, createElement
 } from 'lucide'
 import { cursorKey, functionKeys, isShortcutKey, modifiedKey, needsPasteConfirmation } from './terminal-keys'
+import { getTerminalOptions, subscribeTerminalOptions, terminalPrefs } from './terminal-options'
+import { repeatArrow, touchGrid, visibleText } from './terminal-touch'
 import '@xterm/xterm/css/xterm.css'
 import './terminal.css'
 
@@ -42,6 +44,13 @@ export class MobileTerminal {
   private readonly pending = new Set<() => void>()
   private readonly ctrl = button('Ctrl', () => this.toggle(this.ctrl))
   private readonly alt = button('Alt', () => this.toggle(this.alt))
+  private readonly latest = button('', () => this.term.scrollToBottom(), ChevronsDown)
+  private readonly zoomLabel = div('tf-term-zoom')
+  private zoomTimer?: number
+  private readonly unsubscribe: () => void
+  private readonly stopTouch: () => void
+  private readonly stopArrows: Array<() => void> = []
+  private resetKeysOnShow = false
   private zh: boolean
   private fontSize: number
   private dialog?: HTMLDialogElement
@@ -51,20 +60,15 @@ export class MobileTerminal {
   private frame = 0
 
   constructor(mount: HTMLElement, send: (bytes: Uint8Array) => void,
-    resized: (cols: number, rows: number) => void, zh: boolean, fontSize: number) {
+    resized: (cols: number, rows: number) => void, zh: boolean, fontSize: number, zoomed?: (px: number) => void) {
     this.zh = zh
     this.fontSize = fontSize
     const font = '"Source Code Pro", monospace'
     const loaded = document.fonts.check(fontSize + 'px "Source Code Pro"')
     this.term = new Terminal({
       fontFamily: loaded ? font : 'monospace', fontSize, lineHeight: 1.08,
-      scrollback: 3000, cursorBlink: true, cursorInactiveStyle: 'outline',
+      ...this.appearance(), cursorInactiveStyle: 'outline',
       allowProposedApi: true, // SearchAddon uses xterm's decoration API.
-      theme: {
-        background: '#0b1120', foreground: '#e6edf7', cursor: '#6be2c1', cursorAccent: '#0b1120',
-        selectionBackground: '#426285', blue: '#7caaff', green: '#6be2ac', red: '#ff8e96',
-        yellow: '#f6cf86', magenta: '#cca4ff', cyan: '#6cdfea'
-      },
       linkHandler: { activate() {} }
     })
     this.term.parser.registerOscHandler(52, () => true)
@@ -73,8 +77,37 @@ export class MobileTerminal {
     this.root.append(this.view)
     mount.append(this.root)
     this.term.open(this.view)
-    this.root.append(this.keyBar())
+    this.latest.className = 'tf-term-latest'
+    this.latest.onmousedown = e => e.preventDefault()
+    this.zoomLabel.hidden = true
+    this.root.append(this.keyBar(), this.latest, this.zoomLabel)
+    const updateLatest = () => {
+      const buffer = this.term.buffer.active
+      this.latest.hidden = buffer.viewportY === buffer.baseY
+    }
+    this.unsubscribe = subscribeTerminalOptions(() => {
+      this.term.options = this.appearance()
+      this.selectKeys()
+      updateLatest()
+    })
+    this.term.onScroll(updateLatest)
+    this.term.onResize(updateLatest)
+    this.term.buffer.onBufferChange(updateLatest)
+    updateLatest()
     this.bindInput()
+    this.stopTouch = touchGrid(this.view, this.term, () => this.focus(), row => {
+      if (!this.search) this.clipboard('copy', '', row)
+    }, size => {
+      if (!this.active || this.dialog || this.search || this.fontSize === size) return
+      this.setFontSize(size)
+      zoomed?.(size)
+      this.zoomLabel.textContent = size + ' px'
+      this.zoomLabel.hidden = false
+      clearTimeout(this.zoomTimer)
+      this.zoomTimer = window.setTimeout(() => { this.zoomLabel.hidden = true }, 850)
+    })
+    window.addEventListener('blur', this.stopGesture)
+    document.addEventListener('visibilitychange', this.stopGesture)
     this.term.onData(data => {
       if (this.disposed) return
       if (this.active && (this.pressed(this.ctrl) || this.pressed(this.alt))) {
@@ -97,6 +130,12 @@ export class MobileTerminal {
     }).catch(() => {}) // The fallback font is usable even if the bundled font fails to load.
   }
 
+  private appearance() {
+    const opts = getTerminalOptions()
+    this.root.style.backgroundColor = this.view.style.backgroundColor = opts.theme.background
+    return opts
+  }
+
   private t(zh: string, en: string) { return this.zh ? zh : en }
   private pressed(key: HTMLButtonElement) { return key.getAttribute('aria-pressed') === 'true' }
   private toggle(key: HTMLButtonElement) { key.setAttribute('aria-pressed', String(!this.pressed(key))) }
@@ -105,7 +144,29 @@ export class MobileTerminal {
     this.alt.setAttribute('aria-pressed', 'false')
   }
 
+  private readonly stopGesture = () => {
+    this.stopTouch()
+    this.stopArrows.forEach(stop => stop())
+    clearTimeout(this.zoomTimer)
+    this.zoomLabel.hidden = true
+  }
+
+  private selectKeys(first = terminalPrefs.toolbar) {
+    const row = this.root.querySelector<HTMLElement>('.tf-key-scroll')
+    if (!row) return
+    row.dataset.first = first
+    // A session behind Settings has no layout box, so WebViews ignore
+    // scrollLeft until it is shown again.
+    this.resetKeysOnShow = !row.clientWidth
+    if (!this.resetKeysOnShow) row.scrollLeft = 0
+    this.root.querySelectorAll<HTMLElement>('.tf-key-jumps button').forEach(key => {
+      key.setAttribute('aria-pressed', String(key.dataset.group === first))
+    })
+  }
+
   private keyBar() {
+    this.latest.title = this.t('回到最新输出', 'Scroll to bottom')
+    this.latest.setAttribute('aria-label', this.latest.title)
     const bar = div('tf-term-tools')
     bar.role = 'group'
     bar.setAttribute('aria-label', this.t('终端按键', 'Terminal keys'))
@@ -115,6 +176,7 @@ export class MobileTerminal {
       if (document.activeElement === this.term.textarea) this.term.blur()
       else this.focus()
     }, Keyboard)
+    keyboard.append(createElement(KeyboardOff, { width: 18, height: 18, 'aria-hidden': 'true' }))
     const input = this.term.textarea!
     input.setAttribute('aria-label', this.t('终端输入', 'Terminal input'))
     input.onfocus = () => {
@@ -123,27 +185,61 @@ export class MobileTerminal {
     }
     input.onblur = () => keyboard.setAttribute('aria-pressed', 'false')
     keyboard.setAttribute('aria-pressed', 'false')
+    this.stopArrows.length = 0
     const row = div('tf-term-keys')
+    const scroll = div('tf-key-scroll')
+    scroll.dataset.first = terminalPrefs.toolbar
     this.resetModifiers()
     const key = (name: string, data: string, icon?: Parameters<typeof createElement>[0]) =>
       button(name, () => this.term.input(data), icon)
-    const cursor = (name: string, final: Parameters<typeof cursorKey>[0], icon?: Parameters<typeof createElement>[0]) =>
-      button(name, () => this.term.input(cursorKey(final, this.term.modes.applicationCursorKeysMode)), icon)
-    row.append(key('Esc', '\x1b'), key('Tab', '\t'), this.ctrl, this.alt,
-      cursor(this.t('左', 'Left'), 'D', ArrowLeft), cursor(this.t('下', 'Down'), 'B', ArrowDown),
-      cursor(this.t('上', 'Up'), 'A', ArrowUp), cursor(this.t('右', 'Right'), 'C', ArrowRight),
-      key(this.t('退格', 'Backspace'), '\x7f', Delete), key(this.t('回车', 'Enter'), '\r', CornerDownLeft),
+    const cursor = (name: string, final: Parameters<typeof cursorKey>[0], icon?: Parameters<typeof createElement>[0]) => {
+      const send = () => this.term.input(cursorKey(final, this.term.modes.applicationCursorKeysMode))
+      const arrow = button(name, send, icon)
+      if (icon) this.stopArrows.push(repeatArrow(arrow, send, () =>
+        this.active && !this.search && !this.term.options.disableStdin && !this.pressed(this.ctrl) && !this.pressed(this.alt)))
+      return arrow
+    }
+    const group = (type: string, ...keys: HTMLButtonElement[]) => {
+      const section = div('tf-key-group ' + type)
+      section.append(...keys)
+      scroll.append(section)
+    }
+    group('standard', key('Esc', '\x1b'), this.ctrl, key('Tab', '\t'), this.alt)
+    group('edit',
       button(this.t('粘贴', 'Paste'), () => this.clipboard('paste'), ClipboardPaste),
       button(this.t('复制屏幕文本', 'Copy screen text'), () => this.clipboard('copy'), Copy),
-      cursor('Home', 'H'), cursor('End', 'F'), key('PgUp', '\x1b[5~'), key('PgDn', '\x1b[6~'),
-      key('Del', '\x1b[3~'), key('Ctrl+C', '\x03'), key('Ctrl+D', '\x04'),
-      ...['/', '-', '|', '~', '_'].map(text => key(text, text)),
-      ...functionKeys.map((data, i) => key('F' + (i + 1), data)))
+      key(this.t('退格', 'Backspace'), '\x7f', Delete), key(this.t('回车', 'Enter'), '\r', CornerDownLeft))
+    group('navigation', key('Shift+Tab', '\x1b[Z'), key('Ins', '\x1b[2~'), key('Del', '\x1b[3~'),
+      cursor('Home', 'H'), key('PgUp', '\x1b[5~'), key('PgDn', '\x1b[6~'), cursor('End', 'F'))
+    group('control', key('Ctrl+C', '\x03'), key('Ctrl+D', '\x04'), key('Ctrl+R', '\x12'), key('Ctrl+L', '\x0c'))
+    group('shell', ...['/', '-', '|', '~', '_', '&', '>', '$', '*', ':', '\\', '='].map(text => key(text, text)))
+    group('function', ...functionKeys.map((data, i) => key('F' + (i + 1), data)))
+    const jump = (type: 'shell' | 'function', text: string, label: string) => {
+      const action = button(text, () => this.selectKeys(
+        scroll.dataset.first === type && scroll.scrollLeft < 1 ? 'standard' : type))
+      action.dataset.group = type
+      action.setAttribute('aria-label', label)
+      action.setAttribute('aria-pressed', String(scroll.dataset.first === type))
+      return action
+    }
+    const jumps = div('tf-key-jumps')
+    jumps.append(jump('shell', '#$', this.t('符号键', 'Symbols')), jump('function', 'Fn', this.t('功能键', 'Function keys')))
+    const arrows = div('tf-key-arrows')
+    arrows.append(cursor(this.t('左', 'Left'), 'D', ArrowLeft), cursor(this.t('下', 'Down'), 'B', ArrowDown),
+      cursor(this.t('上', 'Up'), 'A', ArrowUp), cursor(this.t('右', 'Right'), 'C', ArrowRight))
+    row.append(scroll, jumps, arrows)
     bar.append(keyboard, row)
     return bar
   }
 
+  // System Back can hide the IME while leaving the hidden xterm textarea
+  // focused. The next tap must cause a real focus transition in the WebView.
+  private readonly onImeHidden = () => {
+    if (this.active && document.activeElement === this.term.textarea) this.term.blur()
+  }
+
   private bindInput() {
+    window.addEventListener('termferryImeHidden', this.onImeHidden)
     const input = this.term.textarea!
     input.autocomplete = 'off'
     // Chromium can move the hidden caret to the beginning after a screen refresh.
@@ -188,40 +284,11 @@ export class MobileTerminal {
         this.clipboard('paste', event.data)
       }
     })
-    // xterm's scrollback is a virtual grid. Scroll by cell height without focusing on swipes.
-    let startY: number | undefined
-    let startX = 0, moved = false
-    this.view.addEventListener('touchstart', event => {
-      const point = event.touches[0]
-      startY = event.touches.length === 1 ? point.clientY : undefined
-      startX = point.clientX
-      moved = false
-    }, { passive: true })
-    this.view.addEventListener('touchmove', event => {
-      if (startY === undefined) return
-      const point = event.touches[0]
-      if (Math.abs(point.clientY - startY) > 6 || Math.abs(point.clientX - startX) > 6) moved = true
-      if (!moved) return
-      const height = this.view.querySelector('.xterm-screen')?.clientHeight || this.view.clientHeight
-      const cell = Math.max(1, height / this.term.rows)
-      const lines = Math.trunc((startY - point.clientY) / cell)
-      if (lines) {
-        this.term.scrollLines(lines)
-        startY -= lines * cell
-      }
-    }, { passive: true })
-    this.view.addEventListener('touchend', event => {
-      if (startY === undefined) return
-      if (event.cancelable) event.preventDefault()
-      if (!moved) this.focus()
-      startY = undefined
-    }, { passive: false })
-    this.view.addEventListener('touchcancel', () => { startY = undefined })
   }
 
   // A real textarea supports the system copy/paste menu in local WebViews without
   // requiring clipboard permissions. Nothing leaves this dialog until explicitly sent.
-  private clipboard(mode: 'paste' | 'copy', text = '') {
+  private clipboard(mode: 'paste' | 'copy', text = '', row?: number) {
     if (!this.active || this.dialog) return
     this.resetModifiers()
     const copy = mode === 'copy'
@@ -236,15 +303,34 @@ export class MobileTerminal {
     field.autocapitalize = 'off'
     field.spellcheck = false
     field.setAttribute('aria-label', title.textContent)
-    field.placeholder = this.t('长按以粘贴文本', 'Touch and hold to paste')
-    field.value = copy ? this.term.getSelection() || this.screenText() : text
+    field.placeholder = copy ? this.t('暂无可复制的文本', 'No text to copy') : this.t('长按以粘贴文本', 'Touch and hold to paste')
+    const selected = copy && row === undefined ? this.term.getSelection() : ''
+    const screen = copy && !selected ? visibleText(this.term, row) : undefined
+    field.value = screen?.text ?? (copy ? selected : text)
     const note = document.createElement('p')
     const actions = div('tf-term-actions')
     const cancel = button(copy ? this.t('关闭', 'Close') : this.t('取消', 'Cancel'), () => dialog.close())
     cancel.autofocus = true
     actions.append(cancel)
-    if (copy) note.textContent = this.t('长按选择并复制文本。', 'Touch and hold to select and copy.')
-    else {
+    if (copy) {
+      note.textContent = this.t('拖动选区调整复制范围。', 'Drag the selection handles to adjust the range.')
+      const copyText = button(this.t('复制', 'Copy'), () => {
+        field.focus()
+        if (field.selectionStart === field.selectionEnd) return
+        try {
+          if (document.execCommand('copy')) return dialog.close()
+        } catch { /* Use the native selection menu instead. */ }
+        note.textContent = this.t('请长按选中的文字并选择「复制」。', 'Touch and hold the selected text and choose Copy.')
+      })
+      const check = () => { copyText.disabled = field.selectionStart === field.selectionEnd }
+      field.addEventListener('select', check)
+      field.addEventListener('selectionchange', check)
+      actions.onmousedown = event => event.preventDefault()
+      const all = button(this.t('全选', 'Select all'), () => { field.focus(); field.select(); check() })
+      actions.prepend(all)
+      actions.append(copyText)
+      copyText.disabled = all.disabled = !field.value
+    } else {
       const send = button(this.t('粘贴', 'Paste'), () => {
         if (this.active && this.dialog === dialog) this.term.paste(field.value)
         dialog.close()
@@ -266,17 +352,20 @@ export class MobileTerminal {
     dialog.append(title, field, note, actions)
     this.root.append(dialog)
     dialog.showModal()
-  }
-
-  private screenText() {
-    const buffer = this.term.buffer.active
-    let text = ''
-    for (let i = 0; i < this.term.rows; i++) {
-      const line = buffer.getLine(buffer.viewportY + i)
-      if (i && !line?.isWrapped) text += '\n'
-      text += line?.translateToString(true) || ''
+    if (copy && field.value) {
+      // setSelectionRange doesn't scroll Android's read-only textarea.
+      // Measure with the actual wrapped font and field width before restoring
+      // the entire snapshot, so the touched line stays visible.
+      let offset = 0
+      if (screen?.from) {
+        field.value = screen.text.slice(0, screen.from)
+        if (field.scrollHeight > field.clientHeight) offset = field.scrollHeight - field.clientHeight / 2
+        field.value = screen.text
+      }
+      field.focus({ preventScroll: true })
+      field.setSelectionRange(screen?.from ?? 0, screen?.to ?? field.value.length)
+      field.scrollTop = offset
     }
-    return text.trimEnd()
   }
 
   // Only rendered text survives a retry, in a separate read-only view. Never
@@ -311,6 +400,7 @@ export class MobileTerminal {
 
   private resize() {
     if (!this.active || this.disposed || this.view.clientWidth < 40 || this.view.clientHeight < 16) return
+    if (this.resetKeysOnShow) this.selectKeys()
     // A hidden WebKit tab cannot measure the new cell size in the DOM.
     if (this.term.options.fontSize !== this.fontSize) this.term.options.fontSize = this.fontSize
     const size = this.fit.proposeDimensions()
@@ -325,6 +415,7 @@ export class MobileTerminal {
   // never reach the remote shell. Only attach the addon while searching.
   openSearch() {
     if (!this.active || this.disposed || this.dialog) return
+    this.stopGesture()
     if (this.search) {
       this.search.input.focus()
       this.search.input.select()
@@ -424,6 +515,7 @@ export class MobileTerminal {
   }
 
   readOnly() {
+    this.stopGesture()
     this.closeSearch()
     this.term.options.disableStdin = true
     this.term.textarea!.readOnly = true
@@ -455,6 +547,7 @@ export class MobileTerminal {
       }
       this.queueFit()
     } else {
+      this.stopGesture()
       this.closeSearch()
       this.dialog?.close()
       this.resetModifiers()
@@ -476,6 +569,10 @@ export class MobileTerminal {
     if (this.disposed) return
     this.setActive(false)
     this.disposed = true
+    this.unsubscribe()
+    window.removeEventListener('termferryImeHidden', this.onImeHidden)
+    window.removeEventListener('blur', this.stopGesture)
+    document.removeEventListener('visibilitychange', this.stopGesture)
     cancelAnimationFrame(this.frame)
     this.observer.disconnect()
     this.term.dispose()

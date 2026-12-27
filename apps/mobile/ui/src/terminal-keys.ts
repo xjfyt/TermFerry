@@ -11,10 +11,10 @@ export const functionKeys = [
 
 const cursor = /^\x1b(?:\[|O)([ABCDHF])$/
 const fn = /^\x1bO([PQRS])$/
-const tilde = /^\x1b\[([356]|15|1[789]|2[0134])~$/
+const tilde = /^\x1b\[([2356]|15|1[789]|2[0134])~$/
 
 export function isShortcutKey(key: string) {
-  return key.length === 1 || !key.startsWith('\x1b') || cursor.test(key) || fn.test(key) || tilde.test(key)
+  return key.length === 1 || !key.startsWith('\x1b') || key === '\x1b[Z' || cursor.test(key) || fn.test(key) || tilde.test(key)
 }
 
 export function modifiedKey(key: string, ctrl: boolean, alt: boolean) {

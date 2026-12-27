@@ -17,6 +17,36 @@
   margin: 8px 2px 6px 10px;
   touch-action: none;
   overscroll-behavior: contain;
+  -webkit-touch-callout: none;
+}
+.tf-term-latest {
+  position: absolute;
+  z-index: 4;
+  bottom: 65px;
+  right: 14px;
+  min-width: 44px;
+  min-height: 44px;
+  padding: 0;
+  border-radius: 50%;
+  border: 1px solid #405270;
+  background: #1d2a40;
+  color: #b4dbff;
+  box-shadow: 0 2px 10px #0003;
+}
+.tf-terminal.searching .tf-term-latest { display: none }
+.session-pane.ended .tf-term-latest { bottom: 10px }
+.tf-term-zoom {
+  position: absolute;
+  z-index: 4;
+  top: 10px;
+  left: 50%;
+  transform: translateX(-50%);
+  padding: 5px 12px;
+  border-radius: 9px;
+  background: #25334b;
+  color: #ecf4ff;
+  font: 600 14px/1.4 system-ui, sans-serif;
+  pointer-events: none;
 }
 .tf-term-view .xterm .xterm-helper-textarea {
   min-width: 0;
@@ -105,23 +135,44 @@ dialog.session-output[open] pre {
 }
 .tf-term-find button:last-child { color: #e6edf7 }
 .tf-term-tools {
+  --key-gap: 4px;
   border-top: 1px solid #263249;
-  padding: 5px 0 5px 6px;
+  padding: 5px 6px;
+  gap: var(--key-gap);
   background: #121d30;
   user-select: none;
   -webkit-user-select: none;
   -webkit-touch-callout: none;
 }
 .tf-term-keys {
+  gap: var(--key-gap);
+  flex: 1;
+  min-width: 0;
+}
+.tf-key-scroll,.tf-key-group,.tf-key-arrows {
+  display: flex;
+  align-items: center;
+  gap: var(--key-gap);
+}
+.tf-key-group,.tf-key-arrows { flex: none }
+.tf-key-jumps { display: none }
+.tf-key-arrows {
+  padding-left: var(--key-gap);
+  border-left: 1px solid #36455d;
+}
+.tf-key-scroll {
   flex: 1;
   min-width: 0;
   overflow: auto hidden;
-  padding: 0 6px 0 5px;
-  border-left: 1px solid #2d3b53;
+  gap: calc(var(--key-gap) * 2 + 2px);
+  padding-inline: var(--key-gap) 2px;
   overscroll-behavior-inline: contain;
   scrollbar-width: none;
 }
-.tf-term-keys::-webkit-scrollbar { display: none }
+.tf-key-scroll::-webkit-scrollbar { display: none }
+.tf-key-scroll[data-first="navigation"] .navigation,
+.tf-key-scroll[data-first="function"] .function,
+.tf-key-scroll[data-first="shell"] .shell { order: -1 }
 .tf-term-tools button, .tf-term-actions button {
   display: inline-flex;
   justify-content: center;
@@ -140,6 +191,11 @@ dialog.session-output[open] pre {
   -webkit-tap-highlight-color: transparent;
 }
 .tf-term-tools > button { background: transparent; border-color: transparent; color: #9eafc9 }
+.tf-term-tools .tf-key-arrows button { background: #25334b; color: #bbd9ff }
+.tf-term-tools .edit button:first-child { color: #8ce8d2 }
+.tf-term-tools .shell button { font: 600 17px/1 "Source Code Pro", monospace }
+.tf-term-tools > button[aria-pressed="false"] svg:last-child,
+.tf-term-tools > button[aria-pressed="true"] svg:first-child { display: none }
 .tf-term-tools button[aria-pressed="true"], .tf-term-tools button:active, .tf-term-actions button:active {
   background: #204741;
   color: #6be2c1;
@@ -181,11 +237,48 @@ dialog.session-output[open] pre {
   -webkit-touch-callout: default;
 }
 .tf-term-dialog p { color: #f6cf86; font-size: 14px; margin: 10px 0 }
-.tf-term-actions { justify-content: flex-end; gap: 10px }
-.tf-term-actions button { padding: 0 16px }
-.tf-term-actions button + button { color: #092c27; background: #6be2c1 }
+.tf-term-dialog textarea[readonly] + p { color: #bacbe2 }
+.tf-term-actions { justify-content: flex-end; gap: 8px; flex-wrap: wrap }
+.tf-term-actions button { padding: 0 12px }
+.tf-term-actions button:last-child { color: #092c27; background: #6be2c1 }
+.tf-term-actions button:first-child:nth-last-child(3) { margin-right: auto; background: none; border-color: transparent }
 .tf-term-actions button:disabled { opacity: .5 }
+@media (max-width: 460px) {
+  .tf-term-tools { --key-gap: 2px; padding-inline: 2px }
+  .tf-term-tools button { padding-inline: 5px; font-size: 13px }
+}
+@media (max-width: 369px) {
+  .tf-term-tools { --key-gap: 1px; padding-inline: 0 }
+  .tf-term-dialog { padding: 12px }
+  .tf-term-actions button { padding: 0 10px }
+}
 @media (max-height: 420px) {
   .tf-term-view { margin-block: 2px }
   .tf-term-tools, .tf-term-find { padding-block: 1px }
+  .tf-term-dialog { padding: 8px 10px }
+  .tf-term-dialog textarea,.tf-term-dialog p { margin-block: 5px }
+}
+/* Keep all four arrows under the thumb while extra keys scroll independently.
+   Fold back to a single strip when the IME leaves little vertical space. */
+@media (max-width: 540px) and (min-height: 380px) {
+  .tf-term-tools {
+    display: grid;
+    grid-template-columns: 1fr 2fr 4fr;
+    gap: 3px var(--key-gap);
+    padding: 3px var(--key-gap);
+  }
+  .tf-term-keys { display: contents }
+  .tf-key-scroll { grid-area: 1 / 1 / 2 / -1; padding: 0 }
+  .tf-key-jumps,.tf-key-arrows { display: flex; gap: var(--key-gap); padding: 0; border: 0 }
+  .tf-key-jumps button,.tf-key-arrows button { flex: 1 }
+  .tf-term-tools > button,.tf-term-tools .tf-key-jumps button { color: #bad1ef; background: #162237 }
+  .tf-term-tools .tf-key-jumps button[aria-pressed="true"],.tf-term-tools > button[aria-pressed="true"] {
+    background: #204741;
+    color: #6be2c1;
+  }
+  .tf-term-latest { bottom: 104px }
+}
+@media (min-width: 375px) and (max-width: 460px) and (min-height: 380px) {
+  .tf-key-scroll[data-first="standard"] :is(.standard,.edit) { width: calc(50% - 3px) }
+  .tf-key-scroll[data-first="standard"] :is(.standard,.edit) button { flex: 1 }
 }
