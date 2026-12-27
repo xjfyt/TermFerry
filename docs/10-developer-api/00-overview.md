@@ -3,7 +3,7 @@
 > **对应代码** — [API 路由](../../apps/server/src/main.rs)、[设备](../../apps/server/src/devices.rs)、[同步](../../apps/server/src/sync.rs)、[网关授权](../../crates/web/src/api.rs)
 >
 > **维护提示** — 路由、字段、权限、错误和兼容规则变化时更新
-> **最后验证** — 2026-12-27（主机展示字段和同步故障分类）
+> **最后验证** — 2026-12-27（移动服务切换、同步身份与指纹、终端偏好）
 
 **CURRENT**。下表使用绝对路由。身份来自服务端验证的会话。所有设备、库与操作 ID 使用 UUID，记录 ID 使用不透明字符串。请求的 JSON 体上限为 1 MiB。
 
@@ -97,6 +97,8 @@ Web 使用 HttpOnly、SameSite=Lax 的 `tf_session` Cookie，HTTPS 时设置 Sec
 | `upload`、`download`、`cancel` | 传入会话 `id`、`token`，前两者另带远端绝对路径 `path`。宿主拒绝页面提供的 `local`，自行传入私有文件路径。上限 128 MiB。Rust 回报 `progress`、`transferred` 的 `bytes`、`total` 或 `fileError.reason`。取消以最终事件为准 |
 | `poll`、`close`、`reset` | `events` 按会话 ID 分发，`output.data` 保留原始字节的 Base64。终止时 `closed.reason` 区分正常结束、认证、密钥变化和网络等。关闭单页取消对应任务，页面重载和销毁清理 SSH 任务。账号任务使用独立的 `sync` 操作取消 |
 
+可选的[本机终端偏好](../../apps/mobile/ui/src/terminal-options.ts)存于 `terminalPrefs`。配色 `theme` 取 `default`、`black`、`dusk`、`paper`，光标 `cursor` 取 `block`、`bar`、`underline`，`blink` 为布尔值，回滚行数 `scrollback` 取 1000、3000、5000 或 10000。辅助栏优先键组 `toolbar` 取 `standard`、`shell`、`navigation` 或 `function`。缺省值依次为 `default`、`block`、`true`、3000、`standard`。不写入账号的 `save.data`。
+
 [主机](../../apps/mobile/ui/src/model.ts)可带 `jumpId`，引用已保存的直连主机。跳板目标的信任键使用 `via/<jumpId>/<endpoint>`，直连键保持原格式。恢复列表 `resume` 最多 8 个已保存的主机 ID，仅用于显示重新登录入口。
 
 `probe`、`connect`、`connectSaved` 和 `connectIdentity` 可带 `via`，其值为在线直连会话的 ID。显式空值、未知会话和嵌套跳板均拒绝。认证总时限 120 秒，每轮最多 32 个问题，回答单条不超过 16 KiB、合计不超过 64 KiB。
@@ -112,15 +114,24 @@ Web 使用 HttpOnly、SameSite=Lax 的 `tf_session` Cookie，HTTPS 时设置 Sec
 | action | 字段与结果 |
 |---|---|
 | `status`、`cancel` | 网络操作先返回 `busy=true`，页面轮询至完成。登录链接只交给当前状态轮询一次。取消请求释放监听，不撤回已提交的服务器操作 |
+| `switchServer` | 传 `server`。仅退出登录后允许，规范化地址后选择对应的独立账号库。保留旧库，返回新库状态。地址无效返回 `invalid`，已登录返回 `account`，资料库无法打开返回 `storage` |
 | `login`、`logout`、`run` | 登录传 `server`、`name` 与可选回调 `port`，0 表示系统分配。退出清令牌，保留账号绑定。手动同步复用增量协议 |
 | `devices`、`approve`、`revoke` | 查询设备摘要。批准传 `id` 和完整 `pairing`，重新查询待批设备核对后才发放授权。撤销传其他设备的 `id` |
 | `recovery`、`recover` | 前者传 `language`，仅主密钥设备原生二次确认后展示恢复码。后者传用户输入的 `code` 完成恢复和同步 |
-| `save`、`acceptRemote` | 必须带最近读取的 `generation`。前者提交完整移动 `data`，在同一快照保存差异与设备偏好。后者传冲突记录 `id`，单条采用服务器版本。过期返回 `stale` |
-| `connect` | 传 `hostId`、会话 `id`、`host`、`port`、`username`、`fingerprint`、`cols`、`rows`。仅已授权且移动端保存指纹的指定直连主机允许。Rust 查关联身份并复用 SSH 连接检查，不允许 `via` 或自行指定密钥 |
+| `save` | 传最近读取的 `generation` 和完整移动 `data`，在同一事务保存差异和设备偏好。可额外传 `binding`，含 `hostId` 和 `identityId`，为直连主机关联可用身份或用 `identityId=null` 解除关联。修改连接目标时会解除原身份与启动片段关联 |
+| `trust`、`forgetPin` | 传 `generation`、规范化的 `host`、`port`、完整 SHA256 `fingerprint`。保存直连账号指纹或删除精确匹配的记录。拒绝覆盖不一致的值或修改冲突项。普通 `save.data.pins` 只保留设备信任，不能新增直连指纹 |
+| `acceptRemote` | 传 `generation` 和冲突记录 `id`，单条采用服务器版本。有效指纹的冲突摘要包含端点和完整指纹 |
+| `connect` | 传 `hostId`、会话 `id`、`host`、`port`、`username`、`fingerprint`、`cols`、`rows`。省略 `identityId` 时查已关联身份和有效用户名。显式选择一次性身份时传 `identityId` 和必填的 `generation`，拒绝空标识。Rust 校验授权、已保存直连主机、身份及无冲突的已存指纹，禁止 `via` 和页面提供凭据 |
 
 完成后返回 `loggedIn`、`approved`、`managed`、`delegated`、`generation` 和可选故障分类 `fault`。仅已授权时返回[可编辑资料](../../apps/mobile/core/src/sync/projection.rs)及 `identities` 按主机标识列出的认证类型、`skipped`、`pending`、`lastSync`、`conflicts` 与可选的 `review`。不会将完整桌面记录、已保存密码、私钥或登录令牌交给页面。参见[账号回环](../../apps/mobile/core/tests/sync_roundtrip.rs)。
 
-已授权时另返回只读的 `groups[{id,label}]`、按主机标识索引的 `hostMeta`（可选 `groupId`、`tags`、`osIcon`）、`skippedHosts` 和 `skippedSnippets`。`readOnlyHosts` 与 `skippedHosts` 一一对应，含安全显示名 `label`、`reason` 和可选的 `groupId`、`host`、`port`。总主机数等于 `data.hosts` 和 `readOnlyHosts` 两个数组的长度之和。只读摘要不含记录标识、用户名、凭据或路径，不将这些只读字段填入 `save.data`。账号主机可用空字符串表示连接时询问用户名，此时禁用同步身份直登。
+[服务地址](../../apps/mobile/core/src/sync/servers.rs)分为共享默认值 `defaultServer` 和已绑定或主动选择的 `server`。未选择时后者为空。页面初次登录预填前者。保存、修改信任、处理冲突或认证时提交的 `generation` 过期会返回 `stale`。内置页面在关联身份登录时也带上版本。
+
+以下只读字段仅在已授权时返回，不可填入 `save.data`。
+
+- [身份列表](../../apps/mobile/core/src/sync/projection/identities.rs) `identityList` 中每项含 `id`、`label`、`username`、`kind`、`available`、`hostIds`，可带 `reason`、`publicKey`、`fingerprint`。类型为 `password`、`key`、`keyFile` 或 `interactive`。与设备密钥的独立 `op=identityList` 分开处理。有效用户名以主机为先，留空则使用关联身份用户名。两者均空时先向用户询问。
+- [账号信任](../../apps/mobile/core/src/sync/projection/trust.rs) `knownHosts` 含 `host`、`port`、`fingerprint` 和 `conflict`。`accountPins` 按端点列出可用的无冲突指纹，`pinConflicts` 列出被阻止的端点。端点格式为 `host:port`，IPv6 带方括号。
+- `groups[{id,label}]`、按主机标识索引的 `hostMeta`（可选 `groupId`、`tags`、`osIcon`、`identityId`）、`skippedHosts` 和 `skippedSnippets`。`readOnlyHosts` 与 `skippedHosts` 一一对应，含安全显示名 `label`、`reason` 和可选的 `groupId`、`host`、`port`。总主机数等于 `data.hosts` 和 `readOnlyHosts` 两个数组的长度之和。只读摘要不含记录标识、用户名、凭据或路径。
 
 `deviceFault` 单独报告设备管理异常。`fault` 区分连接中断 `network`、超时 `networkTimeout`、安全连接 `tls`、限流 `serverBusy`、服务错误 `serverError`、响应异常 `serverResponse`、记录异常 `records` 与并发重试 `concurrent`。成功同步会清除上次同步故障。
 
