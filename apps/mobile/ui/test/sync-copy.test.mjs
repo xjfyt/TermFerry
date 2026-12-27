@@ -10,13 +10,15 @@ const local={...defaults(),hosts:[routed,gateway],snippets:[{id:'c',name:'Date',
 let n=0
 const next=()=>String(++n)
 test('account copy maps dependencies to new IDs and excludes device state',()=>{
-  const plan=copyPlan(local,defaults(),next)
+  const options={note:'device-only',auth:'key',keyId:'a'.repeat(32),sftpPath:'/home/demo'}
+  const plan=copyPlan({...local,hosts:local.hosts.map(h=>({...h,options}))},defaults(),next)
   assert.equal(plan.hosts.length,2)
   const [hop,target]=plan.hosts
   assert.equal(target.requires,hop.copy.id)
   assert.equal(target.copy.jumpId,hop.copy.id)
   assert.equal(hop.copy.favorite,false)
   assert.equal(target.copy.favorite,false)
+  assert(!('options' in hop.copy) && !('options' in target.copy))
   const account={...defaults(),hosts:[hop.copy,target.copy],snippets:[plan.snippets[0].copy]}
   assert.equal(copyPlan(local,account,next).duplicates,3)
   assert(!JSON.stringify(plan).includes('private'))

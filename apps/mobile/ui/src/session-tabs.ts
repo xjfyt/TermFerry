@@ -2,7 +2,7 @@ import { Layers, Plus, X } from 'lucide'
 import { badge, mask } from '../../../console/src/artwork'
 import { endpoint } from './model'
 import { active, choose, connect, sessions, type Session } from './sessions'
-import { account, edit, inCloud, prefs } from './store'
+import { edit, hostMetadata, prefs } from './store'
 import { button, el, icon, sheet, t } from './ui'
 import './session-tabs.css'
 
@@ -76,7 +76,7 @@ function picker() {
     for (const id of resume) {
       const h=prefs.hosts.find(h=>h.id===id)!
       const retry=button('',null,()=>{close();connect(h)},'session-link resume-link')
-      retry.append(serverIcon(inCloud?account?.hostMeta?.[id]?.osIcon:undefined),
+      retry.append(serverIcon(hostMetadata(h).osIcon),
         el('span','lines',el('strong','cut',h.label || h.host),
         el('small','cut',(h.username?h.username+'@':'')+endpoint(h)),el('small','',t('重新登录','Sign in again'))))
       body.append(el('div','session-item',retry,button(t('从列表移除 ','Dismiss ')+(h.label || h.host),X,async()=>{

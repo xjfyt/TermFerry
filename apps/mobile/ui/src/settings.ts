@@ -10,7 +10,7 @@ import { enterPage } from './motion'
 import { describePin } from './routes'
 import { sessions } from './sessions'
 import {
-  account, changePin, edit, editTerminalPrefs, hostView, inCloud, prefs, setHostView,
+  account, changePin, edit, editTerminalPrefs, hostMetadata, hostView, inCloud, prefs, setHostView,
 } from './store'
 import { syncButton } from './sync'
 import {
@@ -72,7 +72,7 @@ function terminalPage() {
   const plus=button(t('放大','Larger'),Plus,()=>void zoom(1),'solo')
   const stepper=el('div','stepper',minus,value,plus)
   const desktopLabel=t('桌面配色','Desktop theme')
-  const hasOverrides=inCloud && Object.values(account?.hostMeta ?? {}).some(host=>desktopTheme(host.theme))
+  const hasOverrides=prefs.hosts.some(h=>desktopTheme(hostMetadata(h).theme))
   const desktop=select<string>(desktopLabel,desktopChoices,terminalPrefs.theme)
   desktop.className='prefs-desktop-theme'
   desktop.options[0].text+=t('（默认）',' (default)')
@@ -153,8 +153,8 @@ function terminalPage() {
   draw()
   return [
     preview,heading(t('配色','Color scheme')),block(pref(desktopLabel,desktop)),themes,
-    ...(hasOverrides?[hint(t('已在桌面端单独设置配色的主机优先使用该配色。',
-      'A theme set for a specific host on desktop takes priority here.'))]:[]),
+    ...(hasOverrides?[hint(t('单独设置了配色的主机优先使用该配色。',
+      'A theme set for a specific host takes priority here.'))]:[]),
     heading(t('文字与光标','Text & cursor')),
     block(pref(t('终端字号','Font size'),stepper),pref(shape,cursor),pref(blink,toggle)),
     heading(t('键盘辅助栏','Keyboard toolbar')),block(pref(keyboard,toolbar)),

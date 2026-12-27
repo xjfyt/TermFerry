@@ -1,6 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { defaults,endpoint,matchHost,parseTarget,profile,pinKey,splitPin } from '../src/model.ts'
+import { defaults,directoryPath,endpoint,matchHost,osChoices,parseTarget,profile,pinKey,splitPin,
+  validNote,validTag } from '../src/model.ts'
 import { chunks,decode } from '../src/bridge.ts'
 
 test('quick connect accepts user, DNS names and bracketed IPv6', () => {
@@ -30,6 +31,51 @@ test('account hosts may ask for a username at login without weakening standalone
   assert.equal(profile(p,true).hosts[0].username,'')
   p.hosts[0].username=' '
   assert.throws(()=>profile(p,true))
+})
+
+test('v1 device host preferences stay out of account saves and contain no credentials',()=>{
+  const host={id:'a',label:'A',group:'',username:'demo',host:'lab.example',port:22,favorite:false}
+  const saved={tags:['测试','team'],note:'first\r\n\tsecond',theme:'paper',osIcon:'debian',
+    backspace:'bs',auth:'key',keyId:'a'.repeat(32),sftpPath:'/work/ 项目 '}
+  const options={...saved,password:'do-not-store',secret:{privateKey:'do-not-store'},identityId:'other',
+    sftpPath:saved.sftpPath+'/'}
+  const raw={...defaults(),hosts:[{...host,options}]}
+  const local=profile(raw)
+  assert.deepEqual(local.hosts[0],{...host,options:saved})
+  assert.deepEqual(profile(local),local)
+  assert.deepEqual(profile(local,true).hosts,[host])
+  local.hosts[0].options.tags.push('other')
+  assert.equal(raw.hosts[0].options.tags.length,2)
+  for (const empty of [undefined,{}, {tags:[],theme:'',osIcon:'',note:'',sftpPath:'',keyId:''}]) {
+    assert.deepEqual(profile({...raw,hosts:[{...host,options:empty}]}).hosts,[host])
+  }
+})
+
+test('device metadata accepts only valid paths, display text, login hints and fixed presets',()=>{
+  const host={id:'a',label:'A',group:'',username:'demo',host:'lab.example',port:22,favorite:false}
+  const restore=options=>profile({...defaults(),hosts:[{...host,options}]}).hosts[0].options
+  assert.equal(osChoices.length,24)
+  for (const [osIcon] of osChoices) assert.deepEqual(restore({osIcon}),{osIcon})
+  for (const auth of ['key','password','interactive']) assert.deepEqual(restore({auth}),{auth})
+  for (const options of [null,[],false,{osIcon:'constructor'},{theme:'desk-paper'},{theme:'__proto__'},
+      {theme:['homebrew']},{backspace:8},{auth:'manual'},{keyId:'b'.repeat(32)},{auth:'key',keyId:'../key'},
+      {tags:'team'},{tags:['one',false]},{tags:Array(65).fill('x')},{tags:['']},{tags:['\ufeff']},
+      {tags:['a\nb']},{note:'x\u0085y'},{note:'a\u2066'},{sftpPath:42},{sftpPath:'../x'}]) {
+    assert.throws(()=>restore(options))
+  }
+  assert.equal(validNote('🚢'.repeat(2048)),true)
+  assert.equal(validNote('🚢'.repeat(2048)+'x'),false)
+  assert.equal(validTag('🚢'.repeat(48)),true)
+  assert.equal(validTag('🚢'.repeat(48)+'x'),false)
+  for (const bad of ['\u001b','\u009b','\u202e','\u2069','\ud800']) {
+    assert.equal(validNote('a'+bad),false)
+    assert.equal(validTag('a'+bad),false)
+  }
+  for (const path of ['.','..','relative','//','/a//','/a/../b','/a/./b','/a\\b','/a\n','/a\u2067','/'+'文'.repeat(1366)]) {
+    assert.equal(directoryPath(path),undefined)
+  }
+  assert.equal(directoryPath('/'),'/')
+  assert.equal(directoryPath('/one/two/'),'/one/two')
 })
 test('binary input crosses chunk boundaries without decoding UTF-8', () => {
   const payload=new TextEncoder().encode('你好\0🛰'.repeat(5000))

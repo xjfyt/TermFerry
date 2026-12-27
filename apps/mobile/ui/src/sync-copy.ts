@@ -37,6 +37,9 @@ export function copyLocal(local:Profile,done:()=>void) {
   },'primary copy-submit')
   body.append(el('p','muted',t('只上传勾选的资料和所需跳板。请勿复制含密码、私钥或令牌的片段。',
     'Only selected records and required jump hosts will sync. Omit snippets containing passwords, keys or tokens.')))
+  if (plan.hosts.some(({source})=>source.options)) body.append(el('p','muted',t(
+    '主机只复制基本连接信息和分组。备注、标签、图标、登录偏好、终端设置和 SFTP 起始目录仍保留在本机。',
+    'Only basic connection details and groups are copied. Notes, tags, icons, sign-in preferences, terminal settings and SFTP start folders stay on this device.')))
   if (plan.duplicates) body.append(el('p','muted',t('跳过重复项 · ','Duplicates skipped · ')+plan.duplicates))
   body.append(el('div','copy-controls',count,all))
   function selected(id:string) {return rows.get(id)?.checked}

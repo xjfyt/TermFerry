@@ -20,7 +20,10 @@ export function copyPlan(local:Profile,account:Profile,id:()=>string):Plan {
     if (!!h.jumpId!==routed) continue
     const jumpId=h.jumpId && routes.get(h.jumpId)
     if (h.jumpId && !jumpId) throw Error('jump')
-    const candidate={...h,favorite:false,...(jumpId?{jumpId}:{})}
+    // Only the connection itself was selected for transfer. Local notes,
+    // key IDs and file paths must never be part of the account copy.
+    const {label,host,port,username,group}=h
+    const candidate={id:h.id,label,host,port,username,group,favorite:false,...(jumpId?{jumpId}:{})}
     const route=key(candidate)
     let accountId=endpoints.get(route)
     if (!accountId) {

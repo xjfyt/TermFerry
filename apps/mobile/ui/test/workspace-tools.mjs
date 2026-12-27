@@ -9,6 +9,7 @@ function bridge(apple) {
   const hosts=['Atlas','Birch','Cedar'].map((label,i)=>({
     id:String(i+1).repeat(32),label,host:label.toLowerCase()+'.example',
     port:22,username:'demo',group:i?'Studio':'Lab',favorite:false,
+    options:i?undefined:{tags:['Ops-Blue'],note:'not-searchable'},
   }))
   const pins=Object.fromEntries(hosts.map(h=>[h.host+':22',fingerprint]))
   const profile={version:1,font:14,language:'system',hosts,pins}
@@ -100,6 +101,10 @@ try {
       await page.press('.tool-search input','Enter')
       assert.deepEqual(await requests('probe'),[])
     }
+    await page.fill('.tool-search input','not-searchable')
+    assert.equal(await page.locator('.tool-host').count(),0)
+    await page.fill('.tool-search input','ops-BLUE')
+    assert.match(await page.textContent('.tool-host small'),/Lab · Ops-Blue/)
     await page.fill('.tool-search input','LAB')
     await checkDirectory()
     const atlas=await connect('Atlas',1)
@@ -133,7 +138,7 @@ try {
     await wait('.tunnels[open]')
     await back()
     await tap('.tab-home')
-    await directory('forwards','Atlas')
+    await directory('forwards','OPS-blue')
     await tap('.tool-session:has-text("Atlas")')
     await wait('.tunnels[open]')
     assert.equal((await requests('connectSaved')).length,2)

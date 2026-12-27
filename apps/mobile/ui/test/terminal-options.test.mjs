@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import {
-  bindTerminalTheme, desktopChoices, desktopTheme, getTerminalOptions, parseTerminalPrefs,
+  bindTerminalTheme, desktopChoices, desktopTheme, getTerminalOptions, hostThemeChoices, parseTerminalPrefs,
   setTerminalPrefs, subscribeTerminalOptions,
 } from '../src/terminal-options.ts'
 import desktop from '../src/terminal-palettes.json' with {type:'json'}
@@ -29,6 +29,8 @@ test('desktop names and all 16 xterm colors match the Rust presets, including ov
   const keys=['black','red','green','yellow','blue','magenta','cyan','white',
     'brightBlack','brightRed','brightGreen','brightYellow','brightBlue','brightMagenta','brightCyan','brightWhite']
   assert.deepEqual(desktopChoices[0],['default','Homebrew'])
+  assert.deepEqual(hostThemeChoices[0],['homebrew','Homebrew'])
+  assert.deepEqual(hostThemeChoices.map(([id,label])=>[desktopTheme(id),label]),desktopChoices)
   assert.equal(desktopChoices.length,Object.keys(desktop.themes).length)
   for (const [id,spec] of Object.entries(desktop.themes)) {
     const key=desktopTheme(id)

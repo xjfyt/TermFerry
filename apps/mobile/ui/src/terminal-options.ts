@@ -47,6 +47,11 @@ for (const [id,theme] of Object.entries(desktop.themes).sort((a,b)=>a[1].label.l
   if (key && key!=='default') desktopChoices.push([key,theme.label])
 }
 
+// Host records use the original Rust preset ID instead of the device's
+// preference key. An empty ID means inherit, distinct from explicit Homebrew.
+export const hostThemeChoices:[string,string][]=desktopChoices.map(([key,label])=>
+  [key==='default'?desktop.defaultTheme:key.slice(5),label])
+
 function desktopPalette(name:DesktopTheme) {
   const {background,foreground,cursor,ansi}=name==='default'?standard:desktop.themes[name.slice(5) as DesktopID]
   const [black,red,green,yellow,blue,magenta,cyan,white,

@@ -1,7 +1,7 @@
 import { Braces, Ellipsis, History, Search, Globe, ArrowRightLeft, ShieldCheck, RotateCw, X, ZoomIn, ZoomOut } from 'lucide'
 import { chunks, decode, identifier, request, type Frame } from './bridge'
 import { type Host, endpoint, pinKey } from './model'
-import { account, changePin, connectAccount, edit, inCloud, prefs, trustedKey } from './store'
+import { account, changePin, connectAccount, edit, hostMetadata, inCloud, prefs, trustedKey } from './store'
 import { button, confirmAction, el, icon, sheet, t, toast, zh } from './ui'
 import { type Login, promptLogin, saveAfterLogin, sameLogin } from './credentials'
 import { Questions } from './challenge'
@@ -251,7 +251,7 @@ function changed() {
 
 export class Session {
   readonly id=identifier()
-  readonly files=new Files(this.id)
+  readonly files:Files
   readonly browser=new RemoteBrowser(this.id)
   readonly tunnels=new Tunnels(this.id,(host,port)=>{
     if (active===this && this.state==='live') this.browser.open(this.title,{host,port})
@@ -279,8 +279,13 @@ export class Session {
               private afterConnect?:AfterConnect, public history='',index=sessions.length,private batch?:BatchStep) {
     this.host=host
     this.current=stillCurrent(host)
-    this.osIcon=inCloud?account?.hostMeta?.[host.id]?.osIcon:undefined
-    this.theme=desktopTheme(inCloud?account?.hostMeta?.[host.id]?.theme:undefined)
+    // A reconnect may reuse the old tab's Host. Read current display choices
+    // but do not send a saved SFTP path when logging in as another user.
+    const saved=prefs.hosts.find(h=>h.id===host.id)
+    const options=hostMetadata(saved ?? host)
+    this.osIcon=options.osIcon
+    this.theme=desktopTheme(options.theme)
+    this.files=new Files(this.id,!inCloud && saved && sameLogin(host,saved)?options.sftpPath:undefined)
     if (this.theme) bindTerminalTheme(this.panel,this.theme)
     if (via) this.jumpKey=sessions.find(s=>s.id===via)?.fingerprint
     if (login.mode==='manual' && login.remember) this.saveCredential=saveAfterLogin(host,fingerprint,login.secret)
@@ -302,7 +307,7 @@ export class Session {
     navigate('terminal')
     stage.append(this.panel)
     this.term=new MobileTerminal(this.panel,bytes=>this.send(bytes),
-      (cols,rows)=>this.resize(cols,rows),zh,this.font,px=>{this.font=px},this.theme)
+      (cols,rows)=>this.resize(cols,rows),zh,this.font,px=>{this.font=px},this.theme,options.backspace)
     sessions.splice(index,0,this)
     choose(this)
     this.epoch=foreground

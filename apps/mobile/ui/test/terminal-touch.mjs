@@ -3,12 +3,14 @@ import { chromium } from 'playwright'
 
 // Run real touch events on the bundled xterm, with no host or system clipboard.
 function bridge(asyncBridge) {
-  const host={host:'lab.example',username:'demo',port:22,id:'a'.repeat(32),label:'Lab',favorite:false,group:''}
+  const host={host:'lab.example',username:'demo',port:22,id:'a'.repeat(32),label:'Lab',favorite:false,group:'',
+    options:{backspace:asyncBridge?'del':'bs',sftpPath:'/srv/文 档'}}
   const fingerprint='SHA256:'+'A'.repeat(43)
   const events=[]
   window.inputs=[]
+  window.listed=[]
   const request=json=>{
-    const {op,id,data}=JSON.parse(json)
+    const {op,id,data,path,token}=JSON.parse(json)
     const reply={ok:true}
     if (op==='load') reply.value=JSON.stringify({version:1,hosts:[host],pins:{'lab.example:22':fingerprint},font:14,language:'system'})
     if (op==='probe') events.push({type:'fingerprint',id,fingerprint})
@@ -19,6 +21,11 @@ function bridge(asyncBridge) {
     }
     if (op==='poll') reply.events=events.splice(0)
     if (op==='input') window.inputs.push(atob(data))
+    if (op==='list') {
+      window.listed.push(path)
+      if (path==='/srv/文 档') events.push({type:'fileError',id,token,reason:'missing'})
+      else events.push({type:'directory',id,token,path:'/home/demo',entries:[]})
+    }
     return JSON.stringify(reply)
   }
   if (asyncBridge) window.webkit={messageHandlers:{termferry:{postMessage:async json=>request(json)}}}
@@ -76,6 +83,16 @@ try {
     assert.deepEqual(await sent(),['\x1b[1;5D','\x1b[D'])
     for (const name of ['Shift+Tab','Ins','Del']) await tap('.tf-key-scroll button:text-is("'+name+'")')
     assert.deepEqual(await sent(),['\x1b[Z','\x1b[2~','\x1b[3~'])
+    const erase=locale==='en'?'\x7f':'\x08'
+    await page.keyboard.press('Backspace')
+    await page.keyboard.press('Control+Backspace')
+    await page.keyboard.press('Alt+Backspace')
+    await page.keyboard.press('Control+h')
+    await page.locator('.xterm-helper-textarea').evaluate(node=>node.dispatchEvent(new InputEvent('beforeinput',{
+      bubbles:true,cancelable:true,inputType:'deleteContentBackward',
+    })))
+    await page.getByRole('button',{name:/^(退格|Backspace)$/}).tap()
+    assert.deepEqual(await sent(),[erase,erase,'\x1b'+erase,'\x08',erase,erase])
     await page.locator('.tf-key-scroll').evaluate(row=>{row.scrollLeft=0})
     await keyboard.tap()
 
@@ -145,6 +162,18 @@ try {
     assert(await page.locator('.tf-term-view').evaluate(view=>getComputedStyle(view).backgroundColor==='rgb(249, 248, 244)'))
     await page.waitForFunction(()=>document.querySelector('.tf-key-scroll')?.scrollLeft===0)
     await line.waitFor()
+    assert.deepEqual(await sent(),[])
+    // A missing initial folder offers an explicit return to home, then this
+    // session remembers the last good SFTP directory without writing to PTY.
+    await tap('.tab-sftp')
+    await page.locator('.files .transfer-error').waitFor()
+    assert.deepEqual(await page.evaluate(()=>window.listed),['/srv/文 档'])
+    await page.locator('.files').getByRole('button',{name:/^(主目录|Home)$/}).tap()
+    await page.locator('.files .file-path').waitFor()
+    await tap('.files .sheet-head button')
+    await tap('.tab-sftp')
+    await page.locator('.files .file-path').waitFor()
+    assert.deepEqual(await page.evaluate(()=>window.listed),['/srv/文 档','.','/home/demo'])
     assert.deepEqual(await sent(),[])
     assert.deepEqual(errors,[])
     console.log(locale,'terminal keyboard, arrows, touch selection, scrollback and paste cancellation passed')

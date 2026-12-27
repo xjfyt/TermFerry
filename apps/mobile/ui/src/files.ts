@@ -2,7 +2,8 @@ import { ArrowUp, ChevronRight, Download, Ellipsis, File, FileText, Folder, Fold
 import { identifier, request } from './bridge'
 import { button, el, field, icon, sheet, t, toast } from './ui'
 import { batchButton, type QueueStep } from './download-queue'
-import { child, directoryPath, fileSize, limit, message, validName, type Entry } from './file-meta'
+import { child, fileSize, limit, message, validName, type Entry } from './file-meta'
+import { directoryPath } from './model'
 import './files.css'
 
 export type FileResult = { id:string; token:string } & (
@@ -323,14 +324,19 @@ export function initFilePanel(root:HTMLElement,header:HTMLElement,changed:typeof
 }
 
 export class Files {
-  private dir='.'
+  private dir:string
   private token=''
   private show?:(result:FileResult)=>void
   private dialog?:HTMLDialogElement
   private editor?:HTMLDialogElement
   private readonly id:string
 
-  constructor(id:string) { this.id=id }
+  constructor(id:string,initialPath?:string) {
+    this.id=id
+    // The saved path is only the first SFTP listing. Later visits to the
+    // same session remember the last folder the server actually returned.
+    this.dir=initialPath && directoryPath(initialPath) || '.'
+  }
 
   leave() {
     this.dialog?.close()

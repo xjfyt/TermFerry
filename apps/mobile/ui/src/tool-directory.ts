@@ -1,7 +1,7 @@
 import { ArrowRightLeft, ChevronRight, FolderOpen, Globe, Search } from 'lucide'
 import { badge } from '../../../console/src/artwork'
 import { endpoint, matchHost, type Host } from './model'
-import { account, inCloud, prefs } from './store'
+import { hostMetadata, prefs } from './store'
 import { openHostTool, openSessionTool, sessions, type HostTool, type Session } from './sessions'
 import { button, el, field, icon, t, toast } from './ui'
 import './tool-directory.css'
@@ -18,7 +18,7 @@ export class ToolDirectory {
       forwards:[t('端口转发','Port forwarding'),ArrowRightLeft,t('管理本地、远程和动态转发。','Manage local, remote and dynamic forwards.')],
       browser:[t('浏览器','Browser'),Globe,t('选择 SSH 主机，打开它可以访问的网页。','Choose an SSH host to open a page it can reach.')],
     } as const)[mode]
-    const hint=t('搜索主机、地址或分组','Search hosts, addresses or groups')
+    const hint=t('搜索主机、地址、分组或标签','Hosts, addresses, groups or tags')
     const input=this.search=field(hint,'',255,'search')
     input.setAttribute('aria-label',hint)
     input.oninput=()=>this.render(true)
@@ -43,20 +43,29 @@ export class ToolDirectory {
   render(reset=false) {
     if (!this.list.isConnected || (!prefs.hosts.length && !sessions.length && this.list.querySelector('.empty'))) return
     const q=this.search.value.trim().toLowerCase()
-    const live=sessions.filter(s=>s.state==='live' && (matchHost(s.host,q) || s.destination.toLowerCase().includes(q)))
-    const hosts=prefs.hosts.filter(h=>matchHost(h,q)).sort((a,b)=>(a.label || a.host).localeCompare(b.label || b.host))
+    const matches=(h:Host,current=true)=>matchHost(h,q) ||
+      (current && hostMetadata(h).tags?.some(tag=>tag.toLowerCase().includes(q)))
+    // A still-open terminal may predate an endpoint change. Never attach the
+    // replacement host's tags to an unrelated live connection with the same ID.
+    const live=sessions.filter(s=>s.state==='live').map(session=>{
+      const current=session.current()
+      const host=current?prefs.hosts.find(h=>h.id===session.host.id) ?? session.host:session.host
+      return {session,host,current}
+    }).filter(({session,host,current})=>matches(host,current) || session.destination.toLowerCase().includes(q) ||
+      session.title.toLowerCase().includes(q))
+    const hosts=prefs.hosts.filter(h=>matches(h)).sort((a,b)=>(a.label || a.host).localeCompare(b.label || b.host))
     const content=document.createDocumentFragment()
     const section=(title:string,rows:HTMLButtonElement[])=>{
       if (rows.length) content.append(el('h2','',title,el('small','',String(rows.length))),el('div','tool-grid',...rows))
     }
-    section(t('已连接','Connected'),live.map(s=>this.row(s.host,s)))
+    section(t('已连接','Connected'),live.map(({host,session,current})=>this.row(host,session,current)))
     section(t('选择主机','Choose a host'),hosts.map(h=>this.row(h)))
     if (!content.childNodes.length) content.append(el('p','muted',t('没有匹配的主机','No matching hosts')))
     this.list.replaceChildren(content)
     if (reset) this.list.scrollTop=0
   }
 
-  private row(h:Host,s?:Session) {
+  private row(h:Host,s?:Session,current=true) {
     const tool=this.mode
     const start=button('',null,()=>{
       this.search.blur()
@@ -65,7 +74,8 @@ export class ToolDirectory {
     },s?'tool-session':'tool-host')
     const target=s?.destination ?? (h.username?h.username+'@':'')+endpoint(h)
     const name=s?.title || h.label || h.host
-    const os=s?s.osIcon:inCloud?account?.hostMeta?.[h.id]?.osIcon:undefined
+    const meta=current?hostMetadata(h):{}
+    const os=s?s.osIcon:meta.osIcon
     const info=el('span','lines',el('bdi','cut',name),el('bdi','cut',target))
     if (s && tool==='forwards') {
       const rules=s.tunnels.activeRules
@@ -74,7 +84,10 @@ export class ToolDirectory {
         info.append(el('small','cut',label+' · 127.0.0.1:'+rule.localPort+(rule.kind==='dynamic'?'':' → '+endpoint(rule))))
       }
       if (!rules.length) info.append(el('small','',t('新建转发','New forward')))
-    } else if (h.group) info.append(el('small','cut',h.group))
+    } else {
+      const subtitle=[h.group,...meta.tags ?? []].filter(Boolean).join(' · ')
+      if (subtitle) info.append(el('small','cut',subtitle))
+    }
     start.append(badge(os),info,icon(ChevronRight,16))
     start.title=name+' · '+target
     return start

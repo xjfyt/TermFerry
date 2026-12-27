@@ -1,5 +1,5 @@
 import { request } from './bridge'
-import { defaults, profile, type Profile } from './model'
+import { defaults, profile, type Host, type HostOptions, type Profile } from './model'
 import { language, toast, t } from './ui'
 import { parseTerminalPrefs, setTerminalPrefs, terminalPrefs, type TerminalPrefs } from './terminal-options'
 
@@ -16,6 +16,13 @@ export interface CloudIdentity {
   available:boolean; reason?:string; hostIds:string[]; fingerprint?:string; publicKey?:string
 }
 export interface Association {hostId:string; identityId:string|null}
+export interface HostEdit {
+  hostId:string; groupId?:string; tags?:string[]; note?:string; osIcon?:string; theme?:string
+  backspace?:'bs'|'del'|''
+}
+export interface HostMetadata extends HostOptions {
+  groupId?:string; identityId?:string; manualIcon?:string; hasNote?:boolean; tagsLocked?:boolean
+}
 export interface SyncState {
   review?:{id:string;local:Version;remote:Version}[]
   busy:boolean; loggedIn:boolean; approved:boolean; server:string; name:string; deviceId:string
@@ -24,7 +31,7 @@ export interface SyncState {
   data?:Profile; skipped?:number; identities?:Record<string,'key'|'password'>
   pending?:number; conflicts?:number; lastSync?:number; devices?:SyncDevice[]
   defaultServer?:string
-  hostMeta?:Record<string,{osIcon?:string;theme?:string;tags?:string[];groupId?:string;identityId?:string}>
+  hostMeta?:Record<string,Omit<HostMetadata,'note'|'auth'|'keyId'|'sftpPath'>>
   identityList?:CloudIdentity[]
   knownHosts?:{host:string;port:number;fingerprint:string;conflict:boolean}[]
   accountPins?:Record<string,string>
@@ -54,12 +61,27 @@ let delay=15000
 let onAccount=(changed:boolean)=>{}
 let canSwitch=()=>true
 
+// Metadata belongs to the current library. Never fall back to local settings
+// for an account record, even if both libraries contain the same host ID.
+export function hostMetadata(host:Host):HostMetadata {
+  if (inCloud) return account?.hostMeta?.[host.id] ?? {}
+  const local=host.options
+  return local?{...local,manualIcon:local.osIcon,hasNote:!!local.note}:{}
+}
+
 // Layout and library selection are device preferences.
 // Never merge a downloaded profile into it, even on logout or failed saves.
-async function persist(value:Profile, selected:boolean, view=hostView, terminal=terminalPrefs) {
+function serialize(value:Profile, selected:boolean, view=hostView, terminal=terminalPrefs) {
   const layout=view.list || view.sort!=='asc'?{hostView:{list:view.list,sort:view.sort}}:{}
   const options=JSON.stringify(terminal)===JSON.stringify(parseTerminalPrefs(null))?{}:{terminalPrefs:terminal}
-  await request('save',{value:JSON.stringify({...value,...layout,...options,...(selected?{accountView:true}:{})})})
+  const raw=JSON.stringify({...value,...layout,...options,...(selected?{accountView:true}:{})})
+  // Mirror both native file limits before removing any superseded login.
+  if (new TextEncoder().encode(raw).length>1024*1024) throw Error('profileSize')
+  return raw
+}
+
+async function persist(value:Profile, selected:boolean, view=hostView, terminal=terminalPrefs) {
+  await request('save',{value:serialize(value,selected,view,terminal)})
 }
 
 export function editTerminalPrefs(change:Partial<TerminalPrefs>) {
@@ -233,7 +255,7 @@ export function syncAction(action:string,fields:object={},background=false) {
 
 // Apply each edit to the most recently committed version. On disk error,
 // neither an unconfirmed fingerprint nor a half-saved host becomes current.
-export function edit(change:(next:Profile)=>void, beforeSave?:()=>Promise<boolean>, binding?:Association) {
+export function edit(change:(next:Profile)=>void, beforeSave?:()=>Promise<boolean>, binding?:Association, hostEdit?:HostEdit) {
   let success=false
   const cloud=inCloud
   const base=revision
@@ -244,19 +266,28 @@ export function edit(change:(next:Profile)=>void, beforeSave?:()=>Promise<boolea
     const next=profile(prefs,cloud)
     change(next)
     const checked=profile(next,cloud)
+    const value=cloud?undefined:serialize(checked,useAccount)
     if (beforeSave && !await beforeSave()) return
     if (inCloud) {
-      const state=await call('save',{generation:account!.generation,data:checked,binding})
+      // Only send explicitly edited fields. Device login preferences and
+      // directory paths must not cross the account boundary.
+      let patch:HostEdit|undefined
+      if (hostEdit) {
+        const {hostId,groupId,tags,note,osIcon,theme,backspace}=hostEdit
+        patch={hostId,groupId,tags,note,osIcon,theme,backspace}
+      }
+      const state=await call('save',{generation:account!.generation,data:checked,binding,hostEdit:patch})
       apply(state)
       schedule(600)
       onAccount(false)
     } else {
-      await persist(checked,useAccount)
+      await request('save',{value})
       prefs=local=checked
     }
     success=true
   }).catch((error:Error)=>{
     if (error.message==='stale') toast(t('其他设备已更新资料，请重新打开再编辑。','Records changed. Reopen the form before editing.'))
+    else if (error.message==='profileSize') toast(t('本机资料超出 1 MiB，请缩短备注或减少条目。','Local data exceeds 1 MiB. Shorten notes or remove entries.'))
     else if (error.message==='save') toast(t('无法保存。请检查输入，并在桌面端核对跳板、转发或启动片段依赖。','Cannot save. Check your input and any jump, forward or startup snippet dependencies on desktop.'))
     else toast(t('无法保存，请检查输入和设备存储空间','Could not save. Check your entry and device storage.'))
   })

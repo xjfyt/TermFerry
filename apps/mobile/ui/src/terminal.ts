@@ -63,7 +63,7 @@ export class MobileTerminal {
 
   constructor(mount: HTMLElement, send: (bytes: Uint8Array) => void,
     resized: (cols: number, rows: number) => void, zh: boolean, fontSize: number,
-    zoomed?: (px: number) => void, theme?: DesktopTheme) {
+    zoomed?: (px: number) => void, theme?: DesktopTheme, private readonly backspace?:'bs'|'del') {
     this.zh = zh
     this.fontSize = fontSize
     const font = '"Source Code Pro", monospace'
@@ -141,6 +141,16 @@ export class MobileTerminal {
     this.alt.setAttribute('aria-pressed', 'false')
   }
 
+  // Translate only actual Backspace actions. Mapping bytes in onData would
+  // also rewrite Ctrl+H, pasted control characters and terminal responses.
+  private erase(event?:KeyboardEvent) {
+    const ctrl=event?.ctrlKey || this.pressed(this.ctrl)
+    const alt=event?.altKey || this.pressed(this.alt)
+    const bs=this.backspace?this.backspace==='bs':ctrl
+    this.resetModifiers()
+    this.term.input((alt?'\x1b':'')+(bs?'\x08':'\x7f'))
+  }
+
   private readonly stopGesture = () => {
     this.stopTouch()
     this.stopArrows.forEach(stop => stop())
@@ -205,7 +215,7 @@ export class MobileTerminal {
     group('edit',
       button(this.t('粘贴', 'Paste'), () => this.clipboard('paste'), ClipboardPaste),
       button(this.t('复制屏幕文本', 'Copy screen text'), () => this.clipboard('copy'), Copy),
-      key(this.t('退格', 'Backspace'), '\x7f', Delete), key(this.t('回车', 'Enter'), '\r', CornerDownLeft))
+      button(this.t('退格', 'Backspace'), () => this.erase(), Delete), key(this.t('回车', 'Enter'), '\r', CornerDownLeft))
     group('navigation', key('Shift+Tab', '\x1b[Z'), key('Ins', '\x1b[2~'), key('Del', '\x1b[3~'),
       cursor('Home', 'H'), key('PgUp', '\x1b[5~'), key('PgDn', '\x1b[6~'), cursor('End', 'F'))
     group('control', key('Ctrl+C', '\x03'), key('Ctrl+D', '\x04'), key('Ctrl+R', '\x12'), key('Ctrl+L', '\x0c'))
@@ -247,6 +257,12 @@ export class MobileTerminal {
         input.setSelectionRange(end, end)
     }, true)
     this.term.attachCustomKeyEventHandler(event => {
+      if (event.key==='Backspace' && !event.isComposing && event.keyCode!==229 && !event.metaKey &&
+          (this.backspace || this.pressed(this.ctrl) || this.pressed(this.alt))) {
+        event.preventDefault()
+        if (event.type==='keydown') this.erase(event)
+        return false
+      }
       if (findShortcut(event)) {
         event.preventDefault()
         if (event.type === 'keydown') this.openSearch()
@@ -275,7 +291,8 @@ export class MobileTerminal {
       if (action === 'deleteContentBackward' || action === 'deleteContentForward'
           || action === 'insertLineBreak' || action === 'insertParagraph') {
         event.preventDefault()
-        this.term.input(action === 'deleteContentBackward' ? '\x7f' : action === 'deleteContentForward' ? '\x1b[3~' : '\r')
+        if (action === 'deleteContentBackward') this.erase()
+        else this.term.input(action === 'deleteContentForward' ? '\x1b[3~' : '\r')
       } else if (event.data && needsPasteConfirmation(event.data)) {
         event.preventDefault()
         this.clipboard('paste', event.data)
