@@ -4,7 +4,7 @@
 >
 > **维护提示** — 更换 Rust、运行器、安装包、镜像、签名或 CI 触发方式时更新
 >
-> **最后验证** — 2026-12-27（移动同步构建与验证入口）
+> **最后验证** — 2026-12-27（主机目录及同步恢复验证入口）
 
 **CURRENT**。TermFerry 提供无发行签名的[版本下载](https://github.com/xjfyt/TermFerry/releases)。工作流只把制品保存在本次运行下，不会自动发布 Release、上传镜像仓库、登录测试机或获取生产凭据。部署步骤见[自建服务与恢复](01-deployment.md)。
 
@@ -70,7 +70,7 @@ cargo test --locked -p termferry-mobile -p termferry-ssh -p termferry-vault
 (cd apps/mobile/ui && npx playwright install chromium && npm run test:mobile)
 ```
 
-`npm run test:mobile` 一次构建后运行布局、凭据、文件、片段、查找、配置迁移、密钥、跳板、恢复、端口转发、目录操作、批量下载、重连和账号同步用例。浏览器使用模拟桥。[同步回环](../../apps/mobile/core/tests/sync_roundtrip.rs)使用真实 Rust 客户端和临时 HTTP、SSH 服务，模拟身份提供方与密文日志。完整服务端与 PostgreSQL 验证另用 `scripts/check-stack.mjs`。下列原生单测分别使用 JVM 和 macOS 上的隔离存储替身，系统密钥管理功能仍需在目标设备上验收。
+`npm run test:mobile` 一次构建后运行布局、凭据、文件、片段、查找、配置迁移、密钥、跳板、恢复、端口转发、目录操作、批量下载、重连、账号同步、同步恢复和主机目录用例。浏览器使用模拟桥。[同步回环](../../apps/mobile/core/tests/sync_roundtrip.rs)使用真实 Rust 客户端和临时 HTTP、SSH 服务，模拟身份提供方与密文日志。完整服务端与 PostgreSQL 验证另用 `scripts/check-stack.mjs`。下列原生单测分别使用 JVM 和 macOS 上的隔离存储替身，系统密钥管理功能仍需在目标设备上验收。
 
 [Android 脚本](../../apps/mobile/android/build.sh)支持 macOS 和 Linux 构建主机。准备 JDK 17、Gradle 8.14.3、Android SDK Platform 35、Build Tools 35.0.0、Platform Tools 和 NDK r27c。配置 `JAVA_HOME`、`ANDROID_HOME`，可用 `ANDROID_NDK_HOME` 指定 NDK 目录，`GRADLE` 指定 Gradle 可执行文件。已装好依赖时可以加 `--offline`。安装前确认选择的是测试设备。
 

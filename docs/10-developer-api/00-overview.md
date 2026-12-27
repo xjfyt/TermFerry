@@ -3,7 +3,7 @@
 > **对应代码** — [API 路由](../../apps/server/src/main.rs)、[设备](../../apps/server/src/devices.rs)、[同步](../../apps/server/src/sync.rs)、[网关授权](../../crates/web/src/api.rs)
 >
 > **维护提示** — 路由、字段、权限、错误和兼容规则变化时更新
-> **最后验证** — 2026-12-27（移动账号库与进程内协议）
+> **最后验证** — 2026-12-27（主机展示字段和同步故障分类）
 
 **CURRENT**。下表使用绝对路由。身份来自服务端验证的会话。所有设备、库与操作 ID 使用 UUID，记录 ID 使用不透明字符串。请求的 JSON 体上限为 1 MiB。
 
@@ -81,7 +81,7 @@ Web 使用 HttpOnly、SameSite=Lax 的 `tf_session` Cookie，HTTPS 时设置 Sec
 
 | 操作 | 约定 |
 |---|---|
-| `load`、`save` | 原生层处理。UTF-8 的 `value` 上限 1 MiB，首次读取为空。版本 1 的字段为 `hosts`、`pins`、`snippets`、`resume`、`font` 和 `language`。可选的 `accountView=true` 表示重开时检查账号库，不得把账号记录写入该文件。旧资料缺少片段或恢复列表时按空数组读取。每个片段含 `id`、`name` 与最多 4096 个 UTF-16 单元的单行 `command` |
+| `load`、`save` | 原生层处理。UTF-8 的 `value` 上限 1 MiB，首次读取为空。版本 1 的字段为 `hosts`、`pins`、`snippets`、`resume`、`font` 和 `language`。可选的 `accountView=true` 表示重开时检查账号库，不得把账号记录写入该文件。可选的 `hostView` 仅保存本机视图 `list` 和排序 `sort`（`asc`、`desc` 或 `recent`）。旧资料缺少片段或恢复列表时按空数组读取。每个片段含 `id`、`name` 与最多 4096 个 UTF-16 单元的单行 `command` |
 | `vaultInfo`、`vaultSave`、`vaultDelete` | 原生凭据索引用 `slot`，值为主机 ID 的 32 个小写十六进制字符。查询仅返回 `kind` 为 `password`、`key` 或空。确认登录成功且勾选保存后才提交目标、指纹和认证字段。删除可重复执行 |
 | `connectSaved` | 提交 `slot`、会话 ID、行列和目标，不提交认证字段。原生核对 `host`、`port`、`username` 和 `fingerprint`，在本机补全 `connect`，Rust 在认证前核验服务端密钥 |
 | `identityList`、`identityCreate`、`identityDelete` | 使用独立的 `keyId`，格式与 `slot` 相同。创建时提交 `name` 与可选的 `privateKey`、`passphrase`，省略私钥时生成 Ed25519。列表 `identities` 只返回标识、名称、`publicKey` 和 `fingerprint` |
@@ -119,6 +119,10 @@ Web 使用 HttpOnly、SameSite=Lax 的 `tf_session` Cookie，HTTPS 时设置 Sec
 | `connect` | 传 `hostId`、会话 `id`、`host`、`port`、`username`、`fingerprint`、`cols`、`rows`。仅已授权且移动端保存指纹的指定直连主机允许。Rust 查关联身份并复用 SSH 连接检查，不允许 `via` 或自行指定密钥 |
 
 完成后返回 `loggedIn`、`approved`、`managed`、`delegated`、`generation` 和可选故障分类 `fault`。仅已授权时返回[可编辑资料](../../apps/mobile/core/src/sync/projection.rs)及 `identities` 按主机标识列出的认证类型、`skipped`、`pending`、`lastSync`、`conflicts` 与可选的 `review`。不会将完整桌面记录、已保存密码、私钥或登录令牌交给页面。参见[账号回环](../../apps/mobile/core/tests/sync_roundtrip.rs)。
+
+已授权时另返回只读的 `groups[{id,label}]`、按主机标识索引的 `hostMeta`（可选 `groupId`、`tags`、`osIcon`）、`skippedHosts` 和 `skippedSnippets`。`readOnlyHosts` 与 `skippedHosts` 一一对应，含安全显示名 `label`、`reason` 和可选的 `groupId`、`host`、`port`。总主机数等于 `data.hosts` 和 `readOnlyHosts` 两个数组的长度之和。只读摘要不含记录标识、用户名、凭据或路径，不将这些只读字段填入 `save.data`。账号主机可用空字符串表示连接时询问用户名，此时禁用同步身份直登。
+
+`deviceFault` 单独报告设备管理异常。`fault` 区分连接中断 `network`、超时 `networkTimeout`、安全连接 `tls`、限流 `serverBusy`、服务错误 `serverError`、响应异常 `serverResponse`、记录异常 `records` 与并发重试 `concurrent`。成功同步会清除上次同步故障。
 
 最多同时存在 8 个探测或会话。UI 只对当前连接回放显示数据，无自动重发。回归入口见 [C ABI 回环测试](../../apps/mobile/core/tests/loopback.rs)和[布局测试](../../apps/mobile/ui/test/layout.mjs)。
 
