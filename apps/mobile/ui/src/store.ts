@@ -24,7 +24,7 @@ export interface SyncState {
   data?:Profile; skipped?:number; identities?:Record<string,'key'|'password'>
   pending?:number; conflicts?:number; lastSync?:number; devices?:SyncDevice[]
   defaultServer?:string
-  hostMeta?:Record<string,{osIcon?:string;tags?:string[];groupId?:string;identityId?:string}>
+  hostMeta?:Record<string,{osIcon?:string;theme?:string;tags?:string[];groupId?:string;identityId?:string}>
   identityList?:CloudIdentity[]
   knownHosts?:{host:string;port:number;fingerprint:string;conflict:boolean}[]
   accountPins?:Record<string,string>

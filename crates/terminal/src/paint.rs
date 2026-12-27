@@ -257,8 +257,8 @@ impl Terminal {
             if content.selection.is_some_and(|sel| {
                 sel.contains_cell(&item, content.cursor.point, CursorShape::Hidden)
             }) {
-                bg = 0x355e97;
-                fg = 0xffffff;
+                bg = termferry_model::TERMINAL_SELECTION_BACKGROUND;
+                fg = termferry_model::TERMINAL_SELECTION_FOREGROUND;
             }
             let bounds = Bounds::new(
                 self.origin(x, row),

@@ -12,7 +12,7 @@ use anyhow::{Result, ensure};
 pub(super) use identities::credential;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
-use termferry_model::{Host, Identity, OS_ICONS, RecordData as Data};
+use termferry_model::{Host, Identity, OS_ICONS, RecordData as Data, TERMINAL_THEMES};
 use termferry_vault::Store;
 pub(super) use trust::{edit_pin, pin_label};
 use uuid::Uuid;
@@ -81,6 +81,8 @@ pub(super) struct HostMeta {
     group_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     os_icon: Option<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    theme: Option<&'static str>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     tags: Vec<String>,
 }
@@ -90,6 +92,10 @@ impl HostMeta {
         // Store::list deliberately strips detected_os from editable records.
         // Read the endpoint cache with the same manual override as desktop.
         let icon = store.os_icon(host);
+        let theme = match host.theme.as_str() {
+            "Homebrew" => "homebrew",
+            name => name,
+        };
         Self {
             identity_id: host.identity_id.as_deref().and_then(mobile_id),
             group_id: host
@@ -100,6 +106,9 @@ impl HostMeta {
             os_icon: OS_ICONS
                 .iter()
                 .find_map(|&(slug, _)| slug.eq_ignore_ascii_case(icon.trim()).then_some(slug)),
+            theme: TERMINAL_THEMES
+                .iter()
+                .find_map(|&(id, _)| (id == theme).then_some(id)),
             tags: host
                 .tags
                 .iter()

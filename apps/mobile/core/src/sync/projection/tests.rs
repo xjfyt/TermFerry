@@ -99,6 +99,35 @@ fn linked_credentials_require_an_exact_direct_binding_and_a_valid_pin() -> Resul
 }
 
 #[test]
+fn desktop_host_theme_is_read_only_and_limited_to_known_presets() -> Result<()> {
+    let store = Store::ephemeral()?;
+    let mut record = Record::new(Data::Host(host("theme.example")));
+    let id = mobile_id(&record.id).unwrap();
+    for (name, expected) in [
+        ("", None),
+        ("forest", Some("forest")),
+        ("homebrew", Some("homebrew")),
+        ("Homebrew", Some("homebrew")),
+        ("not-a-preset", None),
+    ] {
+        let Data::Host(machine) = &mut record.data else {
+            unreachable!()
+        };
+        machine.theme = name.into();
+        store.put(&record)?;
+        let state = snapshot(&store)?;
+        assert_eq!(state.host_meta[&id].theme, expected);
+        let view = serde_json::to_value(&state)?;
+        assert_eq!(view["hostMeta"][&id]["theme"].as_str(), expected);
+        assert!(view["data"]["hosts"][0].get("theme").is_none());
+        let mut forged = view["data"].clone();
+        forged["hosts"][0]["theme"] = json!("dark");
+        assert!(serde_json::from_value::<Profile>(forged).is_err());
+    }
+    Ok(())
+}
+
+#[test]
 fn desktop_groups_icons_and_tags_are_read_only_and_filtered() -> Result<()> {
     let store = Store::ephemeral()?;
     let group = Record::new(Data::Group(Group {

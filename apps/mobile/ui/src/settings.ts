@@ -12,7 +12,9 @@ import {
   account, changePin, edit, editTerminalPrefs, hostView, inCloud, prefs, setHostView,
 } from './store'
 import { syncButton } from './sync'
-import { getTerminalOptions, terminalPrefs, type TerminalPrefs } from './terminal-options'
+import {
+  desktopChoices, desktopTheme, getTerminalOptions, terminalPrefs, type TerminalPrefs,
+} from './terminal-options'
 import { button, confirmAction, el, field, icon, language, sheet, t, toast } from './ui'
 import { version } from '../package.json'
 import searchLicense from '../node_modules/@xterm/addon-search/LICENSE?raw'
@@ -68,11 +70,20 @@ function terminalPage() {
   const minus=button(t('缩小','Smaller'),Minus,()=>void zoom(-1),'solo')
   const plus=button(t('放大','Larger'),Plus,()=>void zoom(1),'solo')
   const stepper=el('div','stepper',minus,value,plus)
+  const desktopLabel=t('桌面配色','Desktop theme')
+  const hasOverrides=inCloud && Object.values(account?.hostMeta ?? {}).some(host=>desktopTheme(host.theme))
+  const desktop=select<string>(desktopLabel,desktopChoices,terminalPrefs.theme)
+  desktop.className='prefs-desktop-theme'
+  desktop.options[0].text+=t('（默认）',' (default)')
+  const other=new Option(t('已选移动配色','Mobile theme active'),'')
+  other.disabled=true
+  desktop.append(other)
+  desktop.onchange=()=>void update({theme:desktop.value as TerminalPrefs['theme']})
   const themes=el('div','prefs-themes')
   themes.setAttribute('role','group')
-  themes.setAttribute('aria-label',t('配色','Color scheme'))
+  themes.setAttribute('aria-label',t('移动配色','Mobile themes'))
   const choices:[TerminalPrefs['theme'],string][]=[
-    ['default',t('深海','Ocean')],['black',t('纯黑','Black')],
+    ['ocean',t('深海','Ocean')],['black',t('纯黑','Black')],
     ['dusk',t('暮色','Dusk')],['paper',t('纸白','Paper')],
   ]
   for (const [key,name] of choices) {
@@ -110,6 +121,7 @@ function terminalPage() {
   toolbar.onchange=()=>void update({toolbar:toolbar.value as TerminalPrefs['toolbar']})
   function draw() {
     const {theme,cursorStyle,cursorBlink,scrollback}=getTerminalOptions()
+    desktop.value=desktopChoices.some(([id])=>id===terminalPrefs.theme)?terminalPrefs.theme:''
     cursor.value=cursorStyle
     toggle.setAttribute('aria-checked',String(cursorBlink))
     buffer.value=String(scrollback)
@@ -139,7 +151,9 @@ function terminalPage() {
   }
   draw()
   return [
-    preview,heading(t('配色','Color scheme')),themes,
+    preview,heading(t('配色','Color scheme')),block(pref(desktopLabel,desktop)),themes,
+    ...(hasOverrides?[hint(t('已在桌面端单独设置配色的主机优先使用该配色。',
+      'A theme set for a specific host on desktop takes priority here.'))]:[]),
     heading(t('文字与光标','Text & cursor')),
     block(pref(t('终端字号','Font size'),stepper),pref(shape,cursor),pref(blink,toggle)),
     heading(t('键盘辅助栏','Keyboard toolbar')),block(pref(keyboard,toolbar)),

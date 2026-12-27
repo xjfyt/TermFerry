@@ -95,6 +95,9 @@ pub struct TerminalColors {
     pub ansi: [u32; 16],
 }
 
+pub const TERMINAL_SELECTION_BACKGROUND: u32 = 0x355e97;
+pub const TERMINAL_SELECTION_FOREGROUND: u32 = 0xffffff;
+
 static DARK: TerminalColors = TerminalColors {
     background: 0x161a29,
     foreground: 0xdfe6f5,

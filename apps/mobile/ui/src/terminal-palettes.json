@@ -1,0 +1,362 @@
+{
+  "ansi": [
+    [
+      "#242839",
+      "#f47d95",
+      "#94dba5",
+      "#ffce80",
+      "#75afff",
+      "#c9a0f5",
+      "#75d5dd",
+      "#cdd4e2",
+      "#69748c",
+      "#ff99ab",
+      "#baf3bf",
+      "#ffdf98",
+      "#98caff",
+      "#e3b4ff",
+      "#98f3e6",
+      "#ffffff"
+    ],
+    [
+      "#232a30",
+      "#9e324a",
+      "#286a48",
+      "#8c5e0f",
+      "#2859a8",
+      "#733e8a",
+      "#006765",
+      "#c8c6c0",
+      "#656a74",
+      "#be3549",
+      "#12794f",
+      "#b06012",
+      "#146bc3",
+      "#97499a",
+      "#007a80",
+      "#ffffff"
+    ],
+    [
+      "#000000",
+      "#bb0000",
+      "#00bb00",
+      "#bbbb00",
+      "#0000bb",
+      "#bb00bb",
+      "#00bbbb",
+      "#bbbbbb",
+      "#555555",
+      "#ff5555",
+      "#55ff55",
+      "#ffff55",
+      "#5555ff",
+      "#ff55ff",
+      "#55ffff",
+      "#ffffff"
+    ],
+    [
+      "#253b3c",
+      "#f88280",
+      "#7dd595",
+      "#e7cc89",
+      "#7cbad9",
+      "#d7a3e8",
+      "#68cdc3",
+      "#c7dcd7",
+      "#648381",
+      "#ffa39b",
+      "#a9ecb3",
+      "#ffe4aa",
+      "#9cd8f7",
+      "#ecc1f6",
+      "#87efda",
+      "#f8fff9"
+    ]
+  ],
+  "brightBold": false,
+  "defaultTheme": "homebrew",
+  "selectionBackground": "#355e97",
+  "selectionForeground": "#ffffff",
+  "themes": {
+    "alpine": {
+      "ansi": 0,
+      "background": "#e9f3ef",
+      "cursor": "#137363",
+      "foreground": "#214738",
+      "label": "Alpine"
+    },
+    "amber": {
+      "ansi": 0,
+      "background": "#160e01",
+      "cursor": "#ffdda3",
+      "foreground": "#ffc050",
+      "label": "Amber CRT"
+    },
+    "dark": {
+      "ansi": 0,
+      "background": "#151b29",
+      "cursor": "#91caff",
+      "foreground": "#e1e6f0",
+      "label": "TermFerry Dark"
+    },
+    "dracula": {
+      "ansi": 0,
+      "background": "#282a36",
+      "cursor": "#ff79c6",
+      "foreground": "#f8f8f2",
+      "label": "Dracula"
+    },
+    "dusk": {
+      "ansi": 0,
+      "background": "#251e34",
+      "cursor": "#fa9db2",
+      "foreground": "#eadcff",
+      "label": "Dusk"
+    },
+    "everforest": {
+      "ansi": 0,
+      "background": "#2d353b",
+      "cursor": "#a7c080",
+      "foreground": "#d3c6aa",
+      "label": "Everforest"
+    },
+    "everforest-light": {
+      "ansi": 0,
+      "background": "#fdf6e3",
+      "cursor": "#8da101",
+      "foreground": "#5c6a72",
+      "label": "Everforest Light"
+    },
+    "forest": {
+      "ansi": 3,
+      "background": "#112622",
+      "cursor": "#7be2b4",
+      "foreground": "#bde6c8",
+      "label": "Forest"
+    },
+    "frappe": {
+      "ansi": 0,
+      "background": "#303446",
+      "cursor": "#f2d5cf",
+      "foreground": "#c6d0f5",
+      "label": "Catppuccin Frappé"
+    },
+    "graphite": {
+      "ansi": 0,
+      "background": "#212121",
+      "cursor": "#bcbcbc",
+      "foreground": "#e6e6e6",
+      "label": "Graphite"
+    },
+    "gruvbox-dark": {
+      "ansi": 0,
+      "background": "#282828",
+      "cursor": "#fabd2f",
+      "foreground": "#ebdbb2",
+      "label": "Gruvbox Dark"
+    },
+    "gruvbox-light": {
+      "ansi": 1,
+      "background": "#fbf1c7",
+      "cursor": "#9d0006",
+      "foreground": "#3c3836",
+      "label": "Gruvbox Light"
+    },
+    "hacker-blue": {
+      "ansi": 0,
+      "background": "#020715",
+      "cursor": "#83e6ff",
+      "foreground": "#02bbff",
+      "label": "Hacker Blue"
+    },
+    "hacker-green": {
+      "ansi": 0,
+      "background": "#031000",
+      "cursor": "#a2ff86",
+      "foreground": "#26ed24",
+      "label": "Hacker Green"
+    },
+    "hacker-red": {
+      "ansi": 0,
+      "background": "#200101",
+      "cursor": "#ff817b",
+      "foreground": "#eb3d39",
+      "label": "Hacker Red"
+    },
+    "harbor": {
+      "ansi": 0,
+      "background": "#11283b",
+      "cursor": "#7ef2e9",
+      "foreground": "#c8e8ff",
+      "label": "Harbor"
+    },
+    "homebrew": {
+      "ansi": 2,
+      "background": "#000000",
+      "cursor": "#23ff18",
+      "foreground": "#00ff00",
+      "label": "Homebrew"
+    },
+    "ink": {
+      "ansi": 0,
+      "background": "#f2f3f4",
+      "cursor": "#0a6ca6",
+      "foreground": "#273038",
+      "label": "Ink"
+    },
+    "latte": {
+      "ansi": 1,
+      "background": "#eff1f5",
+      "cursor": "#dc8a78",
+      "foreground": "#4c4f69",
+      "label": "Catppuccin Latte"
+    },
+    "light": {
+      "ansi": 1,
+      "background": "#f8fafc",
+      "cursor": "#2161c0",
+      "foreground": "#273142",
+      "label": "TermFerry Light"
+    },
+    "macchiato": {
+      "ansi": 0,
+      "background": "#24273a",
+      "cursor": "#f4dbd6",
+      "foreground": "#cad3f5",
+      "label": "Catppuccin Macchiato"
+    },
+    "mocha": {
+      "ansi": 0,
+      "background": "#1e1e2e",
+      "cursor": "#f5e0dc",
+      "foreground": "#cdd6f4",
+      "label": "Catppuccin Mocha"
+    },
+    "monokai": {
+      "ansi": 0,
+      "background": "#272822",
+      "cursor": "#f8b64c",
+      "foreground": "#f8f8f2",
+      "label": "Monokai"
+    },
+    "nord-dark": {
+      "ansi": 0,
+      "background": "#2e3440",
+      "cursor": "#88c0d0",
+      "foreground": "#d8dee9",
+      "label": "Nord Dark"
+    },
+    "nord-light": {
+      "ansi": 1,
+      "background": "#eceff4",
+      "cursor": "#5e81ac",
+      "foreground": "#2e3440",
+      "label": "Nord Light"
+    },
+    "ocean": {
+      "ansi": 0,
+      "background": "#234faa",
+      "cursor": "#68edb1",
+      "foreground": "#f7f7f7",
+      "label": "Ocean"
+    },
+    "one-dark": {
+      "ansi": 0,
+      "background": "#282c34",
+      "cursor": "#61afef",
+      "foreground": "#abb2bf",
+      "label": "One Dark"
+    },
+    "one-light": {
+      "ansi": 0,
+      "background": "#fafafa",
+      "cursor": "#4078f2",
+      "foreground": "#383a42",
+      "label": "One Light"
+    },
+    "orchid": {
+      "ansi": 0,
+      "background": "#f7effc",
+      "cursor": "#8a44a9",
+      "foreground": "#433554",
+      "label": "Orchid"
+    },
+    "paper": {
+      "ansi": 1,
+      "background": "#fff9e8",
+      "cursor": "#cf6925",
+      "foreground": "#3e3931",
+      "label": "Paper"
+    },
+    "pine-dawn": {
+      "ansi": 0,
+      "background": "#faf4ed",
+      "cursor": "#907aa9",
+      "foreground": "#575279",
+      "label": "Rosé Pine Dawn"
+    },
+    "pine-moon": {
+      "ansi": 0,
+      "background": "#232136",
+      "cursor": "#c4a7e7",
+      "foreground": "#e0def4",
+      "label": "Rosé Pine Moon"
+    },
+    "pro": {
+      "ansi": 0,
+      "background": "#000000",
+      "cursor": "#cacaca",
+      "foreground": "#f2f2f2",
+      "label": "Pro"
+    },
+    "rose-pine": {
+      "ansi": 0,
+      "background": "#191724",
+      "cursor": "#ebbcba",
+      "foreground": "#e0def4",
+      "label": "Rosé Pine"
+    },
+    "solarized-dark": {
+      "ansi": 0,
+      "background": "#002b36",
+      "cursor": "#2aa198",
+      "foreground": "#93a1a1",
+      "label": "Solarized Dark"
+    },
+    "solarized-light": {
+      "ansi": 1,
+      "background": "#fdf6e3",
+      "cursor": "#268bd2",
+      "foreground": "#586e75",
+      "label": "Solarized Light"
+    },
+    "tokyo-day": {
+      "ansi": 1,
+      "background": "#e1e2e7",
+      "cursor": "#9854f1",
+      "foreground": "#3760bf",
+      "label": "Tokyo Day"
+    },
+    "tokyo-night": {
+      "ansi": 0,
+      "background": "#1a1b26",
+      "cursor": "#bb9af7",
+      "foreground": "#c0caf5",
+      "label": "Tokyo Night"
+    },
+    "twilight": {
+      "ansi": 0,
+      "background": "#141414",
+      "cursor": "#cf6a4c",
+      "foreground": "#f7f7f7",
+      "label": "Twilight"
+    },
+    "wave": {
+      "ansi": 0,
+      "background": "#1f1f28",
+      "cursor": "#c8c093",
+      "foreground": "#dcd7ba",
+      "label": "Kanagawa Wave"
+    }
+  }
+}
