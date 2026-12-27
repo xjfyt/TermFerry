@@ -22,12 +22,16 @@ public final class Bridge {
     private final DocumentTransfers transfers;
     private final CredentialVault vault;
     private final SyncVault sync;
+    final BrowserBridge browser;
     private volatile int browserTicket;
     private volatile int failedTicket = -1;
     private boolean closed;
 
     Bridge(MainActivity activity) {
         File noBackupDir = activity.getNoBackupFilesDir();
+        browser = new BrowserBridge(
+            route -> activity.runOnUiThread(() -> activity.openBrowser(route)),
+            route -> activity.runOnUiThread(() -> activity.closeBrowser(route)));
         preferences = new AtomicFile(new File(noBackupDir, "preferences.json"));
         transfers = new DocumentTransfers(activity);
         vault = new CredentialVault(new VaultFiles(noBackupDir), MainActivity::identity, MainActivity::request);
@@ -69,12 +73,15 @@ public final class Bridge {
                 case "pickUpload", "upload", "download", "exportDownload", "discardFile" ->
                     transfers.request(op, message);
                 case "probe", "connect", "input", "resize", "list", "preview", "cancel",
-                     "answer", "manage", "forward", "unforward" ->
+                     "answer", "manage" ->
                     MainActivity.request(message.toString());
-                case "poll" -> transfers.observe(MainActivity.request("{\"op\":\"poll\"}"));
+                case "browse", "closeBrowser" -> browser.request(message);
+                case "forward", "unforward" -> browser.forwarded(message, MainActivity.request(message.toString()));
+                case "poll" -> browser.observe(transfers.observe(MainActivity.request("{\"op\":\"poll\"}")));
                 case "close" -> {
                     String result = MainActivity.request(message.toString());
                     transfers.closeSession(message.optString("id"));
+                    browser.closeSession(message.optString("id"));
                     yield result;
                 }
                 case "reset" -> reset();
@@ -117,6 +124,7 @@ public final class Bridge {
     synchronized String reset() {
         ++browserTicket;
         String result = MainActivity.request("{\"op\":\"reset\"}");
+        browser.reset();
         transfers.reset();
         return result;
     }

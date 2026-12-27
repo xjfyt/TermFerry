@@ -10,6 +10,7 @@
         android:enableOnBackInvokedCallback="true"
         android:icon="@drawable/orbit"
         android:label="TermFerry"
+        android:networkSecurityConfig="@xml/ssh_network_security"
         android:resizeableActivity="true"
         android:theme="@style/TermFerry"
         android:usesCleartextTraffic="false">

@@ -51,6 +51,7 @@ public final class MainActivity extends Activity {
 
     private WebView web;
     private Bridge bridge;
+    private TunnelBrowser browser;
     private AlertDialog recovery;
     private ConnectivityManager.NetworkCallback networkCallback;
     private boolean imeVisible;
@@ -227,6 +228,41 @@ public final class MainActivity extends Activity {
         if (web != null) bridge.documentResult(code, status, data);
     }
 
+    void openBrowser(BrowserRoute route) {
+        if (!bridge.browser.owns(route)) return;
+        if (isFinishing() || isDestroyed() || web == null || !ENTRY.equals(web.getUrl()) || browser != null) {
+            browserFinished(route, true);
+            return;
+        }
+        try {
+            web.clearFocus();
+            web.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
+            browser = new TunnelBrowser(this, route, failed -> browserFinished(route, failed));
+            ((ViewGroup) web.getParent()).addView(browser);
+            browser.start();
+        } catch (RuntimeException e) {
+            browserFinished(route, true);
+        }
+    }
+
+    void closeBrowser(BrowserRoute route) {
+        if (browser == null || route != browser.route) return;
+        TunnelBrowser previous = browser;
+        browser = null;
+        if (previous.getParent() instanceof ViewGroup parent) parent.removeView(previous);
+        previous.destroy();
+        if (web != null) web.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_AUTO);
+    }
+
+    private void browserFinished(BrowserRoute route, boolean failed) {
+        closeBrowser(route);
+        if (!bridge.browser.finished(route) || web == null || !ENTRY.equals(web.getUrl())) return;
+        // Both tokens are validated fixed-width hexadecimal values.
+        web.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_AUTO);
+        web.evaluateJavascript("window.termferryBrowserClosed?.({id:'" + route.id
+            + "',rule:'" + route.rule + "'" + (failed ? ",error:'browser'" : "") + "})", null);
+    }
+
     void reportFileResult(JSONObject result) {
         if (web == null || !ENTRY.equals(web.getUrl())) return;
         String payload = result.toString().replace("\u2028", "\\u2028").replace("\u2029", "\\u2029");
@@ -287,6 +323,10 @@ public final class MainActivity extends Activity {
     }
 
     private void handleBack() {
+        if (browser != null) {
+            browser.back();
+            return;
+        }
         if (web == null) return;
         web.evaluateJavascript("window.termferryBack?.() === true", consumed -> {
             if (web != null && !"true".equals(consumed)) moveTaskToBack(true);
