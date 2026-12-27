@@ -292,9 +292,13 @@ async fn run(
                 Command::Download(request) => transfer.start(request, false, &session, events).await?,
                 Command::Cancel(token) => transfer.cancel(&token),
                 Command::Tunnel(command) => {
-                    let event = tunnels.apply(command, &session).await;
-                    events.send(event).await?;
+                    if let Some(event) = tunnels.apply(command, &session, events) {
+                        events.send(event).await?;
+                    }
                 }
+            },
+            event = tunnels.next(), if !tunnels.is_empty() => {
+                events.send(event?).await?;
             },
             Some(Ok(event)) = browsing.join_next(), if !browsing.is_empty() => {
                 events.send(event).await?;

@@ -9042,6 +9042,9 @@ dependencies = [
  "axum",
  "base64 0.22.1",
  "getrandom 0.4.4",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
  "jni",
  "regex",
  "russh",
@@ -9054,7 +9057,10 @@ dependencies = [
  "termferry-ssh",
  "termferry-vault",
  "tokio",
+ "tokio-rustls",
+ "url",
  "uuid",
+ "webpki-roots 1.0.12",
  "zeroize",
 ]
 

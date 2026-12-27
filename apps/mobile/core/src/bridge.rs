@@ -16,9 +16,11 @@ const LIMIT: usize = 8;
 const INVALID: &str = "invalid";
 const BUSY: &str = "busy";
 
-// An explicit null must not silently downgrade a routed connection to direct.
-fn route<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
-    String::deserialize(d).map(Some)
+// Null must never silently downgrade a routed connection or a browser request.
+fn supplied<'de, D: serde::Deserializer<'de>, T: Deserialize<'de>>(
+    d: D,
+) -> Result<Option<T>, D::Error> {
+    T::deserialize(d).map(Some)
 }
 
 #[derive(Deserialize)]
@@ -26,14 +28,14 @@ fn route<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<String>, D::Er
 enum Request {
     Probe {
         id: String,
-        #[serde(default, deserialize_with = "route")]
+        #[serde(default, deserialize_with = "supplied")]
         via: Option<String>,
         host: String,
         port: u16,
     },
     Connect {
         id: String,
-        #[serde(default, deserialize_with = "route")]
+        #[serde(default, deserialize_with = "supplied")]
         via: Option<String>,
         #[serde(default)]
         interactive: bool,
@@ -83,10 +85,14 @@ enum Request {
     Forward {
         id: String,
         rule: String,
+        #[serde(default, deserialize_with = "supplied")]
+        kind: Option<tunnels::Kind>,
+        #[serde(default, rename = "browserHttps", deserialize_with = "supplied")]
+        browser_https: Option<bool>,
         #[serde(rename = "localPort")]
         local_port: u16,
-        host: String,
-        port: u16,
+        host: Option<String>,
+        port: Option<u16>,
     },
     Unforward {
         id: String,
@@ -347,21 +353,19 @@ fn handle(request: Request) -> Result<Option<Vec<Frame>>, &'static str> {
         Request::Forward {
             id,
             rule,
+            kind,
+            browser_https,
             local_port,
             host,
             port,
         } => {
-            check_host(&host, port)?;
+            let command =
+                tunnels::Command::open(rule, kind, browser_https, local_port, host, port)?;
             registry
                 .jobs
                 .get(&id)
                 .ok_or("closed")?
-                .send(Command::Tunnel(tunnels::Command::Open {
-                    rule,
-                    local_port,
-                    host,
-                    port,
-                }))?;
+                .send(Command::Tunnel(command))?;
         }
         Request::Unforward { id, rule } => registry
             .jobs

@@ -119,6 +119,29 @@ fn validate_target(host: &str, port: u16) -> Result<()> {
 }
 
 impl Session {
+    /// Open one stream via the authenticated SSH transport. The SSH server
+    /// resolves the destination, and the peer identifies the local caller.
+    pub async fn direct_stream(
+        &self,
+        host: &str,
+        port: u16,
+        peer: SocketAddr,
+    ) -> Result<russh::ChannelStream<Msg>> {
+        validate_target(host, port)?;
+        let channel = timeout(
+            OPEN_TIMEOUT,
+            self.0.transport.channel_open_direct_tcpip(
+                host,
+                port.into(),
+                peer.ip().to_string(),
+                peer.port().into(),
+            ),
+        )
+        .await
+        .context("SSH forward timed out")??;
+        Ok(channel.into_stream())
+    }
+
     pub async fn forward(&self, rule: Forward) -> Result<Tunnel> {
         ensure!(!self.is_closed(), "SSH connection is closed");
         let bind = match &rule {
@@ -268,19 +291,9 @@ async fn route(
         Some(dest) => dest,
         None => timeout(OPEN_TIMEOUT, socks_connect(&mut socket)).await??,
     };
-    let ch = timeout(
-        OPEN_TIMEOUT,
-        session.0.transport.channel_open_direct_tcpip(
-            host,
-            port.into(),
-            peer.ip().to_string(),
-            peer.port().into(),
-        ),
-    )
-    .await;
-    let mut stream = match ch {
-        Ok(Ok(ch)) => ch.into_stream(),
-        _ => {
+    let mut stream = match session.direct_stream(&host, port, peer).await {
+        Ok(stream) => stream,
+        Err(_) => {
             if socks {
                 socks_reply(&mut socket, 5).await?;
             }

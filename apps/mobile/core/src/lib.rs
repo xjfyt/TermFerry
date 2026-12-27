@@ -5,6 +5,7 @@ use zeroize::Zeroize;
 use zeroize::Zeroizing;
 
 mod bridge;
+mod browser;
 mod files;
 mod identity;
 mod session;
