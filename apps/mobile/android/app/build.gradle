@@ -1,5 +1,19 @@
 apply plugin: "com.android.application"
 
+// Keep Gradle, Android Studio and the release script on the workspace version.
+def versionLine = rootProject.file("../../../Cargo.toml").readLines("UTF-8")
+        .dropWhile { it.trim() != "[workspace.package]" }.drop(1)
+        .takeWhile { !it.trim().startsWith("[") }
+        .find { it.trim().startsWith("version ") }
+def releaseVersion = (versionLine ?: "") =~ /^\s*version\s*=\s*"(\d+)\.(\d+)\.(\d+)"\s*$/
+if (!releaseVersion.matches()) throw new GradleException("Expected a numeric workspace version")
+def (major, minor, patch) = releaseVersion[0].drop(1).collect { it.toLong() }
+def appCode = major * 1000000L + minor * 1000L + patch
+if (major > 2100 || minor >= 1000 || patch >= 1000 || appCode < 1 || appCode > 2100000000L) {
+    throw new GradleException("Workspace version exceeds Android versionCode range")
+}
+def appVersion = "${major}.${minor}.${patch}"
+
 def orbit = tasks.register("copyOrbit", Copy) {
     from "../../../../assets/TermFerry.png"
     into layout.buildDirectory.dir("generated/orbit/drawable-nodpi")
@@ -16,14 +30,20 @@ android {
             debuggable = System.getenv('TF_WEBVIEW_DEBUG') == '1'
             if (debuggable) applicationIdSuffix ".verification"
         }
+        release {
+            debuggable = false
+            jniDebuggable = false
+            // CI produces unsigned packages without any signing credentials.
+            signingConfig = null
+        }
     }
 
     defaultConfig {
         applicationId "io.termferry.mobile"
         minSdk 30
         targetSdk 35
-        versionCode 1
-        versionName "0.4.0"
+        versionCode appCode.toInteger()
+        versionName appVersion
         ndk { abiFilters "arm64-v8a" }
     }
 

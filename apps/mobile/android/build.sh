@@ -1,18 +1,24 @@
 #!/bin/bash
-# Builds a locally debug-signed APK with an optimized native SSH library.
+# The local default is debug-signed. --release builds an unsigned production APK.
 set -euo pipefail
 
 cd "$(dirname "$0")/../../.."
 android="$PWD/apps/mobile/android"
 skip_ui=${TF_SKIP_UI:-0}
 offline=
+release=0
 for arg in "$@"; do
     case "$arg" in
         --skip-ui) skip_ui=1 ;;
         --offline) offline=--offline ;;
-        *) echo "Usage: $0 [--skip-ui] [--offline]" >&2; exit 2 ;;
+        --release) release=1 ;;
+        *) echo "Usage: $0 [--release] [--skip-ui] [--offline]" >&2; exit 2 ;;
     esac
 done
+if [[ "$release" == 1 && "${TF_WEBVIEW_DEBUG:-0}" == 1 ]]; then
+    echo "Unset TF_WEBVIEW_DEBUG for a release build." >&2
+    exit 2
+fi
 
 : "${ANDROID_HOME:?Set ANDROID_HOME to the Android SDK with platform and build-tools 35}"
 ndk="${ANDROID_NDK_HOME:-$ANDROID_HOME/ndk/27.2.12479018}"
@@ -55,7 +61,19 @@ mkdir -p "$libs"
 "$tools/llvm-strip" --strip-unneeded -o "$libs/libtermferry_mobile.so" \
     target/mobile-android/aarch64-linux-android/release/libtermferry_mobile.so
 
-"${GRADLE:-gradle}" $offline --max-workers=2 -p "$android" :app:assembleDebug
-apk="$android/app/build/outputs/apk/debug/app-debug.apk"
-"$ANDROID_HOME/build-tools/35.0.0/zipalign" -c -P 16 4 "$apk"
+if [[ "$release" == 1 ]]; then
+    "${GRADLE:-gradle}" $offline --max-workers=2 -p "$android" :app:assembleRelease
+    unsigned="$android/app/build/outputs/apk/release/app-release-unsigned.apk"
+    version=$("$android/verify-unsigned.sh" "$unsigned")
+    for file in index.html mobile.js mobile.css; do
+        unzip -p "$unsigned" "assets/$file" | cmp - "apps/mobile/dist/$file"
+    done
+    mkdir -p dist/mobile/android
+    apk="$PWD/dist/mobile/android/TermFerry-$version-android-arm64-unsigned.apk"
+    cp "$unsigned" "$apk"
+else
+    "${GRADLE:-gradle}" $offline --max-workers=2 -p "$android" :app:assembleDebug
+    apk="$android/app/build/outputs/apk/debug/app-debug.apk"
+    "$ANDROID_HOME/build-tools/35.0.0/zipalign" -c -P 16 4 "$apk"
+fi
 echo "$apk"

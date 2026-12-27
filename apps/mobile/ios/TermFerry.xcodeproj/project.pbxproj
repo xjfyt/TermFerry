@@ -117,7 +117,7 @@
         000000000000000000000502 = {
             isa = XCBuildConfiguration;
             baseConfigurationReference = 000000000000000000000010;
-            buildSettings = { RUST_PROFILE = release; SWIFT_COMPILATION_MODE = wholemodule; };
+            buildSettings = { RUST_PROFILE = release; SWIFT_COMPILATION_MODE = wholemodule; SWIFT_OPTIMIZATION_LEVEL = "-O"; };
             name = Release;
         };
         000000000000000000000503 = {isa = XCBuildConfiguration; buildSettings = { SDKROOT = iphoneos; }; name = Debug; };

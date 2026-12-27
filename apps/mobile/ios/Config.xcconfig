@@ -8,8 +8,8 @@ SWIFT_VERSION = 5.0
 SWIFT_OBJC_BRIDGING_HEADER = TermFerry.h
 PRODUCT_BUNDLE_IDENTIFIER = io.termferry.mobile
 PRODUCT_NAME = TermFerry
-MARKETING_VERSION = 0.4.0
-CURRENT_PROJECT_VERSION = 1
+// Generated from the mobile crate by build.sh, alongside the Rust library.
+#include ".build/Version.xcconfig"
 CODE_SIGN_STYLE = Automatic
 INFOPLIST_FILE = Info.plist
 ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon

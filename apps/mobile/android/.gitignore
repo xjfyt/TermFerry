@@ -2,3 +2,8 @@
 build/
 local.properties
 native-libs/
+*.jks
+*.keystore
+*.p12
+*.pfx
+*.apk
