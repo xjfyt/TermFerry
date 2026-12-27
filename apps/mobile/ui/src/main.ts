@@ -1,12 +1,13 @@
 import {
-  ArrowRight, ArrowUpRight, X, KeyRound,
-  Server, Plus, Settings, ShieldCheck, SquareTerminal, Trash2,
+  ArrowRight, KeyRound,
+  Server, Settings, ShieldCheck, Trash2,
   Braces, CircleAlert,
 } from 'lucide'
 import { forget, removeLoginAction, sameLogin, storedKind } from './credentials'
 import { identityPage, refreshIdentities } from './identities'
 import { SettingsPage } from './settings'
-import { refreshSessionTabs } from './session-tabs'
+import { refreshSessionTabs, sessionTabs } from './session-tabs'
+import { bindTerminalTheme, type DesktopTheme } from './terminal-options'
 import { bindingForm } from './cloud-login'
 import { HostDirectory } from './hosts'
 import { describePin } from './routes'
@@ -15,32 +16,32 @@ import { identifier } from './bridge'
 import { type Host, endpoint, parseTarget, pinKey } from './model'
 import { account, inCloud, initSync, prefs, edit, load } from './store'
 import { showReadOnly, syncChanged } from './sync'
-import { active, choose, connect, initSessions, sessions, workspace } from './sessions'
+import { active, choose, connect, initSessions, sessions, terminalTools, workspace } from './sessions'
 import { button, confirmAction, el, field, icon, language, sheet, t, toast } from './ui'
 import logo from '../../../../assets/TermFerry.png'
 import './style.css'
 
-type Page='hosts'|'sessions'|'terminal'|'snippets'|'keys'|'settings'
+type Page='hosts'|'terminal'|'snippets'|'keys'|'settings'
 let page:Page='hosts'
 const library=new HostDirectory(hostEditor,quickConnect)
 const preferences=new SettingsPage(refresh,()=>go('keys'))
 const root=document.getElementById('app')!
 const nav=el('nav','nav')
 const main=el('main','main')
-const side=el('aside','side')
-const dock=el('div','dock expanded',side,workspace)
-root.append(nav,main,dock)
+const header=el('header','term-head',sessionTabs(()=>{if (page!=='hosts') go('hosts')},()=>{
+  if (page==='hosts') return library.focus()
+  go('hosts')
+  if (matchMedia('(pointer:fine)').matches) library.focus()
+}),terminalTools)
+root.append(header,nav,main,workspace)
 initSessions(refresh,go)
 
 function go(next:Page) {
-  if (next!=='terminal') choose()
-  if (page!==next && (page==='sessions' || page==='terminal')) {
-    main.replaceChildren()
-    side.replaceChildren()
-  }
+  if (page==='hosts' && next!=='hosts') library.leave()
+  if (next!=='terminal' && active) choose()
+  if (next==='terminal' && page!=='terminal') main.replaceChildren()
   page=next
   root.dataset.page=page
-  dock.hidden=page!=='terminal'
   main.hidden=page==='terminal'
   if (page==='hosts') library.mount(main)
   if (page==='snippets') snippetPage(main)
@@ -48,65 +49,31 @@ function go(next:Page) {
   if (page==='settings') preferences.mount(main)
   main.scrollTop=0
   refresh()
+  if (page==='hosts') library.restorePosition()
 }
 
+let theme:DesktopTheme|undefined
+let unbindTheme=bindTerminalTheme(document.documentElement)
+
 function refresh() {
+  if (theme!==active?.theme) {
+    theme=active?.theme
+    unbindTheme()
+    unbindTheme=bindTerminalTheme(document.documentElement,theme)
+  }
   const brand=el('img','mark')
   brand.src=logo
   brand.alt=''
-  const tabs=[
-    button(t('主机','Hosts'),Server,()=>{library.reset();go('hosts')}),
-    button(t('会话','Sessions'),SquareTerminal,()=>go('sessions')),
-    button(t('片段','Snippets'),Braces,()=>go('snippets'),'nav-snippets'),
-    button(t('密钥','Keys'),KeyRound,()=>go('keys'),'nav-keys'),
-    button(t('设置','Settings'),Settings,()=>go('settings')),
-  ]
-  if (sessions.length) tabs[1].append(el('small','count',String(sessions.length)))
-  else if (prefs.resume.length) {
-    const count=el('small','count recover-count',String(prefs.resume.length))
-    count.title=t('上次打开','Previously open')
-    tabs[1].append(count)
+  const tabs={
+    hosts:button(t('主机','Hosts'),Server,()=>{library.reset();go('hosts')}),
+    snippets:button(t('片段','Snippets'),Braces,()=>go('snippets'),'nav-snippets'),
+    keys:button(t('密钥','Keys'),KeyRound,()=>go('keys'),'nav-keys'),
+    settings:button(t('设置','Settings'),Settings,()=>go('settings')),
   }
-  tabs[page==='hosts'?0:page==='snippets'?2:page==='keys'?3:page==='settings'?4:1].setAttribute('aria-current','page')
-  nav.replaceChildren(el('div','nav-brand',brand,el('strong','','TermFerry')),...tabs)
+  if (page!=='terminal') tabs[page].setAttribute('aria-current','page')
+  nav.replaceChildren(el('div','nav-brand',brand,el('strong','','TermFerry')),...Object.values(tabs))
   if (page==='hosts') library.render()
-  if (page==='sessions' || page==='terminal') sessionList()
-  refreshSessionTabs()
-}
-
-function sessionList() {
-  const panel=page==='terminal'?side:main
-  const list=el('div','session-list')
-  const heading=el('header','title',el('h1','',t('会话','Sessions')),
-    button(t('新建会话','New session'),Plus,()=>go('hosts'),'solo subtle'))
-  for (const s of sessions) {
-    const action=button('',null,()=>choose(s),'session-link')
-    const state=s.questions.waiting?t('等待认证','Awaiting sign-in'):s.state==='live'?t('已连接','Connected'):s.state==='opening'?t('正在连接','Connecting'):t('已断开','Disconnected')
-    action.append(el('span','dot '+s.state),el('span','lines',el('strong','cut',s.title),
-      el('small','cut',s.destination),el('small','session-status',state)))
-    if (s.tunnels.count) action.querySelector('.session-status')!.append(t(' · 转发 ',' · Forwards ')+s.tunnels.count)
-    const item=el('div','session-item',action,button(t('关闭','Close')+' '+s.title,X,()=>s.close(),'solo'))
-    if (s===active) item.classList.add('selected')
-    list.append(item)
-  }
-  const resume=prefs.resume.filter(id=>!sessions.some(s=>s.current() && s.host.id===id))
-  if (resume.length) {
-    list.append(el('h2','resume-title',t('上次打开','Previously open')))
-    for (const id of resume) {
-      const h=prefs.hosts.find(h=>h.id===id)
-      if (!h) continue
-      const retry=button('',null,()=>connect(h),'session-link resume-link')
-      retry.append(icon(SquareTerminal),el('span','lines',el('strong','cut',h.label || h.host),
-        el('small','cut',(h.username?h.username+'@':'')+endpoint(h)),el('small','session-status',t('重新登录','Sign in again'))))
-      list.append(el('div','session-item',retry,button(t('从列表移除','Dismiss')+' '+(h.label || h.host),X,async()=>{
-        if (await edit(p=>{p.resume=p.resume.filter(v=>v!==id)})) refresh()
-      },'solo dismiss-resume')))
-    }
-  }
-  if (!sessions.length && !resume.length) list.append(el('div','empty',el('span','empty-symbol',icon(SquareTerminal,34)),
-    el('h2','',t('还没有会话','No open sessions')),
-    button(t('选择主机','Choose a host'),ArrowUpRight,()=>go('hosts'),'primary')))
-  panel.replaceChildren(heading,list)
+  refreshSessionTabs(page==='hosts')
 }
 
 function blank():Host {
@@ -255,7 +222,6 @@ function back() {
   if (dialogs.length) { dialogs[dialogs.length-1].close();return true }
   if (page==='settings' && preferences.back()) return true
   if (page==='terminal' && active?.term.closeSearch()) return true
-  if (page==='terminal') {go('sessions');return true}
   if (page!=='hosts') {go('hosts');return true}
   return library.back()
 }
@@ -267,7 +233,7 @@ window.addEventListener('keydown',e=>{
   if (e.key==='Escape' && back()) e.preventDefault()
   if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase()==='k') {
     e.preventDefault()
-    go('hosts')
+    if (page!=='hosts') go('hosts')
     library.focus()
   }
 })
@@ -281,7 +247,7 @@ load().then(()=>{
       cloud=inCloud
       if (switched) library.reset()
       if (page==='hosts' && !switched) refresh()
-      else if (page==='terminal' || page==='sessions') refresh()
+      else if (page==='terminal') refresh()
       else if (page==='keys' && !switched) refreshIdentities()
       else go(page)
     }

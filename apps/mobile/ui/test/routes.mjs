@@ -17,7 +17,7 @@ function mock(asynchronous) {
     const response={ok:true}
     if (op==='load') response.value=JSON.stringify(f.value)
     if (op==='save') f.value=JSON.parse(msg.value)
-    if (op==='poll') response.events=events.splice(0)
+    if (op==='poll' && !f.paused) response.events=events.splice(0)
     if (op==='vaultInfo') response.kind='password'
     if (op==='identityList') response.identities=[{keyId:'c'.repeat(32),name:'Local',publicKey:'ssh-ed25519 fixture',fingerprint:pins['hop.example:22']}]
     if (['probe','connect','connectSaved','connectIdentity','answer','close','input','vaultSave'].includes(op)) calls.push(msg)
@@ -51,15 +51,31 @@ try {
     const tap=s=>page.locator(s).tap()
     const read=()=>page.evaluate(()=>window.flow)
     const back=async()=>assert(await page.evaluate(()=>window.termferryBack()))
-    const home=async()=>{await back();await back();await visible('.host-link:has-text("Database")')}
+    const home=async()=>{await back();await visible('.host-link:has-text("Database")')}
     const target=()=>tap('.host-link:has-text("Database")')
+    // With the asynchronous bridge, switch to Hosts before the reply.
+    // Only reselecting the owning tab may continue the route or ask for input.
+    const start=async state=>{
+      if (locale==='zh-CN') return tap('.auth .primary')
+      await page.evaluate(()=>{window.flow.paused=true})
+      await tap('.auth .primary')
+      await page.waitForFunction(()=>window.flow.events.length>0)
+      await tap('.tab-home')
+      await page.evaluate(()=>{window.flow.paused=false})
+      const tab='.tab-item:has(.tab-marker[data-state='+state+']) .tab-activate'
+      await visible(tab)
+      await visible('.host-link:has-text("Database")')
+      assert.equal(await page.locator('dialog[open]').count(),0)
+      if (state==='live') assert(!(await read()).calls.some(c=>c.host==='db.example'))
+      await tap(tab)
+    }
     await page.goto(new URL('../../dist/index.html',import.meta.url).href)
-    await tap('.nav button:nth-of-type(2)')
-    await tap('.resume-link')
+    await tap('.tab-picker')
+    await tap('.tf-session-picker .resume-link')
     assert.deepEqual((await read()).calls,[])
     await tap('.jump-prompt .primary')
     await visible('.auth .saved-hint')
-    await tap('.auth .primary')
+    await start('live')
     await visible('.auth .fingerprint')
     const [probe,jump,via]=(await read()).calls
     assert.equal(probe.host,'hop.example')
@@ -70,7 +86,7 @@ try {
     assert.equal(pins['db.example:22'],'SHA256:'+'C'.repeat(43))
     assert.equal(pins['via/'+('a'.repeat(32))+'/db.example:22'],'SHA256:'+'B'.repeat(43))
     await tap('.auth .interactive')
-    await tap('.auth .primary')
+    await start('waiting')
     await visible('.challenge')
     const login=(await read()).calls.at(-1)
     assert(login.interactive && !('password' in login) && !('slot' in login))

@@ -1,6 +1,7 @@
 // Only the fake bridge handles changes. This test never writes to a real host.
 import assert from 'node:assert/strict'
 import { chromium } from 'playwright'
+import { terminalAction } from './terminal-action.mjs'
 
 const browser=await chromium.launch()
 try {
@@ -50,7 +51,7 @@ try {
     await page.fill('.auth input[type=password]','fixture')
     await tap('.auth .sheet-foot .primary')
     await visible('.term-head .dot.live')
-    await tap('.term-head .open-files')
+    await terminalAction(page,'.open-files')
     await visible('.files .new-folder')
     assert.equal(await page.locator('.manage-entry').count(),2)
     assert(await page.locator('.entry-row').filter({hasText:'link'}).locator('.entry').isDisabled())
@@ -93,7 +94,7 @@ try {
     // Closing a busy drawer does not undo a request that reached the server.
     // A late reply may not change the new drawer or trigger another write.
     await back()
-    await tap('.term-head .open-files')
+    await terminalAction(page,'.open-files')
     await visible('.new-folder')
     await respond(remove,'fileError','timeout')
     await page.waitForFunction(()=>!window.mock.events.length)

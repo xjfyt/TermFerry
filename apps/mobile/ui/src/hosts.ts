@@ -151,7 +151,22 @@ export class HostDirectory {
     return new Set([...groups().groups.values()].map(g=>g.label))
   }
 
+  private position={main:0,list:0}
+
+  leave() {
+    if (!this.list.isConnected) return
+    this.position={main:this.list.parentElement?.scrollTop ?? 0,list:this.list.scrollTop}
+  }
+
+  restorePosition() {
+    const main=this.list.parentElement
+    if (!main) return
+    main.scrollTop=this.position.main
+    this.list.scrollTop=this.position.list
+  }
+
   reset(host?:Host) {
+    this.position={main:0,list:0}
     const index=groups()
     this.group=host?index.groups.get(index.members.get(host.id) ?? ''):undefined
     this.tag=this.selected=undefined

@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict'
 import { chromium } from 'playwright'
 
-const sizes = [[320,240],[320,568],[375,812],[599,700],[600,800],[839,610],
+const sizes = [[320,240],[320,568],[375,812],[479,700],[480,700],[599,700],[600,800],[839,610],
   [840,610],[909,1363],[1363,876],[840,420],[600,260]]
 const browser = await chromium.launch()
 const failures = []
@@ -61,6 +61,10 @@ try {
           if (quick && top.id==='app' && r(quick).bottom>r(q('.main')).bottom+1) bad.push('quick connect obscured')
           const screen=q('.xterm-screen')
           if (screen && screen.offsetHeight && top.id==='app') {
+            for (const action of ['.find-output','.open-files']) {
+              if (!!q('.term-head '+action)?.offsetHeight!==(innerWidth>=480)) bad.push(action+' visibility')
+            }
+            if (innerWidth<480 && !q('.term-head .more-tools')?.offsetHeight) bad.push('tools unavailable')
             const view=r(screen.closest('.tf-term-view'))
             if (r(screen).bottom>view.bottom+1 || r(screen).right>view.right+1) bad.push('grid overflow')
           }
@@ -112,7 +116,7 @@ try {
     assert(!result.saved.includes('temporary-only'))
     assert(result.sizes.length>3)
     await back()
-    await back()
+    await visible('.host-link')
     await page.evaluate(()=>{window.fixture.key='B'})
     await tap('.host-link')
     await visible('.auth .red')

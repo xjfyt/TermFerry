@@ -5,12 +5,15 @@
   grid-template-rows: minmax(0, 1fr) auto;
   grid-template-columns: minmax(0, 1fr);
   overflow: hidden;
-  color: #e6edf7;
-  background: #0b1120;
+  color: var(--term-fg);
+  background: var(--term-bg);
   text-align: left;
   -webkit-text-size-adjust: 100%;
 }
+/* xterm.css otherwise paints a black scrollbar gutter on light themes. */
+.tf-term-view .xterm .xterm-viewport { background: var(--term-bg) }
 .tf-term-view {
+  background: var(--term-bg);
   min-width: 0;
   min-height: 0;
   overflow: hidden;
@@ -28,9 +31,9 @@
   min-height: 44px;
   padding: 0;
   border-radius: 50%;
-  border: 1px solid #405270;
-  background: #1d2a40;
-  color: #b4dbff;
+  border: 1px solid var(--term-line);
+  background: var(--term-hover);
+  color: var(--term-fg);
   box-shadow: 0 2px 10px #0003;
 }
 .tf-terminal.searching .tf-term-latest { display: none }
@@ -43,8 +46,8 @@
   transform: translateX(-50%);
   padding: 5px 12px;
   border-radius: 9px;
-  background: #25334b;
-  color: #ecf4ff;
+  background: var(--term-hover);
+  color: var(--term-key);
   font: 600 14px/1.4 system-ui, sans-serif;
   pointer-events: none;
 }
@@ -57,8 +60,8 @@
   transition: none;
 }
 .tf-term-view .xterm .composition-view {
-  color: #f2f8ff;
-  background: #243859;
+  color: var(--term-fg);
+  background: var(--term-selected);
 }
 .tf-term-tools, .tf-term-keys, .tf-term-actions, .tf-term-find {
   display: flex;
@@ -102,14 +105,15 @@ dialog.session-output[open] pre {
   overflow-wrap: anywhere;
   unicode-bidi: plaintext;
   font: 14px/1.4 "Source Code Pro", monospace;
-  background: #0b1120;
+  background: var(--term-bg);
+  color: var(--term-fg);
   user-select: text;
   -webkit-user-select: text;
 }
 .tf-term-find {
   padding: 5px 4px 5px 8px;
-  border-bottom: 1px solid #263249;
-  background: #121d30;
+  border-bottom: 1px solid var(--term-line);
+  background: var(--term-surface);
   gap: 0;
 }
 .tf-term-find input:not(.xterm-helper-textarea) {
@@ -118,28 +122,31 @@ dialog.session-output[open] pre {
   min-width: 0;
   height: 44px;
   padding: 8px 10px;
-  background: #0b1120;
+  background: var(--term-bg);
+  color: var(--term-key);
+  border-color: var(--term-line);
 }
+.tf-term-find input::placeholder,.tf-term-dialog textarea::placeholder { color: var(--term-muted) }
 .tf-term-find output {
   margin-inline-start: 6px;
   white-space: nowrap;
   font-size: 12px;
   font-variant-numeric: tabular-nums;
-  color: #bacbe2;
+  color: var(--term-muted);
 }
 .tf-term-find button {
   min-width: 44px;
   min-height: 44px;
   padding: 0;
-  color: #6be2c1;
+  color: var(--term-fg);
 }
-.tf-term-find button:last-child { color: #e6edf7 }
+.tf-term-find button:last-child { color: var(--term-key) }
 .tf-term-tools {
   --key-gap: 4px;
-  border-top: 1px solid #263249;
+  border-top: 1px solid var(--term-line);
   padding: 5px 6px;
   gap: var(--key-gap);
-  background: #121d30;
+  background: var(--term-surface);
   user-select: none;
   -webkit-user-select: none;
   -webkit-touch-callout: none;
@@ -158,7 +165,7 @@ dialog.session-output[open] pre {
 .tf-key-jumps { display: none }
 .tf-key-arrows {
   padding-left: var(--key-gap);
-  border-left: 1px solid #36455d;
+  border-left: 1px solid var(--term-line);
 }
 .tf-key-scroll {
   flex: 1;
@@ -181,28 +188,28 @@ dialog.session-output[open] pre {
   min-width: 44px;
   min-height: 44px;
   padding: 0 9px;
-  border: 1px solid #2a374f;
+  border: 1px solid var(--term-line);
   border-radius: 9px;
-  background: #1d2a40;
-  color: #e2ecfa;
+  background: var(--term-hover);
+  color: var(--term-key);
   font: 600 14px/1 system-ui, sans-serif;
   touch-action: manipulation;
   white-space: nowrap;
   -webkit-tap-highlight-color: transparent;
 }
-.tf-term-tools > button { background: transparent; border-color: transparent; color: #9eafc9 }
-.tf-term-tools .tf-key-arrows button { background: #25334b; color: #bbd9ff }
-.tf-term-tools .edit button:first-child { color: #8ce8d2 }
+.tf-term-tools > button { background: transparent; border-color: transparent; color: var(--term-muted) }
+.tf-term-tools .tf-key-arrows button { background: var(--term-line) }
+.tf-term-tools .edit button:first-child { color: var(--term-fg) }
 .tf-term-tools .shell button { font: 600 17px/1 "Source Code Pro", monospace }
 .tf-term-tools > button[aria-pressed="false"] svg:last-child,
 .tf-term-tools > button[aria-pressed="true"] svg:first-child { display: none }
 .tf-term-tools button[aria-pressed="true"], .tf-term-tools button:active, .tf-term-actions button:active {
-  background: #204741;
-  color: #6be2c1;
-  border-color: #398874;
+  background: var(--term-selected);
+  color: var(--term-fg);
+  border-color: var(--term-fg);
 }
 .tf-term-tools button:focus-visible, .tf-term-actions button:focus-visible {
-  outline: 2px solid #6be2c1;
+  outline: 2px solid var(--term-fg);
   outline-offset: -2px;
 }
 .tf-term-dialog {
@@ -213,9 +220,9 @@ dialog.session-output[open] pre {
   overflow: auto;
   margin: auto;
   padding: 18px;
-  color: #e6edf7;
-  background: #162036;
-  border: 1px solid #34405a;
+  color: var(--term-key);
+  background: var(--term-surface);
+  border: 1px solid var(--term-line);
   border-radius: 18px;
 }
 .tf-term-dialog::backdrop { background: #050a17b8 }
@@ -225,9 +232,9 @@ dialog.session-output[open] pre {
   width: 100%;
   height: clamp(54px, 26vh, 180px);
   margin-block: 12px;
-  background: #0b1120;
-  color: #e6edf7;
-  border: 1px solid #36425a;
+  background: var(--term-bg);
+  color: var(--term-fg);
+  border: 1px solid var(--term-line);
   border-radius: 10px;
   padding: 10px;
   font: 16px/1.3 "Source Code Pro", monospace;
@@ -236,11 +243,11 @@ dialog.session-output[open] pre {
   -webkit-user-select: text;
   -webkit-touch-callout: default;
 }
-.tf-term-dialog p { color: #f6cf86; font-size: 14px; margin: 10px 0 }
-.tf-term-dialog textarea[readonly] + p { color: #bacbe2 }
+.tf-term-dialog p { color: var(--term-warning); font-size: 14px; margin: 10px 0 }
+.tf-term-dialog textarea[readonly] + p { color: var(--term-muted) }
 .tf-term-actions { justify-content: flex-end; gap: 8px; flex-wrap: wrap }
 .tf-term-actions button { padding: 0 12px }
-.tf-term-actions button:last-child { color: #092c27; background: #6be2c1 }
+.tf-term-actions button:last-child { color: var(--term-bg); background: var(--term-fg) }
 .tf-term-actions button:first-child:nth-last-child(3) { margin-right: auto; background: none; border-color: transparent }
 .tf-term-actions button:disabled { opacity: .5 }
 @media (max-width: 460px) {
@@ -271,10 +278,10 @@ dialog.session-output[open] pre {
   .tf-key-scroll { grid-area: 1 / 1 / 2 / -1; padding: 0 }
   .tf-key-jumps,.tf-key-arrows { display: flex; gap: var(--key-gap); padding: 0; border: 0 }
   .tf-key-jumps button,.tf-key-arrows button { flex: 1 }
-  .tf-term-tools > button,.tf-term-tools .tf-key-jumps button { color: #bad1ef; background: #162237 }
+  .tf-term-tools > button,.tf-term-tools .tf-key-jumps button { color: var(--term-key); background: var(--term-hover) }
   .tf-term-tools .tf-key-jumps button[aria-pressed="true"],.tf-term-tools > button[aria-pressed="true"] {
-    background: #204741;
-    color: #6be2c1;
+    background: var(--term-selected);
+    color: var(--term-fg);
   }
   .tf-term-latest { bottom: 104px }
 }

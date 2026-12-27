@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import { chromium } from 'playwright'
+import { terminalAction } from './terminal-action.mjs'
 
 const browser = await chromium.launch()
 try {
@@ -40,7 +41,7 @@ try {
     await tap('.host-link')
     await page.fill('.auth input[type=password]','fixture')
     await tap('.auth .primary')
-    await tap('.term-head .find-output')
+    await terminalAction(page,'.find-output')
     await field.fill('日志')
     await waitCount('1/2')
     await matches.first().waitFor({state:'visible'})
@@ -96,16 +97,17 @@ try {
     await press('Control+f')
     for (const name of ['F1','Ctrl','F5','F12']) await tap('.tf-term-keys button:text-is("'+name+'")')
     assert.deepEqual(await page.evaluate(()=>window.sent),['\x06','\x1bOP','\x1b[15;5~','\x1b[24~'])
-    await tap('.term-head .find-output')
+    await terminalAction(page,'.find-output')
     await field.fill('日志')
-    await tap('.term-head .back')
+    await tap('.tab-home')
     await field.waitFor({state:'detached'})
-    await tap('.session-link')
-    await tap('.term-head .find-output')
+    await tap('.tab-activate')
+    await page.setViewportSize({width:480,height:568})
+    await terminalAction(page,'.find-output')
     await field.fill('日志')
     await page.evaluate(()=>window.disconnect())
     await field.waitFor({state:'detached'})
-    await tap('.term-head .find-output')
+    await terminalAction(page,'.find-output')
     await field.fill('第三条日志')
     await waitCount('1/1')
     assert(await page.evaluate(()=>document.querySelector('.tf-term-view').getBoundingClientRect().bottom <=

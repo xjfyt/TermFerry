@@ -6,7 +6,9 @@ import {
   Delete, Keyboard, KeyboardOff, X, createElement
 } from 'lucide'
 import { cursorKey, functionKeys, isShortcutKey, modifiedKey, needsPasteConfirmation } from './terminal-keys'
-import { getTerminalOptions, subscribeTerminalOptions, terminalPrefs } from './terminal-options'
+import {
+  getTerminalOptions, lightTerminal, subscribeTerminalOptions, terminalPrefs, type DesktopTheme,
+} from './terminal-options'
 import { repeatArrow, touchGrid, visibleText } from './terminal-touch'
 import '@xterm/xterm/css/xterm.css'
 import './terminal.css'
@@ -60,14 +62,15 @@ export class MobileTerminal {
   private frame = 0
 
   constructor(mount: HTMLElement, send: (bytes: Uint8Array) => void,
-    resized: (cols: number, rows: number) => void, zh: boolean, fontSize: number, zoomed?: (px: number) => void) {
+    resized: (cols: number, rows: number) => void, zh: boolean, fontSize: number,
+    zoomed?: (px: number) => void, theme?: DesktopTheme) {
     this.zh = zh
     this.fontSize = fontSize
     const font = '"Source Code Pro", monospace'
     const loaded = document.fonts.check(fontSize + 'px "Source Code Pro"')
     this.term = new Terminal({
       fontFamily: loaded ? font : 'monospace', fontSize, lineHeight: 1.08,
-      ...this.appearance(), cursorInactiveStyle: 'outline',
+      ...getTerminalOptions(theme), cursorInactiveStyle: 'outline',
       allowProposedApi: true, // SearchAddon uses xterm's decoration API.
       linkHandler: { activate() {} }
     })
@@ -86,7 +89,7 @@ export class MobileTerminal {
       this.latest.hidden = buffer.viewportY === buffer.baseY
     }
     this.unsubscribe = subscribeTerminalOptions(() => {
-      this.term.options = this.appearance()
+      this.term.options = getTerminalOptions(theme)
       this.selectKeys()
       updateLatest()
     })
@@ -128,12 +131,6 @@ export class MobileTerminal {
       this.term.options.fontFamily = font
       this.queueFit()
     }).catch(() => {}) // The fallback font is usable even if the bundled font fails to load.
-  }
-
-  private appearance() {
-    const opts = getTerminalOptions()
-    this.root.style.backgroundColor = this.view.style.backgroundColor = opts.theme.background
-    return opts
   }
 
   private t(zh: string, en: string) { return this.zh ? zh : en }
@@ -426,7 +423,11 @@ export class MobileTerminal {
     const limit = 300
     const addon = new SearchAddon({ highlightLimit: limit })
     this.term.loadAddon(addon)
-    const options = { decorations: {
+    // Search decorations keep the terminal's foreground, including on light themes.
+    const options = { decorations: lightTerminal(this.term.options.theme?.background ?? '') ? {
+      matchBackground: '#ffe9a9', matchOverviewRuler: '#b77708',
+      activeMatchBackground: '#a8e6db', activeMatchBorder: '#12715f', activeMatchColorOverviewRuler: '#12715f'
+    } : {
       matchBackground: '#604729', matchOverviewRuler: '#f6cf86',
       activeMatchBackground: '#246555', activeMatchBorder: '#6be2c1', activeMatchColorOverviewRuler: '#6be2c1'
     } }

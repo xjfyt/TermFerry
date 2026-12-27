@@ -1,6 +1,7 @@
 // The picker and PTY are both simulated. No device, network or local user files are touched.
 import assert from 'node:assert/strict'
 import { chromium } from 'playwright'
+import { terminalAction } from './terminal-action.mjs'
 
 function installBridge() {
   const fixture=window.fixture={events:[],calls:[],exports:[],uploads:[]}
@@ -71,7 +72,7 @@ try {
     await page.locator('.auth input[type=password]').fill('fixture-only')
     await tap('.auth .sheet-foot .primary')
     await visible('.term-head .dot.live')
-    await tap('.term-head .open-files')
+    await terminalAction(page,'.open-files')
 
     // Picking alone must not start a write. Keep the edited filename while resizing.
     const first=await chosen()
@@ -141,7 +142,7 @@ try {
     await call('cancel',pending.token)
     await call('cancel',pending.token)
     await call('discardFile',pending.token)
-    await tap('.term-head .open-files')
+    await terminalAction(page,'.open-files')
     await frame(pending,'transferred',{bytes:1024,total:1024})
 
     // A late picker completion must never reach a newly opened browser.
@@ -149,7 +150,7 @@ try {
     const stale=await call('pickUpload')
     await page.evaluate(()=>window.termferryBack())
     await call('discardFile',stale.token)
-    await tap('.term-head .open-files')
+    await terminalAction(page,'.open-files')
     await tap('.files .upload')
     const fresh=await call('pickUpload')
     await picker({token:stale.token,ok:true,name:'stale.bin',size:5})

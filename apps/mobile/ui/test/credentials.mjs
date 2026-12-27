@@ -58,7 +58,6 @@ try {
     const back=async()=>assert.equal(await page.evaluate(()=>window.termferryBack()),true)
     async function returnToHosts() {
       await back()
-      await back()
       await visible('.hosts')
     }
     const read=key=>page.evaluate(key=>window.fixture[key],key)
@@ -92,6 +91,7 @@ try {
     await tap('.quick button')
     await password.waitFor()
     assert(!await checkbox.isVisible())
+    await back() // Close the sign-in dialog before clearing the quick search.
     await returnToHosts()
     await page.evaluate(()=>{window.fixture.fingerprint='SHA256:'+'B'.repeat(43)})
     await host('Beta')
@@ -161,8 +161,7 @@ try {
     await tap('.alert .danger')
     await page.locator('.editor .forget-login').waitFor({state:'hidden'})
     await back()
-    await tap('.nav button:nth-of-type(2)')
-    await tap('.session-link:has-text("Renamed"):has(.dot.opening)')
+    await tap('.tab-item:has-text("Renamed"):has(.tab-marker[data-state=opening]) .tab-activate')
     await complete()
     assert.equal((await read('writes')).length,1)
     assert.deepEqual(await read('removed'),[alpha])
@@ -208,6 +207,7 @@ try {
     assert.deepEqual(await read('removed'),[alpha,alpha,alpha,beta])
     assert.deepEqual(await read('vault'),{[other]:'key'})
     assert.deepEqual(Object.keys((await read('profile')).pins),['host.example:2222'])
+    await back() // Leave the trusted hosts settings.
     await returnToHosts()
     await edit('Other port')
     await tap('.editor .sheet-foot .red')

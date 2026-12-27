@@ -36,6 +36,7 @@ function installBridge(apple) {
       if (item) {
         item.hostIds.push(h.id)
         hostMeta[h.id]={identityId:item.id}
+        if (h===hosts[0]) hostMeta[h.id].theme='forest'
         if (item.available && h.username) identities[h.id]=item.kind
       }
       const k=endpoint(h)
@@ -208,7 +209,34 @@ try {
     const {requests}=await read()
     assert(!requests.some(m=>m.op.startsWith('connect') || m.op.startsWith('vault') || m.op==='save'))
     assert(!requests.some(m=>/"(password|privateKey|passphrase|identityList|accountPins)":/.test(JSON.stringify(m))))
-    for (const m of await actions('save')) assert.deepEqual(m.data.pins,{})
+    for (const m of await actions('save')) {
+      assert.deepEqual(m.data.pins,{})
+      assert(!JSON.stringify(m.data).includes('forest'))
+    }
+
+    // A host override follows that tab only. The xterm viewport, its margins
+    // and the shared title bar must agree when switching either way.
+    await page.reload()
+    const colors=()=>page.evaluate(()=>{
+      const panel=document.querySelector('.session-pane:not([hidden])')
+      const bg=selector=>getComputedStyle(panel.querySelector(selector)).backgroundColor
+      return [bg('.tf-terminal'),bg('.xterm-viewport'),
+        getComputedStyle(document.querySelector('.term-head')).getPropertyValue('--term-bg').trim()]
+    })
+    const forest=['rgb(17, 38, 34)','rgb(17, 38, 34)','#112622']
+    await open('Bound')
+    await wait('.term-head .live')
+    assert.deepEqual(await colors(),forest)
+    await tap('.tab-new')
+    await open('Choose')
+    await tap('.auth .use-cloud')
+    await page.selectOption('.auth .cloud-choice',id(6))
+    await tap('.auth .primary')
+    await wait('.term-head .live')
+    assert.deepEqual(await colors(),['rgb(0, 0, 0)','rgb(0, 0, 0)','#000000'])
+    await tap('.tab-item:has-text("Bound") .tab-activate')
+    assert.deepEqual(await colors(),forest)
+    assert.equal((await actions('connect')).length,2)
     assert.deepEqual(errors,[])
     await page.close()
     console.log(locale,'synced direct and one-time login, binding, trust, conflict and stale pull passed')

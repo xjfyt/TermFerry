@@ -1,49 +1,75 @@
-/* The terminal uses the entire window. The existing .expand button reveals
-   the session sidebar, and the tab switcher always leads back to Hosts. */
-#app[data-page=terminal]{grid-template-columns:minmax(0,1fr);grid-template-rows:minmax(0,1fr)}
-#app[data-page=terminal] .nav{display:none}
-.tf-tabs,.tf-tabs-strip,.tab-item{display:flex;align-items:center;min-width:0}
-.tf-tabs{flex:1;gap:4px}
-.tf-tabs-strip{gap:4px;overflow:auto hidden;overscroll-behavior-x:contain;scrollbar-width:none}
-.tf-tabs-strip::-webkit-scrollbar{display:none}
-.tab-item{flex:none;border-radius:10px;background:#1a273e;color:#b3c2d9}
-.tab-item.current{max-width:100%;background:#2a3952;color:#fff;box-shadow:inset 0 -2px var(--accent)}
-.tf-tabs.single .tab-item{flex:1}
-.tf-tabs .tab-activate{
-  min-width:44px;min-height:44px;max-width:160px;padding:0 4px 0 12px;
-  gap:8px;flex:1;font-size:14px;justify-content:flex-start
+/* Keep the home tab and both ends of the strip on screen, even with the
+   keyboard open. The middle is the only horizontal scroll container. */
+#app>.term-head{
+  --bar:#282c3e;--muted:#aeb4c8;--selected:#3c4256;--hover:#34394e;
+  --current:#fff;--highlight:#84b7ff;
+  grid-column:1/-1;min-width:0;gap:8px;padding:3px 8px;
+  background:var(--bar);color:var(--muted);border-bottom:1px solid #0002
 }
-.tf-tabs .current .tab-activate{max-width:220px;padding-right:10px}
-.tf-tabs.single .tab-activate{max-width:360px}
-.tf-tabs .tab-activate svg{color:var(--dim);margin-left:auto}
-.tf-tabs .current .tab-activate svg{color:var(--ink)}
-.tf-tabs .solo{width:44px;min-height:44px;min-width:44px}
+#app[data-page=terminal]>.term-head{
+  --bar:var(--term-surface,#282c3e);--muted:var(--term-muted,#aeb4c8);
+  --selected:var(--term-selected,#3c4256);--hover:var(--term-hover,#34394e);
+  --current:var(--term-fg,#fff);--highlight:var(--term-cursor,#84b7ff)
+}
+.tf-tabs,.tf-tabs-strip,.tab-item,.terminal-tools{display:flex;align-items:center;min-width:0;gap:5px}
+.tf-tabs{flex:1}
+.tf-tabs-strip{overflow:auto hidden;overscroll-behavior-x:contain;scrollbar-width:none}
+.tf-tabs-strip::-webkit-scrollbar{display:none}
+.tf-tabs-strip:empty{display:none}
+.terminal-tools{flex:none;gap:1px;border-left:1px solid var(--term-line);padding-left:6px}
+.term-head button{min-width:44px;min-height:44px;padding:0 12px;border-radius:10px;font-size:14px}
+.term-head .solo{width:44px;padding:0;color:var(--muted)}
+.term-head .tf-tabs-strip:empty+.tab-new{width:auto;padding-inline:10px}
+.term-head .tab-picker{margin-left:auto;gap:6px;padding:0 8px}
+.tab-count{font-size:12px;min-width:18px;line-height:18px;border-radius:6px;color:var(--current);background:var(--selected)}
+.tab-item{flex:none;width:clamp(132px,16vw,180px);max-width:100%;border-radius:10px;gap:0}
+.tab-item.current{width:clamp(142px,18vw,198px)}
+.term-head .tab-home[aria-current],.tab-item.current{
+  background:var(--selected);color:var(--current);box-shadow:inset 0 -2px var(--highlight)
+}
+.tf-tabs .tab-activate{flex:1;padding:0 0 0 12px;justify-content:flex-start}
 .tf-tabs .tab-close svg{height:16px;width:16px}
 .tab-marker{display:block;width:8px;height:8px;border-radius:50%;flex:none;background:#8999b5}
-.tab-marker[data-state=live]{background:var(--accent)}
+.tab-marker[data-state=live]{background:#4dcc9b}
 .tab-marker[data-state=opening],.tab-marker[data-state=waiting]{background:#f8c774}
-.tf-tabs .tab-address,.tab-count{display:none}
-.tf-tabs.single .tab-address{display:block;color:var(--dim);font-size:13px;max-width:40%;margin:0 8px}
+.tab-marker[data-state=waiting]{box-shadow:0 0 0 3px #f8c77430}
+.tab-marker[data-state=closed]{background:transparent;border:1.5px solid currentColor}
 .tf-session-picker .sheet-body{gap:5px;padding:10px}
-.tf-session-picker .tab-destination{min-width:0;gap:12px;padding:12px;text-align:left}
+.tf-session-picker .session-item{background:none;border-color:transparent}
+.tf-session-picker .tab-destination{flex:1;min-width:0;gap:12px;padding:10px 4px 10px 12px;text-align:left}
 .tf-session-picker .tab-destination[aria-current]{color:var(--accent);background:var(--green)}
+.tf-session-picker .lines bdi{white-space:normal;overflow-wrap:anywhere}
 .tf-session-picker .lines bdi:first-child{font-size:15px;font-weight:550;color:inherit}
-.tf-session-picker .tab-destination>small{font-size:12px;color:var(--dim)}
+.tf-session-picker .sheet-body>p{padding:12px}
 @media(max-height:265px){
   .tf-session-picker .tab-destination{padding:5px 10px}
   dialog.tf-session-picker .sheet-body{min-height:0;overflow:auto;padding:6px}
 }
 @media(hover:hover){
-  .tf-tabs .tab-item:hover,.tf-session-picker .tab-destination:hover{background:#2a3952}
+  .term-head button:hover,.tf-session-picker .tab-destination:hover{background:var(--hover,#2a3952)}
   .tf-tabs .tab-close:hover{color:var(--red)}
 }
-@media(max-width:740px){
-  .tf-tabs.single .tab-address{display:none}
+@media(max-width:839px){
+  #app>.term-head{gap:3px;padding-inline:4px}
+  .tf-tabs{gap:3px}
+  .term-head .tab-picker span{display:none}
+  .terminal-tools{padding-left:2px;border-left:0}
 }
 @media(max-width:599px){
-  .tf-tabs .tab-item:not(.current),.tf-tabs .tab-new{display:none}
-  .tf-tabs .tab-item.current,.tf-tabs .tf-tabs-strip{flex:1}
-  .tf-tabs .current .tab-activate{max-width:none;padding:0 7px;gap:5px}
-  .tf-tabs .tab-count{display:block;color:var(--dim);margin-left:auto}
-  .tf-tabs .tab-count+svg{margin-left:0}
+  .term-head .tab-home span{display:none}
+  /* A clipped, isolated close icon can look like it belongs to the tab
+     beside it. Pair the titles on phones and close background tabs in All. */
+  .tf-tabs-strip.many{flex:1}
+  .tf-tabs-strip.many .tab-item{width:calc(50% - 2.5px)}
+  .tf-tabs .tab-item:not(.current) .tab-close{display:none}
+  [data-page=terminal] .many .tab-item{width:calc(50% - 24.5px)}
+  [data-page=terminal] .many .tab-item.current{width:calc(50% + 19.5px)}
+  .term-head .tab-picker{padding:0;gap:3px}
+  .tf-tabs .tab-activate{font-size:13px;gap:6px;padding-left:8px}
+}
+@media(max-width:367px){
+  #app[data-page=terminal] .many .tab-item{width:100%}
+}
+@media(max-height:510px){
+  #app>.term-head{padding-block:0}
 }

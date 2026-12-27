@@ -23,7 +23,7 @@ function installBridge(cloud) {
       name:'Tablet',deviceId:id(200),generation:1,data:profile,groups,hostMeta,
       identities:{[hosts[0].id]:'key',[hosts[5].id]:'password'},accountPins:{'node-5.example:22':'SHA256:'+'A'.repeat(43)},
       lastSync:1730000000,pending:0,conflicts:0,skipped:0},
-    probes:[],events:[],connections:0,saves:0,
+    probes:[],events:[],lists:[],connections:0,saves:0,
   }
   const request=json=>{
     const m=JSON.parse(json)
@@ -54,7 +54,11 @@ function installBridge(cloud) {
       state.probes.push([m.host,m.port])
       state.events.push({id:m.id,type:'fingerprint',fingerprint:'SHA256:'+'A'.repeat(43)})
     }
-    if (m.op==='poll') return reply({events:state.events.splice(0)})
+    if (m.op==='list') {
+      state.lists.push(m.id)
+      state.events.push({type:'directory',id:m.id,token:m.token,path:'/demo',entries:[],truncated:false})
+    }
+    if (m.op==='poll') return reply({events:state.paused?[]:state.events.splice(0)})
     return reply({})
   }
   if (cloud) window.TermFerry={request}
@@ -283,7 +287,7 @@ try {
       await hosts.first().tap()
       await visible('.term-head .live')
       await back()
-      await back()
+      assert.equal(await page.inputValue('.quick input'),'node-5.example')
       await tap('.nav button:first-of-type')
       await zone.locator('.dot.live').waitFor()
       await zone.tap()
@@ -292,6 +296,29 @@ try {
       await tap('.host-options[open] .host-option:has-text("返回已连接的会话")')
       await visible('.term-head .live')
       assert.equal(await page.evaluate(()=>window.fixture.connections),1)
+
+      // A second tab for this host can finish opening in the background.
+      // Its SFTP request must wait for that tab and run just once.
+      await tap('.tab-home')
+      await page.evaluate(()=>{window.fixture.paused=true})
+      await linked.dispatchEvent('contextmenu')
+      await tap('.host-options[open] .host-option:has-text("SFTP")')
+      await page.waitForFunction(()=>window.fixture.connections===2)
+      const owner=await page.evaluate(()=>window.fixture.events.find(e=>e.type==='ready').id)
+      const tabs=page.locator('.tab-activate')
+      assert.equal(await tabs.count(),2)
+      await tabs.first().tap()
+      await page.evaluate(()=>{window.fixture.paused=false})
+      await visible('.tab-item:not(.current) .tab-marker[data-state=live]')
+      assert.equal(await page.locator('.files[open]').count(),0)
+      assert.deepEqual(await page.evaluate(()=>window.fixture.lists),[])
+      await tabs.last().tap()
+      await visible('.files[open]')
+      await back()
+      await tabs.first().tap()
+      await tabs.last().tap()
+      assert.equal(await page.locator('.files[open]').count(),0)
+      assert.deepEqual(await page.evaluate(()=>window.fixture.lists),[owner])
     }
     assert.deepEqual(errors,[])
     await page.close()

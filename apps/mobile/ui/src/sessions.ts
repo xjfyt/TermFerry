@@ -1,8 +1,7 @@
-import { ArrowLeft, Braces, CircleStop, Ellipsis, History, Search, FolderOpen, Network, PanelLeftClose, PanelLeftOpen, ShieldCheck, RotateCw, X, ZoomIn, ZoomOut } from 'lucide'
+import { Braces, Ellipsis, History, Search, FolderOpen, Network, ShieldCheck, RotateCw, X, ZoomIn, ZoomOut } from 'lucide'
 import { chunks, decode, identifier, request, type Frame } from './bridge'
 import { type Host, endpoint, pinKey } from './model'
 import { account, changePin, connectAccount, edit, inCloud, prefs, trustedKey } from './store'
-import { sessionTabs } from './session-tabs'
 import { button, confirmAction, el, icon, sheet, t, toast, zh } from './ui'
 import { type Login, promptLogin, saveAfterLogin, sameLogin } from './credentials'
 import { Questions } from './challenge'
@@ -10,29 +9,34 @@ import { jumpFor, promptJump, viaLabel } from './routes'
 import { Tunnels } from './tunnels'
 import { pickSnippet } from './snippets'
 import { Files } from './files'
+import { bindTerminalTheme, desktopTheme, type DesktopTheme } from './terminal-options'
 import { MobileTerminal } from './terminal'
 
 export const sessions: Session[]=[]
 export const workspace=el('section','workspace')
-const header=el('header','term-head')
+export const terminalTools=el('div','terminal-tools')
+terminalTools.hidden=workspace.hidden=true
 const notice=el('div','session-notice')
 notice.hidden=true
 notice.role='status'
 const stage=el('div','stage')
-workspace.append(header,notice,stage)
+workspace.append(notice,stage)
 export let active: Session | undefined
 let refresh:()=>void
-let navigate:(page:'hosts'|'sessions'|'terminal')=>void
+let navigate:(page:'hosts'|'terminal')=>void
 
 export function initSessions(changed:typeof refresh, go:typeof navigate) {
   refresh=changed
   navigate=go
+  // If the connection finished behind a modal, wait until its close handlers
+  // have run before presenting a challenge or opening the requested files.
+  document.addEventListener('close',()=>queueMicrotask(()=>active?.continueLogin()),true)
   let hiddenAt=0
   document.addEventListener('visibilitychange',()=>{
     if (document.hidden) { hiddenAt=Date.now(); return }
     if (hiddenAt && Date.now()-hiddenAt>=30000) interrupted()
     hiddenAt=0
-    active?.questions.show()
+    active?.continueLogin()
     active?.term.fitNow()
     if (pendingProbe || sessions.some(s=>s.state!=='closed')) poll()
   })
@@ -70,27 +74,33 @@ export function choose(session?:Session) {
     s.panel.hidden = s !== session
     s.term.setActive(s === session)
   }
-  workspace.hidden=!session
+  terminalTools.hidden=workspace.hidden=!session
+  if (!session) terminalTools.replaceChildren()
   updateNotice()
   if (session) {
     navigate('terminal')
     toolbar(session)
-    session.questions.show()
+    session.continueLogin()
   }
 }
 
 function toolbar(s:Session) {
-  const dock=workspace.parentElement!
-  const wide=dock.classList.contains('expanded')
-  const toggle=button(wide?t('显示侧栏','Show sidebar'):t('收起侧栏','Hide sidebar'),
-    wide?PanelLeftOpen:PanelLeftClose,()=>{
-      dock.classList.toggle('expanded')
-      toolbar(s)
-    },'solo expand')
-  const files=button(t('远端文件','Remote files'),FolderOpen,()=>s.files.open(s.title),'solo open-files')
-  files.disabled=s.state!=='live'
-  const find=button(t('查找输出','Find in terminal'),Search,()=>s.term.openSearch(),'solo find-output')
-  find.disabled=s.state==='opening'
+  function files(before?:()=>void) {
+    const item=button(t('远端文件','Remote files'),FolderOpen,()=>{
+      before?.()
+      if (s===active && s.state==='live') s.files.open(s.title)
+    },before?'open-files':'solo open-files')
+    item.disabled=s.state!=='live'
+    return item
+  }
+  function find(before?:()=>void) {
+    const item=button(t('查找输出','Find in terminal'),Search,()=>{
+      before?.()
+      s.term.openSearch()
+    },before?'find-output':'solo find-output')
+    item.disabled=s.state==='opening'
+    return item
+  }
   function history(before?:()=>void) {
     return button(t('重连前的输出','Previous output'),History,()=>{
       before?.()
@@ -123,20 +133,18 @@ function toolbar(s:Session) {
     const {body,close}=sheet(t('终端工具','Terminal tools'),'terminal-menu')
     const value=el('span','',String(s.font))
     const step=(delta:number)=>{zoom(delta);value.textContent=String(s.font)}
+    body.append(find(close),files(close))
     if (s.history) body.append(history(close))
     body.append(snippets(close),forwards(close),el('div','pref',t('终端字号','Font size'),el('div','stepper',
       button(t('缩小','Zoom out'),ZoomOut,()=>step(-1),'solo'),value,
       button(t('放大','Zoom in'),ZoomIn,()=>step(1),'solo'))))
   }
-  header.classList.toggle('forwarding',s.tunnels.count>0)
-  header.replaceChildren(
-    button(t('全部会话','All sessions'),ArrowLeft,()=>navigate('sessions'),'solo back'),toggle,
-    sessionTabs(s,()=>navigate('hosts')),
-    find,...(s.history?[history()]:[]),files,snippets(),forwards(),
+  terminalTools.classList.toggle('forwarding',s.tunnels.count>0)
+  terminalTools.replaceChildren(
+    find(),...(s.history?[history()]:[]),files(),snippets(),forwards(),
     button(t('缩小','Zoom out'),ZoomOut,()=>zoom(-1),'solo zoom'),
     button(t('放大','Zoom in'),ZoomIn,()=>zoom(1),'solo zoom'),
-    button(t('终端工具','Terminal tools'),Ellipsis,more,'solo more-tools'),
-    button(t('关闭会话','Close session'),CircleStop,()=>s.close(),'solo red'))
+    button(t('终端工具','Terminal tools'),Ellipsis,more,'solo more-tools'))
 }
 
 function reason(code:string) {
@@ -239,6 +247,7 @@ export class Session {
   readonly destination:string
   readonly panel=el('div','session-pane')
   readonly term:MobileTerminal
+  readonly theme?:DesktopTheme
   readonly status=el('div','session-state')
   state:'opening'|'live'|'closed'='opening'
   font=prefs.font
@@ -247,9 +256,11 @@ export class Session {
   private saveCredential?: ()=>Promise<void>
 
   constructor(host:Host, readonly fingerprint:string, login:Login, readonly via?:string,
-              private afterConnect?:(session:Session)=>void, public history='') {
+              private afterConnect?:(session:Session)=>void, public history='',index=sessions.length) {
     this.host=host
     this.current=stillCurrent(host)
+    this.theme=desktopTheme(inCloud?account?.hostMeta?.[host.id]?.theme:undefined)
+    if (this.theme) bindTerminalTheme(this.panel,this.theme)
     if (via) this.jumpKey=sessions.find(s=>s.id===via)?.fingerprint
     if (login.mode==='manual' && login.remember) this.saveCredential=saveAfterLogin(host,fingerprint,login.secret)
     this.title=host.label || host.host
@@ -266,11 +277,10 @@ export class Session {
     // Mount in the final layout before xterm measures the initial PTY.
     workspace.hidden=false
     navigate('terminal')
-    toolbar(this)
     stage.append(this.panel)
     this.term=new MobileTerminal(this.panel,bytes=>this.send(bytes),
-      (cols,rows)=>this.resize(cols,rows),zh,this.font,px=>{this.font=px})
-    sessions.push(this)
+      (cols,rows)=>this.resize(cols,rows),zh,this.font,px=>{this.font=px},this.theme)
+    sessions.splice(index,0,this)
     choose(this)
     void this.start(fingerprint,login)
   }
@@ -327,9 +337,18 @@ export class Session {
     this.resize(cols,rows)
     if (this===active) toolbar(this)
     refresh()
+    this.continueLogin()
+  }
+
+  // A jump host or SFTP session can finish connecting in a background tab.
+  // Continue the original request only when its owner is in the foreground.
+  continueLogin() {
+    if (this!==active || document.hidden || document.querySelector('dialog[open]')) return
+    this.questions.show()
+    if (this.state!=='live' || !this.afterConnect) return
     const next=this.afterConnect
     this.afterConnect=undefined
-    if (next && this.current() && this===active && !document.hidden && !document.querySelector('dialog[open]')) next(this)
+    if (this.current()) next(this)
   }
 
   fail() {
@@ -420,7 +439,7 @@ export class Session {
     }
     this.term.dispose()
     this.panel.remove()
-    if (this===active) {
+    if (this===active && !retrying) {
       choose(sessions[Math.min(index,sessions.length-1)])
       if (!active) navigate('hosts')
     }
@@ -496,8 +515,9 @@ function begin(host:Host,previous?:Session,via?:Session,afterConnect?:(s:Session
       sameLogin(previous.host,target) && previous.fingerprint===fp && previous.jumpKey===via?.fingerprint
     if (!reuse && sessions.length>=8) return limit()
     const history=reuse?previous.term.history(previous.history):''
+    const index=reuse?sessions.indexOf(previous):sessions.length
     if (reuse) previous.remove(true)
-    new Session(target,fp,choice,via?.id,afterConnect,history)
+    new Session(target,fp,choice,via?.id,afterConnect,history,index)
   }
   if (inCloud && account?.pinConflicts?.includes(key)) return failed('conflict')
   // A tap on a saved, linked account host is the login gesture. The SSH

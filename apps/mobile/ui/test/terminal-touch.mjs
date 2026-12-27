@@ -15,7 +15,7 @@ function bridge(asyncBridge) {
     if (op==='connect') {
       events.push({type:'ready',id})
       window.printLine=text=>events.push({type:'output',id,data:btoa(String.fromCharCode(...new TextEncoder().encode(text)))})
-      window.printLine('scrollback\r\n'.repeat(100)+'日志 demo output\r\n$ ')
+      window.printLine('scrollback\r\n'.repeat(100)+'\x1b[31mred\x1b[1m bold\x1b[0;91m bright\x1b[0m plain\r\n日志 demo output\r\n$ ')
     }
     if (op==='poll') reply.events=events.splice(0)
     if (op==='input') window.inputs.push(atob(data))
@@ -47,6 +47,11 @@ try {
     await tap('.auth .primary')
     const line=page.locator('.xterm-rows > div:has-text("demo output")')
     await line.waitFor()
+    // Check xterm's painted colors. Homebrew keeps bold ANSI red distinct
+    // from the explicitly requested bright red even before any preferences exist.
+    const sample=page.locator('.xterm-rows > div:has-text("bright plain") span')
+    assert.deepEqual(await sample.evaluateAll(nodes=>nodes.map(n=>getComputedStyle(n).color)),
+      ['rgb(187, 0, 0)','rgb(187, 0, 0)','rgb(255, 85, 85)','rgb(0, 255, 0)'])
     const keyboard=page.locator('.tf-term-tools > button')
     const latest=page.locator('.tf-term-latest')
     const arrows=page.locator('.tf-key-arrows button')
@@ -135,8 +140,7 @@ try {
     await tap('.prefs-menu [data-section=terminal]')
     await tap('[data-theme=paper]')
     await page.locator('select:has(option[value=function])').selectOption('function')
-    await page.locator('.nav button').nth(1).tap()
-    await tap('.session-link')
+    await tap('.tab-activate')
     await page.locator('.tf-key-scroll[data-first=function]').waitFor()
     assert(await page.locator('.tf-term-view').evaluate(view=>getComputedStyle(view).backgroundColor==='rgb(249, 248, 244)'))
     await page.waitForFunction(()=>document.querySelector('.tf-key-scroll')?.scrollLeft===0)
