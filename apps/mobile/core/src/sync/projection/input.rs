@@ -1,6 +1,6 @@
 //! Mirror ui/src/model.ts at the native write boundary. Remote entries that
 //! cannot round-trip through that model are deliberately absent from the diff.
-use super::{MobileHost, MobileSnippet, Profile};
+use super::{MobileHost, MobileSnippet, Profile, Unsupported};
 use anyhow::{Result, ensure};
 use regex::Regex;
 use std::{collections::BTreeSet, net::Ipv6Addr, sync::LazyLock};
@@ -17,10 +17,25 @@ fn blank(value: &str) -> bool {
     value.chars().all(|c| c.is_whitespace() || c == '\u{feff}')
 }
 
+pub(super) fn display_label(value: &str, max: usize) -> bool {
+    clean(value, max) && !blank(value)
+}
+
+pub(super) fn safe_alias(value: &str) -> bool {
+    display_label(value, 96)
+        && value
+            .chars()
+            .all(|c| c.is_alphanumeric() || " .-_·()[]（）【】".contains(c))
+}
+
 pub(super) fn normalized(host: &str) -> Option<String> {
     static DNS: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^[\p{L}\p{M}\p{N}._-]+$").unwrap());
     if host.contains(':') {
-        let ip = host.parse::<Ipv6Addr>().ok()?;
+        let bare = host
+            .strip_prefix('[')
+            .and_then(|s| s.strip_suffix(']'))
+            .unwrap_or(host);
+        let ip = bare.parse::<Ipv6Addr>().ok()?;
         // URL.hostname formats IPv4-mapped addresses as hexadecimal groups.
         return Some(if ip.to_ipv4_mapped().is_some() {
             format!("::ffff:{:x}:{:x}", ip.segments()[6], ip.segments()[7])
@@ -44,13 +59,20 @@ impl MobileHost {
     pub(super) fn endpoint(&self) -> String {
         endpoint(&self.host, self.port)
     }
-    pub(super) fn valid(&self) -> bool {
-        clean(&self.label, 96)
-            && clean(&self.username, 128)
-            && !blank(&self.username)
-            && clean(&self.group, 64)
-            && self.port > 0
-            && normalized(&self.host).as_deref() == Some(self.host.as_str())
+    pub(super) fn check(&self) -> Result<(), Unsupported> {
+        if self.port == 0 {
+            return Err(Unsupported::Port);
+        }
+        if !self.username.is_empty() && !display_label(&self.username, 128) {
+            return Err(Unsupported::Username);
+        }
+        if !clean(&self.label, 96) || !clean(&self.group, 64) {
+            return Err(Unsupported::Label);
+        }
+        if normalized(&self.host).as_deref() != Some(self.host.as_str()) {
+            return Err(Unsupported::Address);
+        }
+        Ok(())
     }
 }
 
@@ -116,7 +138,7 @@ impl Profile {
         let mut all = BTreeSet::new();
         let mut direct = BTreeSet::new();
         for h in &self.hosts {
-            ensure!(h.valid() && all.insert(&h.id), "Invalid host");
+            ensure!(h.check().is_ok() && all.insert(&h.id), "Invalid host");
             if h.jump_id.is_none() {
                 direct.insert(h.id.as_str());
             }

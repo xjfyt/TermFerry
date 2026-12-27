@@ -47,6 +47,8 @@ struct Peer {
     challenges: HashMap<String, String>,
     devices: HashMap<String, Value>,
     log: Vec<Value>,
+    fail_pull: Option<StatusCode>,
+    fail_devices: bool,
 }
 
 async fn api(
@@ -109,6 +111,9 @@ async fn api(
         return Err(StatusCode::FORBIDDEN);
     }
     if method == Method::GET && path == "/v1/devices" {
+        if peer.fail_devices {
+            return Err(StatusCode::TOO_MANY_REQUESTS);
+        }
         let roster = peer
             .devices
             .values()
@@ -138,6 +143,9 @@ async fn api(
     }
     assert_eq!(path, format!("/v1/vaults/{VAULT}/changes"));
     if method == Method::GET {
+        if let Some(error) = peer.fail_pull.take() {
+            return Err(error);
+        }
         let after: usize = uri
             .query()
             .unwrap()
@@ -329,9 +337,8 @@ async fn mobile_and_desktop_pair_sync_and_revoke() -> anyhow::Result<()> {
     let path = &dir.path().join("mobile.sqlite3");
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
     let server = format!("http://{}", listener.local_addr()?);
-    let app = Router::new()
-        .fallback(api)
-        .with_state(Arc::new(Mutex::new(Peer::default())));
+    let peer = Arc::new(Mutex::new(Peer::default()));
+    let app = Router::new().fallback(api).with_state(peer.clone());
     let http = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
 
     let desktop = Store::ephemeral()?;
@@ -362,6 +369,7 @@ async fn mobile_and_desktop_pair_sync_and_revoke() -> anyhow::Result<()> {
         group_id: Some(group.id.clone()),
         identity_id: Some(identity.id.clone()),
         tags: vec!["tag".into()],
+        os_icon: "debian".into(),
         note: NOTE.into(),
         ..Default::default()
     }));
@@ -398,6 +406,11 @@ async fn mobile_and_desktop_pair_sync_and_revoke() -> anyhow::Result<()> {
     let id = host.id.replace('-', "");
     assert_eq!(data["hosts"][0]["id"], id);
     assert_eq!(data["hosts"][0]["group"], "示例");
+    assert_eq!(state["groups"][0]["label"], "示例");
+    assert_eq!(state["hostMeta"][&id]["groupId"], state["groups"][0]["id"]);
+    assert_eq!(state["hostMeta"][&id]["tags"], json!(["tag"]));
+    assert_eq!(state["hostMeta"][&id]["osIcon"], "debian");
+    assert!(data["hosts"][0].get("tags").is_none());
     assert_eq!(data["snippets"][0]["command"], "hostname -s");
     assert_eq!(state["identities"][&id], "password");
     assert_eq!(
@@ -424,6 +437,24 @@ async fn mobile_and_desktop_pair_sync_and_revoke() -> anyhow::Result<()> {
         "discard stale writes"
     );
 
+    // A signed-in tablet can lose the network or reach an unavailable
+    // gateway. Preserve the cached hosts, trusted session and durable edit.
+    peer.lock().unwrap().fail_pull = Some(StatusCode::SERVICE_UNAVAILABLE);
+    let failed = mobile(path, run.clone()).await;
+    assert_eq!(failed["fault"], "serverError");
+    assert_eq!(failed["lastSync"], state["lastSync"]);
+    assert_eq!(failed["approved"], true);
+    assert_eq!(failed["pending"], 1);
+    assert_eq!(failed["data"]["hosts"][0]["label"], "Tablet edit");
+    peer.lock().unwrap().fail_devices = true;
+    let devices = mobile(path, json!({"action":"devices"})).await;
+    assert_eq!(devices["deviceFault"], "serverBusy");
+    assert_eq!(devices["fault"], "serverError");
+    peer.lock().unwrap().fail_devices = false;
+    let devices = mobile(path, json!({"action":"devices"})).await;
+    assert!(devices["deviceFault"].is_null());
+    assert_eq!(devices["fault"], "serverError");
+
     // Independently reopen the encrypted snapshot before uploading the outbox.
     if let RecordData::Host(h) = &mut host.data {
         h.label = "Tablet edit".into();
@@ -435,7 +466,9 @@ async fn mobile_and_desktop_pair_sync_and_revoke() -> anyhow::Result<()> {
         assert!(reopened.list()?.contains(&host));
     }
     login_with_identity(path, &connect).await;
-    mobile(path, run.clone()).await;
+    let recovered = mobile(path, run.clone()).await;
+    assert!(recovered["fault"].is_null());
+    assert_eq!(recovered["pending"], 0);
     desktop.sync().await?;
     let items = desktop.list()?;
     assert_eq!(items.len(), 5, "mobile trust pins stay local");

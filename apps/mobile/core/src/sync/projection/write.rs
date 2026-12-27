@@ -91,7 +91,11 @@ impl Changes {
             // command on the new machine the next time desktop connects.
             dest.identity_id = None;
             dest.startup_snippet_id = None;
-            dest.host.clone_from(&h.host);
+            // Preserve the desktop spelling (e.g. bracketed IPv6) when only
+            // the username, jump or port has changed.
+            if old.is_none_or(|v| v.host != h.host) {
+                dest.host.clone_from(&h.host);
+            }
             dest.username.clone_from(&h.username);
             dest.port = h.port;
             dest.jump_id = h.jump_id.as_deref().map(desktop_id).transpose()?;
@@ -147,7 +151,7 @@ impl Changes {
 
 impl Library {
     pub(super) fn write(&self, store: &Store, next: Profile) -> Result<()> {
-        let current = self.project().data;
+        let current = self.project(store).data;
         let mut hosts: BTreeMap<_, _> = current.hosts.iter().map(|h| (&h.id, h)).collect();
         let mut snippets: BTreeMap<_, _> = current.snippets.iter().map(|s| (&s.id, s)).collect();
         let mut changes = Changes::new(self);

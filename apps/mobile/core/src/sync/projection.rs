@@ -9,7 +9,7 @@ mod write;
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
-use termferry_model::{AuthKind, Host, Identity, RecordData as Data};
+use termferry_model::{AuthKind, Host, Identity, OS_ICONS, RecordData as Data};
 use termferry_vault::Store;
 use uuid::Uuid;
 use zeroize::Zeroize;
@@ -17,10 +17,88 @@ use zeroize::Zeroize;
 const PREF: &str = "mobile.profile.v1";
 
 #[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
 pub(super) struct Snapshot {
     pub data: Profile,
     pub skipped: usize,
+    pub skipped_hosts: usize,
+    pub skipped_snippets: usize,
+    pub read_only_hosts: Vec<ReadOnlyHost>,
     pub identities: BTreeMap<String, String>,
+    pub groups: Vec<GroupRow>,
+    pub host_meta: BTreeMap<String, HostMeta>,
+}
+
+// These fields live outside Profile. They cannot be supplied by the page on
+// save, and group IDs distinguish desktop folders with the same display name.
+#[derive(Serialize)]
+pub(super) struct GroupRow {
+    id: String,
+    label: String,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+enum Unsupported {
+    Address,
+    Port,
+    Username,
+    Label,
+    Id,
+    Jump,
+    MultiHop,
+    MissingJump,
+}
+
+// Never include a record ID, route, identity or username. A desktop-only
+// entry is a diagnostic row, not a target for editing or connecting.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct ReadOnlyHost {
+    reason: Unsupported,
+    label: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    group_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    host: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    port: Option<u16>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct HostMeta {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    group_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    os_icon: Option<&'static str>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    tags: Vec<String>,
+}
+
+impl HostMeta {
+    fn new(store: &Store, host: &Host, entry: &MobileHost) -> Self {
+        // Store::list deliberately strips detected_os from editable records.
+        // Read the endpoint cache with the same manual override as desktop.
+        let icon = store.os_icon(host);
+        Self {
+            group_id: host
+                .group_id
+                .as_deref()
+                .filter(|_| !entry.group.is_empty())
+                .and_then(mobile_id),
+            os_icon: OS_ICONS
+                .iter()
+                .find_map(|&(slug, _)| slug.eq_ignore_ascii_case(icon.trim()).then_some(slug)),
+            tags: host
+                .tags
+                .iter()
+                .filter(|s| input::display_label(s, 96))
+                .take(64)
+                .cloned()
+                .collect(),
+        }
+    }
 }
 
 #[derive(Deserialize, Serialize)]
@@ -162,30 +240,70 @@ impl Library {
         }
     }
 
-    fn host(&self, id: &str, h: &Host) -> Option<MobileHost> {
-        let id = mobile_id(id)?;
-        let group = h.group_id.as_ref().and_then(|id| self.records.get(id));
+    fn group(&self, h: &Host) -> Option<&str> {
+        match self.records.get(h.group_id.as_ref()?)? {
+            Data::Group(g) if input::display_label(&g.label, 64) => Some(&g.label),
+            _ => None,
+        }
+    }
+
+    fn summary(&self, h: &Host, reason: Unsupported) -> ReadOnlyHost {
+        let host = input::normalized(&h.host);
+        // Desktop aliases can themselves contain pasted connection strings.
+        let label = if input::safe_alias(&h.label) {
+            h.label.clone()
+        } else {
+            host.clone().unwrap_or_default()
+        };
+        ReadOnlyHost {
+            reason,
+            label,
+            group_id: self
+                .group(h)
+                .and_then(|_| mobile_id(h.group_id.as_deref()?)),
+            port: (host.is_some() && h.port > 0).then_some(h.port),
+            host,
+        }
+    }
+
+    fn entry(&self, id: &str, h: &Host) -> Result<MobileHost, Unsupported> {
+        let id = mobile_id(id).ok_or(Unsupported::Id)?;
         let entry = MobileHost {
             favorite: self.device.favorites.contains(&id),
             id,
-            host: input::normalized(&h.host)?,
+            host: input::normalized(&h.host).ok_or(Unsupported::Address)?,
             port: h.port,
             label: h.label.clone(),
             username: if h.username.is_empty() {
-                self.identity(h)?.username.clone()
+                // An unbound account is a prompt at connection time.
+                self.identity(h)
+                    .map(|i| i.username.clone())
+                    .unwrap_or_default()
             } else {
                 h.username.clone()
             },
-            group: match group {
-                Some(Data::Group(g)) if input::clean(&g.label, 64) => g.label.clone(),
-                _ => String::new(),
-            },
+            group: self.group(h).unwrap_or_default().to_owned(),
             jump_id: match &h.jump_id {
-                Some(id) => Some(mobile_id(id)?),
+                Some(id) => Some(mobile_id(id).ok_or(Unsupported::Jump)?),
                 None => None,
             },
         };
-        entry.valid().then_some(entry)
+        entry.check()?;
+        Ok(entry)
+    }
+
+    fn host(&self, id: &str, h: &Host) -> Result<MobileHost, Unsupported> {
+        let entry = self.entry(id, h)?;
+        if let Some(gateway) = &h.jump_id {
+            let Some(Data::Host(peer)) = self.records.get(gateway) else {
+                return Err(Unsupported::MissingJump);
+            };
+            if peer.jump_id.is_some() {
+                return Err(Unsupported::MultiHop);
+            }
+            self.entry(gateway, peer).map_err(|_| Unsupported::Jump)?;
+        }
+        Ok(entry)
     }
 
     fn linked(&self, id: &str, h: &Host, entry: &MobileHost) -> Option<(&'static str, &Identity)> {
@@ -193,7 +311,7 @@ impl Library {
             return None;
         }
         let i = self.identity(h)?;
-        if !i.key_path.is_empty() || entry.username != i.username {
+        if entry.username.is_empty() || !i.key_path.is_empty() || entry.username != i.username {
             return None;
         }
         let kind = match i.kind {
@@ -204,24 +322,28 @@ impl Library {
         Some((kind, i))
     }
 
-    fn project(&self) -> Snapshot {
+    fn project(&self, store: &Store) -> Snapshot {
         let mut hosts = Vec::new();
         let mut snippets = Vec::new();
         let mut identities = BTreeMap::new();
-        let mut total = 0;
+        let mut groups = Vec::new();
+        let mut host_meta = BTreeMap::new();
+        let mut read_only_hosts = Vec::new();
+        let mut total_snippets = 0;
         for (id, data) in &self.records {
             match data {
-                Data::Host(h) => {
-                    total += 1;
-                    if let Some(entry) = self.host(id, h) {
+                Data::Host(h) => match self.host(id, h) {
+                    Ok(entry) => {
                         if let Some((kind, _)) = self.linked(id, h, &entry) {
                             identities.insert(entry.id.clone(), kind.into());
                         }
+                        host_meta.insert(entry.id.clone(), HostMeta::new(store, h, &entry));
                         hosts.push(entry);
                     }
-                }
+                    Err(reason) => read_only_hosts.push(self.summary(h, reason)),
+                },
                 Data::Snippet(s) => {
-                    total += 1;
+                    total_snippets += 1;
                     if let Some(id) = mobile_id(id) {
                         let entry = MobileSnippet {
                             id,
@@ -233,6 +355,14 @@ impl Library {
                         }
                     }
                 }
+                Data::Group(g) if input::display_label(&g.label, 64) => {
+                    if let Some(id) = mobile_id(id) {
+                        groups.push(GroupRow {
+                            id,
+                            label: g.label.clone(),
+                        });
+                    }
+                }
                 _ => {}
             }
         }
@@ -241,7 +371,6 @@ impl Library {
             .filter(|h| h.jump_id.is_none())
             .map(|h| h.id.clone())
             .collect();
-        hosts.retain(|h| h.jump_id.as_ref().is_none_or(|id| direct.contains(id)));
         let stable: BTreeSet<_> = hosts
             .iter()
             .filter(|h| self.device.bindings.get(&h.id) == Some(&h.binding()))
@@ -259,8 +388,15 @@ impl Library {
                     .as_ref()
                     .is_none_or(|via| stable.contains(via.as_str()))
         });
+        let skipped_hosts = read_only_hosts.len();
+        let skipped_snippets = total_snippets - snippets.len();
         Snapshot {
-            skipped: total - hosts.len() - snippets.len(),
+            skipped: skipped_hosts + skipped_snippets,
+            skipped_hosts,
+            skipped_snippets,
+            read_only_hosts,
+            groups,
+            host_meta,
             identities,
             data: Profile {
                 version: 1,
@@ -276,7 +412,7 @@ impl Library {
 }
 
 pub(super) fn snapshot(store: &Store) -> Result<Snapshot> {
-    Ok(Library::load(store)?.project())
+    Ok(Library::load(store)?.project(store))
 }
 
 // Called only after the bridge checks the authenticated device and forbids
@@ -295,7 +431,9 @@ pub(super) fn credential(
     let Some(Data::Host(h)) = library.records.get(&id) else {
         anyhow::bail!("Missing host");
     };
-    let entry = library.host(&id, h).context("Unsupported host")?;
+    let entry = library
+        .host(&id, h)
+        .map_err(|_| anyhow::anyhow!("Unsupported host"))?;
     ensure!(
         entry.host == host
             && entry.port == port

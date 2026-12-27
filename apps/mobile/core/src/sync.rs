@@ -86,6 +86,7 @@ enum Action {
 }
 
 struct Job {
+    devices: bool,
     cancel: Option<Sender<()>>,
     open: Receiver<String>,
     result: Receiver<Reply<Option<Vec<Device>>>>,
@@ -98,6 +99,7 @@ struct Account {
     job: Option<Job>,
     devices: Vec<Device>,
     fault: Option<&'static str>,
+    device_fault: Option<&'static str>,
 }
 
 pub(super) fn submit(bytes: &[u8]) -> Reply<String> {
@@ -132,6 +134,7 @@ pub(super) fn submit(bytes: &[u8]) -> Reply<String> {
             job: None,
             devices: Vec::new(),
             fault: None,
+            device_fault: None,
         });
     }
     let account = account.as_mut().ok_or("storage")?;
@@ -156,10 +159,12 @@ impl Account {
             Err(TryRecvError::Empty) => return None,
             Err(TryRecvError::Closed) => Err("network"),
         };
+        let devices = job.devices;
         self.job = None;
         match result {
             Ok(Some(devices)) => self.devices = devices,
             Ok(None) => (),
+            Err(error) if devices => self.device_fault = Some(error),
             Err(error) => self.fault = Some(error),
         }
         if !self.store.status().approved {
@@ -169,6 +174,10 @@ impl Account {
     }
 
     fn start(&mut self, action: Action) -> Reply<()> {
+        let devices = matches!(
+            action,
+            Action::Devices | Action::Approve { .. } | Action::Revoke { .. }
+        );
         let (open, url) = oneshot::channel();
         let (cancel, stop) = oneshot::channel();
         let (done, result) = oneshot::channel();
@@ -181,8 +190,14 @@ impl Account {
             };
             let _ = done.send(result);
         });
-        self.fault = None;
+        // Checking a device roster must neither erase a previous sync
+        // failure nor turn a successful pull into a persistent sync alert.
+        self.device_fault = None;
+        if !devices {
+            self.fault = None;
+        }
         self.job = Some(Job {
+            devices,
             cancel: Some(cancel),
             open: url,
             result,
@@ -218,6 +233,7 @@ impl Account {
                 self.store.logout().map_err(|_| "storage")?;
                 self.devices.clear();
                 self.fault = None;
+                self.device_fault = None;
             }
             Action::Save { generation, data } if s.approved => {
                 if generation != self.store.generation() {
@@ -287,7 +303,7 @@ impl Account {
             "ok":true,"busy":false,"loggedIn":s.logged_in,"approved":s.approved,
             "server":s.server,"name":s.name,"deviceId":s.device_id,
             "managed":s.managed,"delegated":s.delegated,
-            "generation":self.store.generation(),"fault":self.fault,
+            "generation":self.store.generation(),"fault":self.fault,"deviceFault":self.device_fault,
         });
         if s.logged_in {
             reply["pairing"] = json!(s.pairing_code);
@@ -296,6 +312,11 @@ impl Account {
             let snapshot = projection::snapshot(&self.store).map_err(|_| "storage")?;
             reply["data"] = json!(snapshot.data);
             reply["skipped"] = json!(snapshot.skipped);
+            reply["skippedHosts"] = json!(snapshot.skipped_hosts);
+            reply["skippedSnippets"] = json!(snapshot.skipped_snippets);
+            reply["readOnlyHosts"] = json!(snapshot.read_only_hosts);
+            reply["groups"] = json!(snapshot.groups);
+            reply["hostMeta"] = json!(snapshot.host_meta);
             reply["identities"] = json!(snapshot.identities);
             reply["pending"] = json!(s.pending);
             reply["conflicts"] = json!(s.conflicts);
@@ -324,6 +345,21 @@ impl Account {
 // Map transport failures to a closed set of localizable states. No raw
 // auth response, URL query, key or server error goes back to the page.
 fn fault(error: anyhow::Error) -> &'static str {
+    use termferry_vault::SyncFailure;
+    if let Some(cause) = SyncFailure::classify(&error) {
+        return match cause {
+            SyncFailure::Transport => "network",
+            SyncFailure::Timeout => "networkTimeout",
+            SyncFailure::Tls => "tls",
+            SyncFailure::Unauthorized => "revoked",
+            SyncFailure::RateLimited => "serverBusy",
+            SyncFailure::Server => "serverError",
+            SyncFailure::Response => "serverResponse",
+            SyncFailure::Storage => "storage",
+            SyncFailure::Records => "records",
+            SyncFailure::Concurrent => "concurrent",
+        };
+    }
     let detail = error.to_string();
     if detail.contains("timed out") {
         "timeout"
@@ -340,8 +376,40 @@ fn fault(error: anyhow::Error) -> &'static str {
     {
         "revoked"
     } else {
-        "network"
+        "serverResponse"
     }
+}
+
+// An invalid code or rejected pairing has its own UI. A service outage
+// during that operation should not tell the user their code was wrong.
+fn authorization_fault(error: anyhow::Error, rejected: &'static str) -> &'static str {
+    use termferry_vault::SyncFailure;
+    match SyncFailure::classify(&error) {
+        None | Some(SyncFailure::Unauthorized | SyncFailure::Response) => rejected,
+        _ => fault(error),
+    }
+}
+
+// Only run this for the vault's replay-safe incremental sync. A network
+// change can break the first request. Do not immediately repeat a long
+// timeout, a rejected response or a non-idempotent account operation.
+async fn run_sync<F: Future<Output = anyhow::Result<()>>>(mut run: impl FnMut() -> F) -> Reply<()> {
+    use termferry_vault::SyncFailure;
+    use tokio::time::{Duration, Instant, sleep};
+    let start = Instant::now();
+    if let Err(error) = run().await {
+        if start.elapsed() >= Duration::from_secs(8)
+            || !matches!(
+                SyncFailure::classify(&error),
+                Some(SyncFailure::Transport | SyncFailure::Timeout)
+            )
+        {
+            return Err(fault(error));
+        }
+        sleep(Duration::from_millis(350)).await;
+        run().await.map_err(fault)?;
+    }
+    Ok(())
 }
 
 async fn network(store: Store, action: Action, open: Sender<String>) -> Reply<Option<Vec<Device>>> {
@@ -355,13 +423,16 @@ async fn network(store: Store, action: Action, open: Sender<String>) -> Reply<Op
                 .await
                 .map_err(fault)?;
         }
-        Action::Run => store.sync().await.map_err(fault)?,
+        Action::Run => run_sync(|| store.sync()).await?,
         Action::Recover { code } => {
             let code = Zeroizing::new(code);
             if code.len() > 128 {
                 return Err("recovery");
             }
-            store.recover(&code).await.map_err(|_| "recovery")?;
+            store
+                .recover(&code)
+                .await
+                .map_err(|error| authorization_fault(error, "recovery"))?;
             store.sync().await.map_err(fault)?;
         }
         Action::Devices => return store.devices().await.map(Some).map_err(fault),
@@ -383,7 +454,10 @@ async fn network(store: Store, action: Action, open: Sender<String>) -> Reply<Op
                         && d.pairing_code == pairing
                 })
                 .ok_or("approval")?;
-            store.approve(&device).await.map_err(|_| "approval")?;
+            store
+                .approve(&device)
+                .await
+                .map_err(|error| authorization_fault(error, "approval"))?;
             return store.devices().await.map(Some).map_err(fault);
         }
         Action::Revoke { id } => {
@@ -401,6 +475,60 @@ async fn network(store: Store, action: Action, open: Sender<String>) -> Reply<Op
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::future::ready;
+    use termferry_vault::SyncFailure;
+
+    #[tokio::test]
+    async fn retries_once_for_an_interrupted_sync_and_keeps_the_latest_result() {
+        let mut attempts = 0;
+        let result = run_sync(|| {
+            attempts += 1;
+            ready(if attempts == 1 {
+                Err(anyhow::Error::msg(SyncFailure::Transport))
+            } else {
+                Ok(())
+            })
+        })
+        .await;
+        assert_eq!(result, Ok(()));
+        assert_eq!(attempts, 2);
+
+        let mut attempts = 0;
+        let result = run_sync(|| {
+            attempts += 1;
+            ready(Err(anyhow::Error::msg(if attempts == 1 {
+                SyncFailure::Timeout
+            } else {
+                SyncFailure::Transport
+            })))
+        })
+        .await;
+        assert_eq!(result, Err("network"));
+        assert_eq!(attempts, 2);
+    }
+
+    #[tokio::test]
+    async fn rejected_responses_and_record_failures_are_redacted_without_retry() {
+        for (cause, code) in [
+            (SyncFailure::Unauthorized, "revoked"),
+            (SyncFailure::RateLimited, "serverBusy"),
+            (SyncFailure::Server, "serverError"),
+            (SyncFailure::Response, "serverResponse"),
+            (SyncFailure::Records, "records"),
+            (SyncFailure::Tls, "tls"),
+            (SyncFailure::Storage, "storage"),
+            (SyncFailure::Concurrent, "concurrent"),
+        ] {
+            let mut attempts = 0;
+            let result = run_sync(|| {
+                attempts += 1;
+                ready(Err(anyhow::Error::msg(cause).context("sensitive.example")))
+            })
+            .await;
+            assert_eq!(result, Err(code));
+            assert_eq!(attempts, 1);
+        }
+    }
 
     fn client() -> Account {
         Account {
@@ -410,6 +538,7 @@ mod tests {
             job: None,
             devices: Vec::new(),
             fault: None,
+            device_fault: None,
         }
     }
 
@@ -420,6 +549,7 @@ mod tests {
         let (cancel, _stop) = oneshot::channel();
         let (done, result) = oneshot::channel();
         account.job = Some(Job {
+            devices: false,
             cancel: Some(cancel),
             open: url,
             result,
@@ -461,6 +591,7 @@ mod tests {
         let (cancel, mut stop) = oneshot::channel();
         let (done, result) = oneshot::channel();
         account.job = Some(Job {
+            devices: false,
             cancel: Some(cancel),
             open: url,
             result,
