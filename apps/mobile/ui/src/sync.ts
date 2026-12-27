@@ -3,7 +3,8 @@ import {
   LogOut, RefreshCw, ShieldCheck, Smartphone, Unplug, UserCheck,
 } from 'lucide'
 import { request } from './bridge'
-import { account, inCloud, local, stopSync, syncAction, syncError, syncing, type SyncDevice, type Version } from './store'
+import { account, automatic, deviceError, inCloud, local, refreshIfStale, stopSync, syncAction, syncError, syncing, type ReadOnlyHost, type SyncDevice, type Version } from './store'
+import { endpoint } from './model'
 import { copyLocal } from './sync-copy'
 import { button, confirmAction, el, field, icon, sheet, t, toast, zh } from './ui'
 import './sync.css'
@@ -11,6 +12,36 @@ import './sync.css'
 const title=()=>t('账号与同步','Account & sync')
 let refresh: (()=>void)|undefined
 let draft:{server:string;name:string;port:string}|undefined
+
+export function readOnlyReason(reason:string) {
+  switch (reason) {
+    case 'address':return t('地址格式不受支持','Unsupported address')
+    case 'port':return t('端口无效','Invalid port')
+    case 'username':return t('用户名格式不受支持','Unsupported username')
+    case 'label':return t('名称过长或含特殊字符','Unsupported name or length')
+    case 'id':return t('记录标识不兼容','Incompatible record ID')
+    case 'multiHop':return t('需要多层跳板','Multiple jump hosts required')
+    case 'missingJump':return t('找不到关联的跳板机','Missing jump host')
+    default:return t('跳板路径不可用','Jump route unavailable')
+  }
+}
+
+export function showReadOnly(h:ReadOnlyHost) {
+  const {body}=sheet(t('只读主机','Read-only host'),'host-unavailable')
+  const address=h.host && h.port?endpoint({host:h.host,port:h.port}):h.host
+  if (h.label) body.append(el('h3','endpoint',h.label))
+  if (address && address!==h.label) body.append(el('bdi','endpoint',address))
+  body.append(el('strong','',readOnlyReason(h.reason)),el('p','muted',t(
+    '这台主机已同步。请在桌面端核对配置，移动端不会尝试直连或修改原记录。',
+    'This host has synced. Review its settings on desktop. Mobile leaves the record intact and will not connect directly.')))
+}
+
+function reviewReadOnly(rows:ReadOnlyHost[]) {
+  if (rows.length===1) return showReadOnly(rows[0])
+  const {body}=sheet(t('只读主机','Read-only hosts'),'host-options')
+  for (const h of rows) body.append(button((h.label || h.host || t('主机','Host'))+' · '+readOnlyReason(h.reason),
+    AlertCircle,()=>showReadOnly(h),'host-option'))
+}
 
 function problem(error:string) {
   switch (error) {
@@ -25,7 +56,14 @@ function problem(error:string) {
     case 'port':return t('回调端口被占用，请检查端口或使用自动分配。','Callback port in use. Check the port or use automatic selection.')
     case 'recovery':return t('未能恢复，请核对恢复码及网络。','Recovery failed. Check the code and your connection.')
     case 'storage':return t('无法打开账号库，请解锁设备并检查存储空间。','Cannot open the account library. Unlock the device and check storage.')
-    case 'network':return t('暂时无法同步，请检查服务地址、网络和设备授权。已保存的更改会保留。','Cannot sync. Check the server, network and device approval. Saved changes are kept.')
+    case 'network':return t('与同步服务的连接中断，请检查网络和服务地址。','Connection interrupted. Check your network and server address.')
+    case 'networkTimeout':return t('同步服务响应超时，请检查网络后重试。','Request timed out. Check your connection and retry.')
+    case 'serverBusy':return t('请求过于频繁，请稍后重试。','Too many requests. Please try again later.')
+    case 'serverError':return t('同步服务暂时不可用，请稍后重试。','The sync service is unavailable. Try again later.')
+    case 'serverResponse':return t('服务返回异常，请核对服务地址、版本和反向代理配置。','Unexpected response. Check the server URL, version and reverse proxy.')
+    case 'records':return t('部分账号记录无法读取。原资料已保留，请在桌面端核对记录和设备授权。','Some records could not be read. Your data is kept. Check records and device access on desktop.')
+    case 'concurrent':return t('其他设备正在更新资料，请稍后重试。','Another device is updating records. Try again shortly.')
+    case 'tls':return t('无法建立安全连接，请检查设备时间和服务证书。','Could not establish a secure connection. Check the device clock and server certificate.')
     default:return t('未能完成操作，请刷新重试。','Could not complete this action. Refresh and try again.')
   }
 }
@@ -183,19 +221,40 @@ function reviewVersions() {
 function openSync() {
   const {body,foot,dialog}=sheet(title(),'sync-sheet')
   let devices=false
+  function progress(run:HTMLButtonElement) {
+    run.disabled=true
+    run.replaceChildren(el('span','spinner'),t('正在同步…','Syncing…'))
+    foot.prepend(button(t('取消','Cancel'),null,stopSync,'subtle sync-stop'))
+  }
   function render() {
     if (!dialog.open) return
+    const quiet=automatic && !!account?.loggedIn && !devices
+    dialog.toggleAttribute('data-auto-sync',!!account?.loggedIn && !devices)
+    dialog.setAttribute('aria-busy',String(!!syncing))
+    body.inert=quiet
+    if (quiet && body.querySelector('.sync-summary')) {
+      const run=foot.querySelector<HTMLButtonElement>('.sync-run')
+      if (run && !run.disabled) progress(run)
+      return
+    }
+    const top=body.scrollTop
+    fill(quiet)
+    if (!syncing || quiet) body.scrollTop=top
+  }
+  function fill(quiet:boolean) {
     body.replaceChildren()
     foot.replaceChildren()
-    if (syncing) {
+    if (syncing && !quiet) {
       body.append(el('div','working',el('span','spinner'),syncing==='login'?
         t('请在浏览器完成登录后返回 TermFerry。','Finish signing in in your browser, then return to TermFerry.'):
         t('正在更新账号资料…','Updating account…')))
       foot.append(button(t('取消','Cancel'),null,stopSync,'subtle sync-stop'))
       return
     }
-    if (syncError) {
-      const alert=el('div','sync-error',icon(AlertCircle),el('p','',problem(syncError)))
+    const fault=devices?deviceError:syncError
+    if (fault) {
+      const message=devices?t('设备管理 · ','Devices · ')+problem(fault):problem(fault)
+      const alert=el('div','sync-error',icon(AlertCircle),el('p','',message))
       alert.role='alert'
       body.append(alert)
     }
@@ -219,6 +278,7 @@ function openSync() {
       devices=false
       void syncAction('run')
     },'primary sync-run')
+    if (quiet) progress(run)
     body.append(summary)
     if (!a.approved) {
       const code=el('code','fingerprint sync-pairing',a.pairing || '')
@@ -240,21 +300,30 @@ function openSync() {
     }
     draft=undefined
     const data=a.data!
+    const readOnly=a.readOnlyHosts ?? []
     const counts=el('div','sync-numbers')
-    for (const [label,value] of [[t('主机','Hosts'),data.hosts.length],[t('片段','Snippets'),data.snippets.length],
+    for (const [label,value] of [[t('主机','Hosts'),data.hosts.length+readOnly.length],[t('片段','Snippets'),data.snippets.length],
       [t('待上传','Pending'),a.pending ?? 0]] as const) counts.append(el('div','',el('strong','',String(value)),el('small','',label)))
     body.append(counts,el('div','sync-detail',el('strong','',status()),
       el('p','muted',t('最近同步 · ','Last sync · ')+stamp(a.lastSync))))
     if (a.conflicts) body.append(button(t('检查同步冲突 · ','Review conflicts · ')+a.conflicts,AlertCircle,reviewVersions,'sync-error sync-conflicts'))
-    if (a.skipped) body.append(el('p','muted',t('以下数量的主机或片段超出移动端支持范围，原记录已保留 · ',
-      'Unsupported hosts or snippets, kept unchanged · ')+a.skipped))
+    if (syncError && inCloud) body.append(el('p','muted',t(
+      '正在显示本机缓存。已保存的更改会保留，前台将自动重试。','Showing cached data. Saved edits are kept and sync will retry in the foreground.')))
+    if (readOnly.length) body.append(button(
+      t(readOnly.length+' 台只读主机',readOnly.length+' read-only '+(readOnly.length===1?'host':'hosts'))+
+      ' · '+(readOnly.length===1?readOnlyReason(readOnly[0].reason):t('查看原因','Review')),
+      AlertCircle,()=>reviewReadOnly(readOnly),'subtle sync-readonly'))
+    const hidden=(a.skipped ?? 0)-readOnly.length
+    if (hidden>0) body.append(el('p','muted sync-skipped',t(
+      '另有 '+hidden+(hidden===a.skippedSnippets?' 条片段':' 条记录')+'暂不支持在移动端编辑，原记录已保留。可在桌面端查看。',
+      'Kept on the account for desktop use · '+hidden)))
     const switcher=el('div','segmented',
       button(t('本机资料','Local'),HardDrive,()=>void syncAction('local'),'sync-local'),
       button(t('账号资料','Account'),Cloud,()=>void syncAction('cloud'),'sync-cloud'))
     switcher.children[Number(inCloud)].setAttribute('aria-pressed','true')
     body.append(switcher,el('p','muted',inCloud?
       t('前台自动同步。修改和删除会传到其他设备。收藏、指纹、会话历史和设备密钥只留在本机。','Syncs in the foreground. Edits and deletions reach other devices. Favorites, trust, session history and device keys stay here.'):
-      t('使用本机资料时暂停自动同步。','Automatic sync pauses while you use local records.')))
+      t('正在使用本机资料，自动同步已暂停。切换到「账号资料」可查看已同步的主机。','Sync is paused for this device. Select Account to see your synced hosts.')))
     const tools=el('div','sync-tools')
     if (inCloud && (local.hosts.length || local.snippets.length)) {
       tools.append(button(t('从本机复制到账号','Copy local records to account'),CloudUpload,
@@ -278,5 +347,5 @@ function openSync() {
     if (syncing==='login') stopSync()
   })
   if (!account && !syncing) void syncAction('status')
-  else render()
+  else {render();refreshIfStale()}
 }

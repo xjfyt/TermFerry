@@ -23,6 +23,14 @@ test('storage schema rejects malformed data and strips any transient secrets', (
   p.pins['demo.example:22']='SHA256:'+'a'.repeat(43)
   assert.deepEqual(profile(p).pins,p.pins)
 })
+test('account hosts may ask for a username at login without weakening standalone validation', () => {
+  const p=defaults()
+  p.hosts.push({id:'a',label:'Prompt',group:'',username:'',host:'demo.example',port:22,favorite:false})
+  assert.throws(()=>profile(p))
+  assert.equal(profile(p,true).hosts[0].username,'')
+  p.hosts[0].username=' '
+  assert.throws(()=>profile(p,true))
+})
 test('binary input crosses chunk boundaries without decoding UTF-8', () => {
   const payload=new TextEncoder().encode('你好\0🛰'.repeat(5000))
   assert.deepEqual(Uint8Array.from(chunks(payload).flatMap(x=>Array.from(decode(x)))),payload)

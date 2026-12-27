@@ -7,13 +7,24 @@ export interface SyncDevice {
   lastActive:number|null; pairing:string
 }
 export type Version={kind:string;label:string}|null
+export interface ReadOnlyHost {
+  label:string;groupId?:string;reason:string;host?:string;port?:number
+}
 export interface SyncState {
   review?:{id:string;local:Version;remote:Version}[]
   busy:boolean; loggedIn:boolean; approved:boolean; server:string; name:string; deviceId:string
   managed:boolean; delegated:boolean; pairing?:string; generation:number; fault:string|null
+  deviceFault?:string|null
   data?:Profile; skipped?:number; identities?:Record<string,'key'|'password'>
   pending?:number; conflicts?:number; lastSync?:number; devices?:SyncDevice[]
+  hostMeta?:Record<string,{osIcon?:string;tags?:string[];groupId?:string}>
+  groups?:{id:string;label:string}[]
+  readOnlyHosts?:ReadOnlyHost[]
+  skippedHosts?:number; skippedSnippets?:number
 }
+
+export interface HostView {list:boolean;sort:'asc'|'desc'|'recent'}
+export let hostView:HostView={list:false,sort:'asc'}
 
 export let local=defaults()
 export let prefs=local
@@ -21,6 +32,8 @@ export let inCloud=false
 export let account:SyncState|undefined
 export let syncing=''
 export let syncError=''
+export let deviceError=''
+export let automatic=false
 let useAccount=false
 let cancel=false
 let saving=Promise.resolve()
@@ -30,10 +43,22 @@ let delay=15000
 let onAccount=(changed:boolean)=>{}
 let canSwitch=()=>true
 
-// The standalone file contains its own records and a view selector only.
+// Layout and library selection are device preferences.
 // Never merge a downloaded profile into it, even on logout or failed saves.
-async function persist(value:Profile, selected:boolean) {
-  await request('save',{value:JSON.stringify({...value,...(selected?{accountView:true}:{})})})
+async function persist(value:Profile, selected:boolean, view=hostView) {
+  const layout=view.list || view.sort!=='asc'?{hostView:{list:view.list,sort:view.sort}}:{}
+  await request('save',{value:JSON.stringify({...value,...layout,...(selected?{accountView:true}:{})})})
+}
+
+export function setHostView(value:HostView) {
+  let success=false
+  saving=saving.then(async()=>{
+    const next={list:value.list,sort:value.sort}
+    await persist(local,useAccount,next)
+    hostView=next
+    success=true
+  }).catch(()=>toast(t('无法保存主机视图','Could not save the host view.')))
+  return saving.then(()=>success)
 }
 
 export async function load() {
@@ -42,6 +67,9 @@ export async function load() {
     const raw=JSON.parse(value)
     prefs=local=profile(raw)
     useAccount=raw.accountView===true
+    const view=raw.hostView
+    if (typeof view?.list==='boolean' && ['asc','desc','recent'].includes(view.sort))
+      hostView={list:view.list,sort:view.sort}
   }
   language(prefs.language)
   if (useAccount) await syncAction('status')
@@ -52,18 +80,25 @@ export function initSync(refresh:(changed:boolean)=>void,idle:()=>boolean) {
   canSwitch=idle
   const resume=()=>{if (!document.hidden) schedule(500)}
   window.addEventListener('online',resume)
+  window.addEventListener('termferryResume',resume)
   document.addEventListener('visibilitychange',resume)
   schedule(900)
+}
+
+export function refreshIfStale() {
+  if (account?.loggedIn && !syncing && (syncError || !account.lastSync || Date.now()-account.lastSync*1000>=15000))
+    schedule(500)
 }
 
 function schedule(ms:number) {
   clearTimeout(timer)
   if (!account?.loggedIn || !useAccount) return
   timer=window.setTimeout(()=>{
-    const pending=account?.loggedIn && !account.approved
-    const modal=document.querySelector(pending?'dialog[open]:not(.sync-sheet),.sync-sheet form':'dialog[open]')
+    // Leave edits, device management and decisions alone. The account
+    // summary itself must keep updating, including while an error is visible.
+    const modal=document.querySelector('dialog[open]:not([data-auto-sync]),.sync-sheet form')
     if (document.hidden || syncing || modal) return schedule(2000)
-    void syncAction('run')
+    void syncAction('run',{},true)
   },ms)
 }
 
@@ -73,11 +108,20 @@ async function select(selected:boolean) {
   useAccount=selected
 }
 
+function displayInfo(state?:SyncState) {
+  // JSONSerialization on iOS can reorder object keys between bridge calls.
+  // Preserve array order, but don't make a form stale on key order alone.
+  return JSON.stringify([state?.hostMeta,state?.groups,state?.identities,state?.readOnlyHosts],(_,v)=>
+    v && typeof v==='object' && !Array.isArray(v)?
+      Object.fromEntries(Object.keys(v).sort().map(k=>[k,v[k]])):v)
+}
+
 function apply(state:SyncState) {
-  const next=state.approved ? profile(state.data) : undefined
+  const next=state.approved ? profile(state.data,true) : undefined
   const switched=inCloud!==!!(useAccount && next)
   const current=useAccount && next ? next : local
-  const changed=switched || JSON.stringify(current)!==JSON.stringify(prefs)
+  const changed=switched || JSON.stringify(current)!==JSON.stringify(prefs) ||
+    (inCloud && displayInfo(state)!==displayInfo(account))
   if (changed && syncing) revision++
   if (changed && inCloud && syncing) {
     // A pull may finish after a form opens. Keep the draft available to
@@ -89,7 +133,7 @@ function apply(state:SyncState) {
   }
   account=state
   inCloud=current!==local
-  prefs=current
+  if (changed) prefs=current
   if (switched) language(prefs.language)
   if (changed && (syncing || document.querySelector('dialog.sync-copy[open]'))) onAccount(true)
 }
@@ -108,11 +152,14 @@ export function stopSync() { cancel=true }
 
 // Serialize publication of a pull with edits. The network itself runs on
 // Tokio, independently of the SSH event pump and both platform UI threads.
-export function syncAction(action:string,fields:object={}) {
+export function syncAction(action:string,fields:object={},background=false) {
   if (syncing) return Promise.resolve(false)
+  const device=['devices','approve','revoke'].includes(action)
   syncing=action
+  automatic=background
   cancel=false
-  syncError=''
+  deviceError=''
+  if (!device && !background && !['local','cloud'].includes(action)) syncError=''
   let ok=false
   onAccount(false)
   saving=saving.then(async()=>{
@@ -134,10 +181,12 @@ export function syncAction(action:string,fields:object={}) {
         if (!inCloud && useAccount && state.approved && !canSwitch()) await select(false)
         apply(state)
       }
-      syncError=state.fault ?? ''
+      if (device) deviceError=(state.deviceFault===undefined?state.fault:state.deviceFault) ?? ''
+      else syncError=state.fault ?? ''
     }
-    ok=!syncError
+    ok=!(device?deviceError:syncError)
   }).catch(async(error:Error)=>{
+    if (device) {deviceError=error.message;return}
     syncError=error.message
     if (syncError==='browser') {
       cancel=true
@@ -145,7 +194,12 @@ export function syncAction(action:string,fields:object={}) {
     }
   }).finally(()=>{
     syncing=''
-    if (action==='run') delay=ok?15000:Math.min(delay*2,120000)
+    automatic=false
+    if (action==='run') {
+      if (ok) delay=15000
+      else if (syncError==='serverBusy') delay=Math.max(30000,Math.min(delay*2,120000))
+      else delay=delay===15000?4000:Math.min(delay*2,120000)
+    }
     schedule(!ok?delay:!account?.approved?5000:account.pending?700:delay)
     onAccount(false)
   })
@@ -162,9 +216,9 @@ export function edit(change:(next:Profile)=>void, beforeSave?:()=>Promise<boolea
     if (cloud!==inCloud || (cloud && (document.querySelector('dialog[open][data-stale]') ||
         revision!==base)))
       throw Error('stale')
-    const next=profile(prefs)
+    const next=profile(prefs,cloud)
     change(next)
-    const checked=profile(next)
+    const checked=profile(next,cloud)
     if (beforeSave && !await beforeSave()) return
     if (inCloud) {
       const state=await call('save',{generation:account!.generation,data:checked})

@@ -43,6 +43,10 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
         window?.rootViewController?.view.isHidden = false
     }
 
+    func sceneDidBecomeActive(_ scene: UIScene) {
+        (window?.rootViewController as? TerminalController)?.resumeSync()
+    }
+
     func reset() {
         (window?.rootViewController as? TerminalController)?.bridge.reset()
     }
@@ -58,6 +62,12 @@ final class TerminalController: UIViewController, WKNavigationDelegate {
                                         subdirectory: "dist")!
 
     private(set) lazy var bridge = Bridge(entry: entry, host: self)
+    private weak var page: WKWebView?
+
+    func resumeSync() {
+        guard let page, page.url == entry else { return }
+        page.evaluateJavaScript("window.dispatchEvent(new Event('termferryResume'))", completionHandler: nil)
+    }
 
     override func viewDidLoad() {
         super.viewDidLoad()
@@ -66,6 +76,7 @@ final class TerminalController: UIViewController, WKNavigationDelegate {
         configuration.userContentController.addScriptMessageHandler(
             bridge, contentWorld: .page, name: "termferry")
         let web = WKWebView(frame: .zero, configuration: configuration)
+        page = web
         web.navigationDelegate = self
         web.isOpaque = false
         web.allowsLinkPreview = false

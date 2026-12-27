@@ -9,6 +9,8 @@ import android.content.res.Configuration;
 import android.graphics.Bitmap;
 import android.graphics.Insets;
 import android.graphics.Typeface;
+import android.net.ConnectivityManager;
+import android.net.Network;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
@@ -50,6 +52,57 @@ public final class MainActivity extends Activity {
     private WebView web;
     private Bridge bridge;
     private AlertDialog recovery;
+    private ConnectivityManager.NetworkCallback networkCallback;
+
+    // Switching between Wi-Fi and cellular can keep navigator.onLine true.
+    // Wake the same debounced sync scheduler used by the bundled UI. It
+    // decides whether this library is active and whether an edit is in progress.
+    private void notifyResume() {
+        if (web != null && ENTRY.equals(web.getUrl()) && !isDestroyed() && !isFinishing()) {
+            web.evaluateJavascript("window.dispatchEvent(new Event('termferryResume'))", null);
+        }
+    }
+
+    @Override
+    protected void onStart() {
+        super.onStart();
+        ConnectivityManager manager = getSystemService(ConnectivityManager.class);
+        if (manager == null || networkCallback != null) return;
+        ConnectivityManager.NetworkCallback callback = new ConnectivityManager.NetworkCallback() {
+            @Override
+            public void onAvailable(Network network) {
+                runOnUiThread(() -> {
+                    if (networkCallback == this) notifyResume();
+                });
+            }
+        };
+        try {
+            manager.registerDefaultNetworkCallback(callback);
+            networkCallback = callback;
+        } catch (RuntimeException ignored) {
+            // If callbacks are restricted, foreground polling still works.
+        }
+    }
+
+    @Override
+    protected void onStop() {
+        if (networkCallback != null) {
+            ConnectivityManager manager = getSystemService(ConnectivityManager.class);
+            try {
+                if (manager != null) manager.unregisterNetworkCallback(networkCallback);
+            } catch (IllegalArgumentException ignored) {
+                // The network service already removed this registration.
+            }
+            networkCallback = null;
+        }
+        super.onStop();
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        notifyResume();
+    }
 
     @Override
     @SuppressLint("SetJavaScriptEnabled")

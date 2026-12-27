@@ -65,7 +65,7 @@ interface Prompt {
 
 export async function promptLogin({dialog,body,foot,cancel,host,route,fingerprint,start}:Prompt) {
   if (!dialog.open) return
-  const linked=inCloud && eligible(host,fingerprint) && account?.identities?.[host.id]
+  const linked=inCloud && host.username && eligible(host,fingerprint) && account?.identities?.[host.id]
   const canStore=!inCloud && eligible(host,fingerprint) && /^[0-9a-f]{32}$/.test(host.id)
   let stored:StoredKind|null=null
   let unavailable=false

@@ -80,7 +80,7 @@ export function matchHost(h: Host, query: string) {
 
 // Only this allowlist crosses the native persistence boundary. Never serialize
 // a session object, auth form or an unchecked spread from a previous version.
-export function profile(data: unknown): Profile {
+export function profile(data: unknown, account=false): Profile {
   const p = data as Profile
   if (!p || p.version !== 1 || !Array.isArray(p.hosts) || !p.pins || Array.isArray(p.pins) ||
     typeof p.pins !== 'object' || !Number.isInteger(p.font) || p.font < 10 || p.font > 28 ||
@@ -88,7 +88,7 @@ export function profile(data: unknown): Profile {
   const ids = new Set<string>()
   const hosts:Host[] = p.hosts.map(({id, host, port, username, label, group, favorite, jumpId}) => {
     if (!clean(id,64) || !id || ids.has(id) || !clean(host,253) || !Number.isInteger(port) ||
-      !clean(username,128) || !username.trim() || !clean(label,96) || !clean(group,64) ||
+      !clean(username,128) || (!username.trim() && !(account && username==='')) || !clean(label,96) || !clean(group,64) ||
       typeof favorite !== 'boolean') throw Error('host')
     const parsed = parseTarget(endpoint({host,port}))
     if (!parsed || host !== parsed.host || port !== parsed.port) throw Error('endpoint')
