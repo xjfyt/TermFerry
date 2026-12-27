@@ -183,6 +183,21 @@ fn trusted_url(url: &str) -> Result<Url> {
     Ok(parsed)
 }
 
+/// Canonical account boundary for login and mobile server selection.
+pub fn normalize_sync_server(server: &str) -> Result<String> {
+    let value = server.trim();
+    ensure!(
+        !value.contains(|c: char| c.is_whitespace() || c.is_control() || c == '\\'),
+        "Invalid server"
+    );
+    let parsed = trusted_url(value)?;
+    ensure!(
+        parsed.query().is_none() && parsed.fragment().is_none() && parsed.port() != Some(0),
+        "Invalid server URL"
+    );
+    Ok(parsed.as_str().trim_end_matches('/').to_owned())
+}
+
 async fn read_code(stream: &mut TcpStream, state: &str) -> Result<String> {
     let mut req = Vec::new();
     let mut buffer = [0u8; 1024];
@@ -291,12 +306,8 @@ impl Store {
         opener: impl FnOnce(&str) -> Result<()> + Send,
     ) -> Result<()> {
         let _lock = self.0.sync_gate.lock().await;
-        let parsed = trusted_url(server.trim())?;
-        ensure!(
-            parsed.query().is_none() && parsed.fragment().is_none(),
-            "Server URL cannot contain a query or fragment"
-        );
-        let server = parsed.as_str().trim_end_matches('/');
+        let server = normalize_sync_server(server)?;
+        let server = server.as_str();
         let name = name.trim();
         ensure!(
             !name.is_empty() && name.len() <= 100,

@@ -5,7 +5,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 // Pre-fill the editable field only. Binding a vault to a server requires a successful login.
 pub(super) fn sign_in_server(saved: &str) -> &str {
     match saved.trim() {
-        "" => "https://servers.xjfyt.cn",
+        "" => termferry_vault::DEFAULT_SYNC_SERVER,
         server => server,
     }
 }

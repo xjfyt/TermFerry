@@ -1,7 +1,8 @@
-//! One encrypted account per installation, separate from the standalone
+//! One encrypted account per server, separate from the standalone
 //! library. Only the native hosts can supply the key and database path.
 mod projection;
 mod review;
+mod servers;
 
 use std::{
     path::PathBuf,
@@ -51,6 +52,9 @@ pub(super) struct Connection {
 #[serde(tag = "action", rename_all = "camelCase", deny_unknown_fields)]
 enum Action {
     Status,
+    SwitchServer {
+        server: String,
+    },
     Login {
         server: String,
         name: String,
@@ -95,6 +99,7 @@ struct Job {
 struct Account {
     path: PathBuf,
     key: Zeroizing<[u8; 32]>,
+    selected_server: String,
     store: Store,
     job: Option<Job>,
     devices: Vec<Device>,
@@ -126,16 +131,7 @@ pub(super) fn submit(bytes: &[u8]) -> Reply<String> {
         .lock()
         .map_err(|_| "storage")?;
     if account.is_none() {
-        let store = Store::open_mobile(&path, secret.clone()).map_err(|_| "storage")?;
-        *account = Some(Account {
-            path: path.clone(),
-            key: secret.clone(),
-            store,
-            job: None,
-            devices: Vec::new(),
-            fault: None,
-            device_fault: None,
-        });
+        *account = Some(Account::open(path.clone(), secret.clone()).map_err(|_| "storage")?);
     }
     let account = account.as_mut().ok_or("storage")?;
     if account.path != path || account.key != secret {
@@ -228,6 +224,7 @@ impl Account {
         let s = self.store.status();
         match action {
             Action::Status | Action::Cancel => (),
+            Action::SwitchServer { server } => self.switch_server(&server)?,
             Action::Logout => {
                 let _runtime = crate::bridge::runtime()?.enter();
                 self.store.logout().map_err(|_| "storage")?;
@@ -282,6 +279,7 @@ impl Account {
                 {
                     return Err(INVALID);
                 }
+                self.check_login_server(server)?;
                 self.start(action)?;
             }
             Action::Run | Action::Recover { .. } if s.logged_in => self.start(action)?,
@@ -301,7 +299,8 @@ impl Account {
         let s = self.store.status();
         let mut reply = json!({
             "ok":true,"busy":false,"loggedIn":s.logged_in,"approved":s.approved,
-            "server":s.server,"name":s.name,"deviceId":s.device_id,
+            "defaultServer":termferry_vault::DEFAULT_SYNC_SERVER,
+            "server":self.server(&s.server),"name":s.name,"deviceId":s.device_id,
             "managed":s.managed,"delegated":s.delegated,
             "generation":self.store.generation(),"fault":self.fault,"deviceFault":self.device_fault,
         });
@@ -534,6 +533,7 @@ mod tests {
         Account {
             path: PathBuf::new(),
             key: Zeroizing::new([0; 32]),
+            selected_server: String::new(),
             store: Store::ephemeral().unwrap(),
             job: None,
             devices: Vec::new(),

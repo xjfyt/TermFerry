@@ -7,7 +7,7 @@ mod icons;
 mod sync;
 
 use anyhow::{Context, Result, ensure};
-pub use cloud::SyncFailure;
+pub use cloud::{SyncFailure, normalize_sync_server};
 use crypto::{Key, encoded, pairing, public, random};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
@@ -23,6 +23,9 @@ use std::{
 use termferry_model::{Record, RecordData};
 use uuid::Uuid;
 use zeroize::{Zeroize, Zeroizing};
+
+/// Initial value of the editable server field. Never overrides a saved binding.
+pub const DEFAULT_SYNC_SERVER: &str = "https://servers.xjfyt.cn";
 
 #[derive(Clone)]
 pub struct Store(Arc<Inner>);
@@ -212,19 +215,38 @@ impl Store {
     /// The host supplies an app-private database path and its protected,
     /// device-local unlock key. A missing key must never trigger a reset.
     pub fn open_mobile(path: &Path, key: Zeroizing<Key>) -> Result<Self> {
+        Self::mobile_profile(path, key, true)
+    }
+
+    /// Additional mobile profiles have their own encrypted snapshots, device
+    /// identities and account bindings. Never substitute a fresh profile when
+    /// an existing entry in the encrypted server directory cannot be opened.
+    pub fn open_mobile_server(&self, path: &Path, server: &str, create: bool) -> Result<Self> {
+        ensure!(normalize_sync_server(server)? == server, "Invalid server");
+        let purpose = format!("mobile server v1/{server}");
+        let key = Zeroizing::new(crypto::derive(&self.db().key, purpose.as_bytes()));
+        let store = Self::mobile_profile(path, key, create)?;
+        let bound = store.status().server;
+        ensure!(bound.is_empty() || bound == server, "Mismatched server");
+        Ok(store)
+    }
+
+    fn mobile_profile(path: &Path, key: Zeroizing<Key>, create: bool) -> Result<Self> {
         ensure!(path.is_absolute(), "Expected a private database path");
-        Self::open_with(
-            Connection::open(path)?,
-            Some("mobile-v1"),
-            |handle, data| {
-                ensure!(handle.starts_with("mobile-v1:"), "Not a mobile profile");
-                let profile = match data {
-                    Some(bytes) => restore(&key, bytes)?,
-                    None => Profile::fresh(),
-                };
-                Ok((key, profile))
-            },
-        )
+        let sqlite = if create {
+            Connection::open(path)?
+        } else {
+            Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE)?
+        };
+        Self::open_with(sqlite, Some("mobile-v1"), |handle, data| {
+            ensure!(handle.starts_with("mobile-v1:"), "Not a mobile profile");
+            let profile = match data {
+                Some(bytes) => restore(&key, bytes)?,
+                None if create => Profile::fresh(),
+                None => anyhow::bail!("Missing mobile profile"),
+            };
+            Ok((key, profile))
+        })
     }
 
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
