@@ -1,0 +1,11 @@
+.editor-login,.editor-login .login-keys{display:grid;gap:8px;grid-template-columns:minmax(0,1fr);min-width:0}
+.editor-login select{width:100%;max-width:100%;min-width:0;color:var(--ink);text-overflow:ellipsis}
+.editor-login .muted,.editor-login .login-results{font-size:12px;line-height:1.5;color:var(--dim)}
+.editor-login .login-results:empty,.editor-login .login-saved:empty{display:none}
+.editor-login .login-saved{
+  display:flex;align-items:center;flex-wrap:wrap;gap:0 8px;
+  border-top:1px solid var(--line);padding-top:6px
+}
+.editor-login .saved-hint{min-height:40px;font-size:13px;gap:5px;background:none;padding:0;color:var(--accent)}
+.editor-login .forget-login{min-height:44px;padding:0 5px;gap:5px;font-size:13px}
+.editor-login .forget-login svg{width:17px;height:17px}

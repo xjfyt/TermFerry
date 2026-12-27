@@ -91,18 +91,49 @@ export async function promptLogin({dialog,body,foot,cancel,host,route,fingerprin
   const source=el('label','',t('密钥来源','Key source'),select)
   source.hidden=true
   const publicInfo=new Map<string,string>()
+  // A preference is never a sign-in gesture. Preselect a reference only for
+  // the current, trusted local record, and always require a separate tap.
+  const preferred=!inCloud?prefs.hosts.find(row=>sameLogin(row,host))?.options:undefined
+  const keyId=canStore && preferred?.auth==='key'?preferred.keyId:undefined
+  const currentKey=()=>!inCloud && keyId && eligible(host,fingerprint) &&
+    prefs.hosts.some(row=>sameLogin(row,host) && row.options?.auth==='key' && row.options.keyId===keyId)
+  let automatic=!!keyId
+  const pending=new Option(t('正在读取密钥…','Loading key…'),'pending')
+  if (keyId) {
+    pending.disabled=true
+    select.append(pending)
+    select.value=pending.value
+    source.hidden=false
+  }
+  function clearPreferredKey() {
+    if (!automatic) return
+    automatic=false
+    pending.remove()
+    select.value=''
+  }
   let listed=false
   function listKeys() {
     if (listed) return
     listed=true
-    void identities().then(keys=>{
-      if (!dialog.open || !keys.length) return
+    void identities().catch(()=>{
+      listed=false
+      if (dialog.open) toast(t('无法读取本机密钥，可以手动输入。','Cannot list device keys. Enter a key manually.'))
+      return []
+    }).then(keys=>{
+      if (!dialog.open) return
       for (const item of keys) {
         select.append(new Option(item.name+' · '+item.fingerprint.slice(7,15),item.keyId))
         publicInfo.set(item.keyId,item.fingerprint)
       }
-      source.hidden=false
-    }).catch(()=>{listed=false; toast(t('无法读取本机密钥，可以手动输入。','Cannot list device keys. Enter a key manually.'))})
+      if (keys.length) source.hidden=false
+      if (automatic && keyId) {
+        if (currentKey() && publicInfo.has(keyId)) {
+          select.value=keyId
+          pending.remove()
+        } else pending.text=t('原密钥不可用，请重新选择','Key unavailable. Choose another.')
+        update()
+      }
+    })
   }
   const name=field(t('用户名','Username'),host.username,128)
   const password=field(t('输入密码','Enter password'),'',8192,'password')
@@ -134,8 +165,9 @@ export async function promptLogin({dialog,body,foot,cancel,host,route,fingerprin
   let choice:'cloud'|'password'|'key'|'saved'|'interactive'
   function update() {
     const fromList=choice==='key' && !!select.value
+    submit.disabled=fromList && !publicInfo.has(select.value)
     manual.hidden=fromList
-    identityInfo.hidden=!fromList
+    identityInfo.hidden=!fromList || submit.disabled
     identityInfo.textContent=publicInfo.get(select.value) ?? ''
     const visible=canStore && !unavailable && (choice==='password' || (choice==='key' && !fromList)) && name.value.trim()===host.username
     option.hidden=!visible
@@ -156,10 +188,11 @@ export async function promptLogin({dialog,body,foot,cancel,host,route,fingerprin
     else note.textContent=t('仅本次登录。保存主机并信任指纹后，可记住该主机用户名的凭据。',
       'One-time login. To remember credentials, use the saved username and trust the host key.')
   }
-  select.onchange=update
-  name.oninput=update
+  select.onchange=()=>{automatic=false;pending.remove();update()}
+  name.oninput=()=>{clearPreferredKey();update()}
   remember.onchange=update
   function mode(next:typeof choice) {
+    if (next!=='key') clearPreferredKey()
     choice=next
     remember.checked=false
     name.readOnly=choice==='saved' || (choice==='cloud' && !!linked && !cloud.value)
@@ -197,7 +230,10 @@ export async function promptLogin({dialog,body,foot,cancel,host,route,fingerprin
     } else fields.replaceChildren(el('label','',t('密码','Password'),password))
     update()
   }
-  mode(linked || (canUse && identity?.available)?'cloud':stored?'saved':identity?.kind==='interactive'?'interactive':'password')
+  mode(linked || (canUse && identity?.available)?'cloud':
+    preferred?.auth==='key'?'key':preferred?.auth==='interactive'?'interactive':
+    stored && (!preferred?.auth || preferred.auth===stored)?'saved':
+    identity?.kind==='interactive'?'interactive':'password')
   const hidden=el('button')
   hidden.hidden=true
   hidden.type='submit'
@@ -214,6 +250,11 @@ export async function promptLogin({dialog,body,foot,cancel,host,route,fingerprin
     if (choice==='password' && !password.value) return password.focus()
     const target={...host,username}
     if (dialog.dataset.stale) return toast(t('主机资料已更新，请重新连接。','Host details changed. Reconnect from Hosts.'))
+    if (choice==='key' && automatic && (!currentKey() || !sameLogin(target,host) || select.value!==keyId)) {
+      clearPreferredKey()
+      update()
+      return toast(t('主机资料已变化，请重新选择密钥。','Host details changed. Choose the key again.'))
+    }
     if ((choice==='saved' || choice==='cloud') && !eligible(choice==='cloud' && cloud.value?host:target,fingerprint)) {
       mode('password')
       return toast(t('主机资料已变化，请重新输入。','Host details changed. Enter your credentials again.'))
