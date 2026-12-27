@@ -81,7 +81,7 @@ try {
     assert.deepEqual(await page.locator('dialog.editor input').evaluateAll(fields=>fields.map(f=>f.value)),values)
     await tap('.editor .sheet-foot .subtle')
     assert.equal(await page.locator('.host-card .star,.host-card .edit-host').count(),0)
-    await visible('.host-card .host-actions .badge')
+    await visible('.host-card .host-link .badge')
     await check('directory')
     await tap('.host-link')
     await visible('.fingerprint')

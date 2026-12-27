@@ -109,7 +109,7 @@ try {
     assert.match(await groups.filter({hasText:'Zone 0'}).innerText(),/6/)
     assert.match(await hosts.first().innerText(),/Alpha/)
     assert.match(await alpha.innerText(),/2222/)
-    const icons=page.locator('.host-card .host-actions[aria-haspopup=dialog] .badge .glyph')
+    const icons=page.locator('.host-card .host-link .badge .glyph')
     assert.equal(await icons.count(),4)
     const masks=await icons.evaluateAll(glyphs=>glyphs.map(glyph=>getComputedStyle(glyph).maskImage))
     assert.equal(await page.locator('.star,.edit-host,.card-tools').count(),0)
@@ -124,21 +124,33 @@ try {
     assert.match(await alpha.innerText(),/node-0\.example/)
     if (cloud) assert.equal(await alpha.locator('.host-status').innerText(),'同步私钥')
     await resize(320,568)
-    assert.equal(await alpha.locator('button').count(),2)
-    const tile=alpha.locator('.host-actions')
-    const actionRect=await tile.boundingBox()
+    assert.equal(await alpha.locator('button').count(),1)
+    assert.equal(await page.locator('.nav-brand,.nav .mark').count(),0)
+    const tile=alpha.locator('.host-link .badge')
+    const cardRect=await alpha.boundingBox()
     const linkRect=await alpha.locator('.host-link').boundingBox()
-    assert(Math.abs(actionRect.x+actionRect.width-linkRect.x)<1,'Adjacent tap targets')
+    assert.deepEqual(linkRect,cardRect,'The icon and name share the entire card')
     await tile.tap()
-    await visible('.host-options[open]')
-    const edit=t('编辑主机','Edit host')
-    for (const label of ['SFTP',t('端口转发','Port forwarding'),t('浏览器','Browser')]) {
-      assert.equal(await page.locator('.host-options .host-option').filter({hasText:label}).count(),1)
-    }
-    await page.locator('.host-options .host-option').filter({hasText:edit}).tap()
+    await visible('.selection-edit')
+    assert.equal(await page.locator('dialog[open]').count(),0)
+    assert.equal(await alpha.locator('.host-link').getAttribute('aria-pressed'),'true')
+    await tap('.selection-edit')
     assert.equal(await page.locator('.editor input').first().inputValue(),'Alpha')
     await back()
     assert.deepEqual(await page.evaluate(()=>window.fixture.probes),[])
+    await tile.tap()
+    await page.locator('.host-link').filter({hasText:'Bravo'}).tap()
+    assert.equal(await page.locator('.picked').count(),2)
+    for (const [w,h] of [[320,240],[360,300],[390,330],[431,290],[600,310],[780,260],[840,410],[1024,680],[320,568]]) {
+      await resize(w,h)
+      await alpha.scrollIntoViewIfNeeded()
+      const action=await page.locator('.selection-connect').boundingBox()
+      assert(action && action.y>=0 && action.y+action.height<=h,'Sticky controls after resize')
+      assert.equal(await page.locator('.picked').count(),2)
+      assert(!await page.isVisible('.selection-edit'))
+    }
+    await page.keyboard.press('Escape')
+    assert(!await page.isVisible('.host-selection'))
     assert(await alpha.locator('.compact-address').isVisible())
     assert.equal(await alpha.locator('.compact-address').textContent(),'demo@node-0.example:2222')
     await resize(1363,876)
@@ -228,22 +240,22 @@ try {
     await visible('.host-options[open] .host-option:has-text("'+prompt+'")')
     await back()
     // A touch hold may also generate a platform contextmenu and trailing tap.
-    // Keep just one sheet open and never launch an automatic login.
+    // The same card stays in place. No login or popup should follow release.
     const touch=await page.context().newCDPSession(page)
     for (const target of [alpha.locator('.host-link'),tile]) {
       const bounds=await target.boundingBox()
       const point={x:bounds.x+bounds.width/2,y:bounds.y+bounds.height/2}
       await touch.send('Input.dispatchTouchEvent',{type:'touchStart',touchPoints:[point]})
-      await visible('.host-options[open] .host-option:has-text("'+prompt+'")')
+      await visible('.host-selection .selection-edit')
       await touch.send('Input.dispatchTouchEvent',{type:'touchEnd',touchPoints:[]})
-      assert.equal(await page.locator('dialog[open]').count(),1)
-      assert.equal(await page.locator('.host-options[open]').count(),1)
+      assert.equal(await page.locator('dialog[open]').count(),0)
+      assert.equal(await page.locator('.picked').count(),1)
       assert.deepEqual(await page.evaluate(()=>window.fixture.probes),[])
       await back()
     }
     await touch.detach()
-    await alpha.locator('.host-actions .badge').tap()
-    await page.locator('.host-options .host-option').filter({hasText:edit}).tap()
+    await tile.tap()
+    await tap('.selection-edit')
     assert.equal(await page.locator('.editor input').first().inputValue(),'Alpha')
     await back()
     assert.deepEqual(await page.evaluate(()=>window.fixture.probes),[])
@@ -305,6 +317,47 @@ try {
 
       // Returning to a connected group member must reuse the live terminal.
       await search('node-5.example')
+      await resize(420,720)
+      const finger=await page.context().newCDPSession(page)
+      const edge=await hosts.first().locator('.badge').boundingBox()
+      const press=(type,...touchPoints)=>finger.send('Input.dispatchTouchEvent',{type,touchPoints})
+      await press('touchStart',{x:edge.x+1,y:edge.y+edge.height/2})
+      await page.waitForTimeout(120)
+      await press('touchEnd')
+      await visible('.host-card.picked')
+      // Replacing an unrelated row must not implicitly leave selection.
+      await page.evaluate(()=>{
+        const a=window.fixture.account
+        a.data.hosts[1].label='Bravo revised'
+        a.generation++
+        window.dispatchEvent(new Event('termferryResume'))
+      })
+      await page.waitForTimeout(800)
+      assert.equal(await page.locator('.host-card.picked').count(),1)
+      await tap('.selection-move')
+      await visible('.batch-move')
+      await back()
+      await page.evaluate(()=>{
+        const a=window.fixture.account
+        a.data.hosts[5].label='Node 5 revised'
+        a.generation++
+        window.dispatchEvent(new Event('termferryResume'))
+      })
+      await visible('.host-link:has-text("Node 5 revised")')
+      assert.equal(await page.locator('.host-card.picked').count(),0)
+      await hosts.first().tap()
+      await visible('.host-card.picked')
+      await back()
+      const rect=await hosts.first().boundingBox()
+      const point={x:rect.x+120,y:rect.y+rect.height/2}
+      await press('touchStart',point)
+      await press('touchMove',{...point,x:point.x+12})
+      await page.waitForTimeout(550)
+      await press('touchEnd')
+      await finger.detach()
+      assert.equal(await page.evaluate(()=>window.fixture.connections),0)
+      assert.deepEqual(await activity(),before)
+      await resize(1363,876)
       const glyph=await icons.first().evaluate(el=>getComputedStyle(el).maskImage)
       await hosts.first().tap()
       await visible('.term-head .tab-marker.live')
@@ -349,8 +402,12 @@ try {
       const calls=await activity()
       for (const [name,dialog] of [['SFTP','.files'],['端口转发','.tunnels'],['浏览器','.browser-sheet']]) {
         await tap('.tab-home')
-        await node(6).locator('.host-actions').tap()
-        await tap('.host-shortcuts .host-option:has-text("'+name+'")')
+        await node(6).locator('.badge').tap()
+        if (name==='SFTP') await tap('.selection-files')
+        else {
+          await tap('.selection-more')
+          await tap(name==='浏览器'?'.selection-browser':'.selection-forwards')
+        }
         await visible(dialog+'[open]')
         await back()
         assert.equal(await page.evaluate(()=>window.fixture.connections),2)
@@ -360,8 +417,9 @@ try {
       // Picking another tool explicitly replaces a background request.
       await tap('.tab-home')
       await page.evaluate(()=>{window.fixture.paused=true})
-      await node(7).locator('.host-actions').tap()
-      await tap('.host-shortcuts .host-option:has-text("浏览器")')
+      await node(7).locator('.badge').tap()
+      await tap('.selection-more')
+      await tap('.selection-browser')
       await page.waitForFunction(()=>window.fixture.connections===3)
       await tap('.tab-home')
       await page.evaluate(()=>{window.fixture.paused=false})
