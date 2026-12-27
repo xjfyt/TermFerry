@@ -7,6 +7,7 @@ mod icons;
 mod sync;
 
 use anyhow::{Context, Result, ensure};
+pub use cloud::SyncFailure;
 use crypto::{Key, encoded, pairing, public, random};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
@@ -294,7 +295,12 @@ impl Store {
         icons::backfill(&mut profile);
         let builder = reqwest::Client::builder();
         #[cfg(any(target_os = "android", target_os = "ios"))]
-        let builder = builder.no_proxy();
+        // Keep connections within a paged sync, but expire idle sockets
+        // before the next foreground poll or a return from suspension.
+        let builder = builder
+            .no_proxy()
+            .pool_idle_timeout(Duration::from_secs(8))
+            .connect_timeout(Duration::from_secs(6));
         let http = builder
             .timeout(Duration::from_secs(20))
             .redirect(reqwest::redirect::Policy::none())

@@ -302,7 +302,7 @@ fn migrate_conflicts(p: &mut Profile) -> Result<()> {
 fn merge(p: &mut Profile, change: &Change, key: &Key, rebuild: bool) -> Result<()> {
     let m = &change.mutation;
     let id = &m.record_id;
-    let remote = m.read(&p.vault, key)?;
+    let remote = m.read(&p.vault, key).context(SyncFailure::Records)?;
     let item = p.items.entry(id.clone()).or_default();
     if !rebuild && change.revision <= item.revision {
         if change.revision == item.revision && legacy_pin(item) {
@@ -586,7 +586,7 @@ impl Store {
                 return Ok(());
             }
         }
-        anyhow::bail!("Concurrent changes. Sync will retry.")
+        anyhow::bail!(SyncFailure::Concurrent)
     }
 
     async fn pull(
@@ -748,7 +748,11 @@ impl Store {
                         .as_ref()
                         .is_some_and(|f| f.operation_id == m.operation_id)
                 {
-                    acknowledge(item, rev, &m.read(&p.vault, key)?);
+                    acknowledge(
+                        item,
+                        rev,
+                        &m.read(&p.vault, key).context(SyncFailure::Records)?,
+                    );
                     // Only skip our echo if there is no gap for another
                     // computer's intervening revision.
                     if p.cursor.checked_add(1) == Some(rev) {

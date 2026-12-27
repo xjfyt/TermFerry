@@ -11,6 +11,93 @@ use tokio::{
 };
 use url::Url;
 
+/// A URL-free classification for hosts that cannot display raw HTTP errors.
+/// Only a transport interruption can warrant an immediate sync retry.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SyncFailure {
+    Transport,
+    Timeout,
+    Tls,
+    Unauthorized,
+    RateLimited,
+    Server,
+    Response,
+    Storage,
+    Records,
+    Concurrent,
+}
+
+impl SyncFailure {
+    fn from_status(status: StatusCode) -> Self {
+        match status {
+            StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN => Self::Unauthorized,
+            StatusCode::TOO_MANY_REQUESTS => Self::RateLimited,
+            _ if status.is_server_error() => Self::Server,
+            _ => Self::Response,
+        }
+    }
+
+    pub fn classify(error: &anyhow::Error) -> Option<Self> {
+        if let Some(explicit) = error.downcast_ref::<Self>() {
+            return Some(*explicit);
+        }
+        if error.is::<rusqlite::Error>() {
+            return Some(Self::Storage);
+        }
+        // Message strings can contain addresses or be replaced by anyhow
+        // context. Use reqwest's typed causes even for nested failures.
+        let http = error.downcast_ref::<reqwest::Error>()?;
+        if let Some(status) = http.status() {
+            return Some(Self::from_status(status));
+        }
+        if http.is_timeout() {
+            return Some(Self::Timeout);
+        }
+        // tokio-rustls marks rejected handshakes as InvalidData. The HTTP
+        // connector can nest that io::Error inside another one.
+        if http.is_connect()
+            && http.url().is_some_and(|url| url.scheme() == "https")
+            && error.chain().any(|source| {
+                let mut inner = source.downcast_ref::<std::io::Error>();
+                while let Some(io) = inner {
+                    if io.kind() == std::io::ErrorKind::InvalidData {
+                        return true;
+                    }
+                    inner = io.get_ref().and_then(|e| e.downcast_ref());
+                }
+                false
+            })
+        {
+            return Some(Self::Tls);
+        }
+        // reqwest also labels truncated response bodies as decode errors.
+        // Our response decoders all read JSON. A complete but invalid JSON
+        // document should surface as a bad response, never be retried here.
+        let truncated = http.is_decode() && !error.chain().any(|e| e.is::<serde_json::Error>());
+        if http.is_connect() || http.is_request() || http.is_body() || truncated {
+            return Some(Self::Transport);
+        }
+        Some(Self::Response)
+    }
+}
+
+impl std::fmt::Display for SyncFailure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Transport => "Sync connection interrupted",
+            Self::Timeout => "Sync request timed out",
+            Self::Tls => "Secure connection failed",
+            Self::Unauthorized => "Session expired or revoked",
+            Self::RateLimited => "Too many sync requests",
+            Self::Server => "Sync server unavailable",
+            Self::Response => "Invalid sync response",
+            Self::Storage => "Cannot access local vault",
+            Self::Records => "Cannot read encrypted sync record",
+            Self::Concurrent => "Concurrent changes. Sync will retry.",
+        })
+    }
+}
+
 #[derive(Deserialize)]
 struct Start {
     url: String,
@@ -70,12 +157,15 @@ impl Auth {
 pub(crate) async fn send(request: RequestBuilder) -> Result<Response> {
     let response = request.send().await.context("Cannot reach sync server")?;
     let status = response.status();
-    match status {
-        StatusCode::UNAUTHORIZED => bail!("Session expired. Sign in again."),
-        StatusCode::FORBIDDEN => bail!("Device or account is not authorized."),
-        _ if !status.is_success() => bail!("TermFerry API returned {status}"),
-        _ => Ok(response),
+    if status.is_success() {
+        return Ok(response);
     }
+    let message = match status {
+        StatusCode::UNAUTHORIZED => "Session expired. Sign in again.".to_owned(),
+        StatusCode::FORBIDDEN => "Device or account is not authorized.".to_owned(),
+        _ => format!("TermFerry API returned {status}"),
+    };
+    Err(anyhow::Error::msg(SyncFailure::from_status(status)).context(message))
 }
 
 fn trusted_url(url: &str) -> Result<Url> {
@@ -334,7 +424,7 @@ impl Store {
                 p.token.zeroize();
                 Ok(())
             })?;
-            bail!("Session expired or revoked");
+            bail!(SyncFailure::Unauthorized);
         }
         let d: RemoteDevice = res.error_for_status()?.json().await?;
         let needs_key = {
@@ -370,8 +460,9 @@ impl Store {
                     &d.envelope
                 }
                 .as_deref()
-                .context("Missing device key envelope")?;
-                let received = Zeroizing::new(unseal(&p.private, envelope)?);
+                .context(SyncFailure::Records)?;
+                let received =
+                    Zeroizing::new(unseal(&p.private, envelope).context(SyncFailure::Records)?);
                 ensure!(
                     p.master.is_none() || !d.delegated,
                     "Unexpected device downgrade"
@@ -529,6 +620,60 @@ impl Store {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn sync_diagnostics_distinguish_broken_connections_from_rejected_responses() -> Result<()>
+    {
+        let http = reqwest::Client::builder()
+            .no_proxy()
+            .timeout(Duration::from_secs(4))
+            .build()?;
+        for (scheme, status, length, expected) in [
+            ("http", 0, 0, SyncFailure::Transport),
+            ("https", 200, 4, SyncFailure::Tls),
+            ("http", 200, 4, SyncFailure::Response),
+            ("http", 200, 16, SyncFailure::Transport),
+            ("http", 401, 4, SyncFailure::Unauthorized),
+            ("http", 403, 4, SyncFailure::Unauthorized),
+            ("http", 429, 4, SyncFailure::RateLimited),
+            ("http", 503, 4, SyncFailure::Server),
+        ] {
+            let listener = TcpListener::bind(("127.0.0.1", 0)).await?;
+            let address = listener.local_addr()?;
+            let serve = async {
+                let (mut connection, _) = listener.accept().await?;
+                let mut input = [0; 4096];
+                assert!(connection.read(&mut input).await? > 0);
+                if status != 0 {
+                    // Plain text in place of a TLS handshake or a JSON body.
+                    let response = format!(
+                        "HTTP/1.1 {status} Test\r\nContent-Length: {length}\r\nConnection: close\r\n\r\nhtml"
+                    );
+                    connection.write_all(response.as_bytes()).await?;
+                    connection.shutdown().await?;
+                    let _ = connection.read_to_end(&mut Vec::new()).await;
+                }
+                Ok::<_, anyhow::Error>(())
+            };
+            let client = async {
+                let response = send(http.get(format!("{scheme}://{address}/sample"))).await?;
+                Ok::<_, anyhow::Error>(response.json::<serde_json::Value>().await?)
+            };
+            let (server, result) = timeout(Duration::from_secs(5), async {
+                tokio::join!(serve, client)
+            })
+            .await?;
+            server?;
+            let error = result.unwrap_err().context("Sync pull failed");
+            assert_eq!(
+                SyncFailure::classify(&error),
+                Some(expected),
+                "{scheme} {status}"
+            );
+        }
+        Ok(())
+    }
+
     #[test]
     fn device_metadata_is_optional_for_older_servers() {
         let mut value = serde_json::json!({
