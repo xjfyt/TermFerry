@@ -69,8 +69,20 @@ final class TerminalController: UIViewController, WKNavigationDelegate {
         page.evaluateJavaScript("window.dispatchEvent(new Event('termferryResume'))", completionHandler: nil)
     }
 
+    @objc private func keyboardDidHide(_ notification: Notification) {
+        // Notifications are process-wide. Ignore inactive iPad windows and
+        // keyboard changes in another application.
+        guard let page, page.url == entry, let window = page.window, window.isKeyWindow,
+              window.windowScene?.activationState == .foregroundActive,
+              notification.userInfo?[UIResponder.keyboardIsLocalUserInfoKey] as? Bool != false
+        else { return }
+        page.evaluateJavaScript("window.dispatchEvent(new Event('termferryImeHidden'))", completionHandler: nil)
+    }
+
     override func viewDidLoad() {
         super.viewDidLoad()
+        NotificationCenter.default.addObserver(self, selector: #selector(keyboardDidHide(_:)),
+                                               name: UIResponder.keyboardDidHideNotification, object: nil)
         let configuration = WKWebViewConfiguration()
         configuration.websiteDataStore = .nonPersistent()
         configuration.userContentController.addScriptMessageHandler(

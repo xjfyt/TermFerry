@@ -1,5 +1,6 @@
 package io.termferry.mobile;
 
+import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
 
@@ -11,6 +12,7 @@ import java.security.GeneralSecurityException;
 import java.security.SecureRandom;
 import java.util.Arrays;
 import java.util.Base64;
+import java.util.Set;
 import java.util.function.BiConsumer;
 import java.util.function.Consumer;
 import java.util.function.UnaryOperator;
@@ -23,6 +25,9 @@ final class SyncVault {
     private static final String SLOT = "local";
     private static final String DATABASE = "sync.sqlite3";
     private static final int MAX_BYTES = 1024 * 1024;
+    private static final Set<String> IDENTITY_FIELDS = Set.of("id", "label", "username", "kind",
+        "available", "reason", "hostIds", "fingerprint", "publicKey");
+    private static final Set<String> HOST_FIELDS = Set.of("host", "port", "fingerprint", "conflict");
 
     private final File directory;
     private final CredentialVault.Records files;
@@ -80,6 +85,31 @@ final class SyncVault {
         return message.has("key") || message.has("path") || message.has("request");
     }
 
+    private static boolean strings(Object list) {
+        if (!(list instanceof JSONArray items)) return false;
+        for (int i = 0; i < items.length(); i++) if (!(items.opt(i) instanceof String)) return false;
+        return true;
+    }
+
+    // Do not pass raw vault records to the page, even on a schema mismatch.
+    private static boolean publicRows(Object value, Set<String> fields) {
+        if (value == null) return true;
+        if (!(value instanceof JSONArray rows)) return false;
+        for (int i = 0; i < rows.length(); i++) {
+            if (!(rows.opt(i) instanceof JSONObject row)) return false;
+            for (var keys = row.keys(); keys.hasNext();) {
+                String key = keys.next();
+                if (!fields.contains(key)) return false;
+                Object field = row.opt(key);
+                if (key.equals("hostIds") ? !strings(field)
+                        : field instanceof JSONObject || field instanceof JSONArray) return false;
+            }
+        }
+        return true;
+    }
+
+    // Rust owns the action schema, including explicit identity selection,
+    // trust edits and the nullable identity binding on save.
     String request(JSONObject message) {
         if (!"sync".equals(message.opt("op")) || reserved(message)
                 || !(message.opt("action") instanceof String action) || action.isEmpty()) return INVALID;
@@ -91,7 +121,9 @@ final class SyncVault {
             JSONObject response = new JSONObject(rust.apply(envelope.toString()));
             Object url = response.remove("openUrl");
             Object code = response.remove("recoveryCode");
-            if (reserved(response) || !(response.opt("ok") instanceof Boolean ok)) return INVALID;
+            if (reserved(response) || !(response.opt("ok") instanceof Boolean ok)
+                    || !publicRows(response.opt("identityList"), IDENTITY_FIELDS)
+                    || !publicRows(response.opt("knownHosts"), HOST_FIELDS)) return INVALID;
             if (ok && action.equals("recovery")) {
                 if (!(code instanceof String text) || !text.matches("TF1-[A-Za-z0-9_-]{43}")) return INVALID;
                 recovery.accept(text, "zh".equals(message.opt("language")));

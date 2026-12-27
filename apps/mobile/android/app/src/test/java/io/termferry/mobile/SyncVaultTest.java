@@ -119,4 +119,51 @@ public class SyncVaultTest {
         assertFalse(request(command("recovery")).has("recoveryCode"));
         assertNull(shown);
     }
+
+    @Test public void identitySelectionAndTrustChangesReachTheAccountVault() throws JSONException {
+        String host = "a".repeat(32), identity = "b".repeat(32);
+        String fingerprint = "SHA256:" + "a".repeat(43);
+        for (String action : new String[]{"trust", "forgetPin", "connect"}) {
+            JSONObject message = command(action).put("generation", 17).put("host", "demo.example")
+                .put("port", 2222).put("fingerprint", fingerprint);
+            if (action.equals("connect"))
+                message.put("identityId", identity).put("hostId", host).put("username", "demo")
+                    .put("id", "session").put("rows", 24).put("cols", 80);
+            assertTrue(request(message).getBoolean("ok"));
+            assertEquals(message.toString(), envelope.getJSONObject("request").toString());
+        }
+        for (Object choice : new Object[]{identity, JSONObject.NULL}) {
+            JSONObject binding = new JSONObject().put("hostId", host).put("identityId", choice);
+            assertTrue(request(command("save").put("generation", 18).put("data", new JSONObject())
+                .put("binding", binding)).getBoolean("ok"));
+            JSONObject sent = envelope.getJSONObject("request").getJSONObject("binding");
+            assertEquals(host, sent.getString("hostId"));
+            assertEquals(choice, sent.get("identityId"));
+        }
+        reply = new JSONObject().put("ok", true).put("openUrl", "https://auth.example/").toString();
+        assertEquals("browser", request(command("trust")).getString("error"));
+        assertNull(opened);
+    }
+
+    @Test public void onlyPublicAccountIdentityAndTrustMetadataCanLeaveNativeCode() throws JSONException {
+        JSONObject status = command("status");
+        reply = """
+            {"ok":true,"identityList":[{"id":"demo","label":"Test","username":"demo","kind":"key",
+             "hostIds":["node"],"available":true,"publicKey":"ssh-ed25519 demo","fingerprint":"example"}],
+             "knownHosts":[{"host":"demo.example","port":22,"conflict":false,"fingerprint":"example"}],
+             "accountPins":{"demo.example:22":"example"},"pinConflicts":[]}
+            """;
+        JSONObject view = request(status);
+        assertEquals("ssh-ed25519 demo", view.getJSONArray("identityList").getJSONObject(0).getString("publicKey"));
+        assertFalse(view.getJSONArray("knownHosts").getJSONObject(0).getBoolean("conflict"));
+        assertEquals("example", view.getJSONObject("accountPins").getString("demo.example:22"));
+        assertEquals(0, view.getJSONArray("pinConflicts").length());
+        for (String unsafe : new String[]{"\"identityList\":[{\"privateKey\":\"hidden\"}]",
+                "\"identityList\":[{\"hostIds\":[{\"password\":\"hidden\"}]}]",
+                "\"identityList\":[{\"label\":{\"key\":\"hidden\"}}]",
+                "\"knownHosts\":[{\"passphrase\":\"hidden\"}]"}) {
+            reply = "{\"ok\":true," + unsafe + "}";
+            assertEquals("invalid", request(status).getString("error"));
+        }
+    }
 }

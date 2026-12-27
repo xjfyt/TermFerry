@@ -15,6 +15,9 @@ enum SyncVault {
     static let browserError = #"{"ok":false,"error":"browser"}"#
     private static let invalid = Reply(text: #"{"ok":false,"error":"invalid"}"#)
     private static let storage = Reply(text: #"{"ok":false,"error":"storage"}"#)
+    private static let identityFields: Set<String> = ["id", "label", "username", "kind", "available",
+                                                       "reason", "hostIds", "fingerprint", "publicKey"]
+    private static let hostFields: Set<String> = ["host", "port", "fingerprint", "conflict"]
 
     private static func deviceKey(database: URL, store: VaultStorage) -> Data? {
         var query: VaultStorage.Query = [
@@ -61,6 +64,20 @@ enum SyncVault {
         return parts.url
     }
 
+    // Never pass raw vault records to WebKit, including on a schema mismatch.
+    private static func publicRows(_ value: Any?, fields: Set<String>) -> Bool {
+        guard let value else { return true }
+        guard let rows = value as? [VaultStorage.Query] else { return false }
+        return rows.allSatisfy { row in
+            row.allSatisfy { key, field in
+                guard fields.contains(key) else { return false }
+                if key == "hostIds" { return field is [String] }
+                return field is String || field is NSNumber || field is NSNull
+            }
+        }
+    }
+
+    // Rust owns the action schema, including trust edits and identity bindings.
     static func handle(_ request: VaultStorage.Query, database: URL, rust: (String) -> String,
                        store: VaultStorage = .device) -> Reply {
         guard request["op"] as? String == "sync", let action = request["action"] as? String,
@@ -75,7 +92,9 @@ enum SyncVault {
         let open = reply.removeValue(forKey: "openUrl")
         let code = reply.removeValue(forKey: "recoveryCode")
         let busy = reply["busy"] as? Bool
-        guard reply["key"] == nil, reply["path"] == nil, reply["request"] == nil else { return invalid }
+        guard reply["key"] == nil, reply["path"] == nil, reply["request"] == nil,
+              publicRows(reply["identityList"], fields: identityFields),
+              publicRows(reply["knownHosts"], fields: hostFields) else { return invalid }
         if action == "recovery" && ok {
             guard let code = code as? String, code.hasPrefix("TF1-"), code.utf8.count == 47 else { return invalid }
             return Reply(text: #"{"ok":true}"#, busy: busy, recoveryCode: code,
@@ -84,7 +103,8 @@ enum SyncVault {
         guard let data = try? JSONSerialization.data(withJSONObject: reply) else { return invalid }
         var result = Reply(text: String(decoding: data, as: UTF8.self), busy: busy)
         if ok, let open, !(open is NSNull) {
-            guard let text = open as? String, let url = loginURL(text) else { return Reply(text: browserError) }
+            guard action == "status", let text = open as? String, let url = loginURL(text)
+            else { return Reply(text: browserError) }
             result.openURL = url
         }
         return result

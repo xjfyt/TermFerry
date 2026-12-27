@@ -53,14 +53,19 @@ public final class MainActivity extends Activity {
     private Bridge bridge;
     private AlertDialog recovery;
     private ConnectivityManager.NetworkCallback networkCallback;
+    private boolean imeVisible;
+
+    private void dispatchEvent(String name) {
+        if (web != null && ENTRY.equals(web.getUrl()) && !isDestroyed() && !isFinishing()) {
+            web.evaluateJavascript("window.dispatchEvent(new Event('" + name + "'))", null);
+        }
+    }
 
     // Switching between Wi-Fi and cellular can keep navigator.onLine true.
     // Wake the same debounced sync scheduler used by the bundled UI. It
     // decides whether this library is active and whether an edit is in progress.
     private void notifyResume() {
-        if (web != null && ENTRY.equals(web.getUrl()) && !isDestroyed() && !isFinishing()) {
-            web.evaluateJavascript("window.dispatchEvent(new Event('termferryResume'))", null);
-        }
+        dispatchEvent("termferryResume");
     }
 
     @Override
@@ -115,6 +120,11 @@ public final class MainActivity extends Activity {
                 | WindowInsets.Type.ime();
             Insets edges = insets.getInsets(types);
             root.setPadding(edges.left, edges.top, edges.right, edges.bottom);
+            // Back can hide the IME without blurring xterm's textarea. Do not
+            // mistake a freeform window resize or floating keyboard for a hide.
+            boolean visible = insets.isVisible(WindowInsets.Type.ime());
+            if (imeVisible && !visible) dispatchEvent("termferryImeHidden");
+            imeVisible = visible;
             // The WebView already fits the unobscured rectangle, including in freeform windows.
             return new WindowInsets.Builder(insets).setInsets(types, Insets.NONE).build();
         });

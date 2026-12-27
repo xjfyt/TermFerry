@@ -43,7 +43,7 @@ enum SyncVaultTests {
                 precondition(envelope.count == 3 && envelope["path"] as? String == db.path)
                 precondition(envelope["key"] as? String == key?.base64EncodedString() && key?.count == 32)
                 let command = envelope["request"] as! Query
-                precondition(command["action"] as? String == request["action"] as? String)
+                precondition(NSDictionary(dictionary: command).isEqual(to: request))
                 return String(decoding: try! JSONSerialization.data(withJSONObject: reply), as: UTF8.self)
             }, store: memory)
             let body = object(result.text)
@@ -84,6 +84,40 @@ enum SyncVaultTests {
         precondition(failure.openURL == nil && failure.recoveryCode == nil && failure.text.contains("vault"))
         precondition(send(["ok": true], ["action": "connect"]).busy == nil)
         precondition(send(["ok": true, "key": "fixture"]).text.contains("invalid"))
+
+        let host = String(repeating: "a", count: 32)
+        let identity = String(repeating: "b", count: 32)
+        let fingerprint = "SHA256:" + String(repeating: "a", count: 43)
+        for action in ["trust", "forgetPin", "connect"] {
+            var fields: Query = ["action": action, "generation": 17, "host": "demo.example",
+                                 "port": 2222, "fingerprint": fingerprint]
+            if action == "connect" {
+                fields.merge(["hostId": host, "identityId": identity, "id": "session",
+                              "username": "demo", "cols": 80, "rows": 24]) { _, v in v }
+            }
+            precondition(send(idle, fields).busy == false)
+        }
+        for choice in [identity, NSNull()] as [Any] {
+            let fields: Query = ["action": "save", "generation": 18, "data": ["hosts": []],
+                                 "binding": ["hostId": host, "identityId": choice]]
+            precondition(send(idle, fields).busy == false)
+        }
+        let unexpected = send(["ok": true, "openUrl": link], ["action": "trust"])
+        precondition(unexpected.openURL == nil && unexpected.text == SyncVault.browserError)
+        let account: Query = [
+            "ok": true,
+            "identityList": [["id": identity, "label": "Test", "username": "demo", "kind": "key",
+                              "hostIds": [host], "available": true, "publicKey": "ssh-ed25519 demo",
+                              "fingerprint": fingerprint]],
+            "knownHosts": [["host": "demo.example", "port": 22, "conflict": false, "fingerprint": fingerprint]],
+            "accountPins": ["demo.example:22": fingerprint], "pinConflicts": []
+        ]
+        precondition(NSDictionary(dictionary: object(send(account).text)).isEqual(to: account))
+        for row: Query in [["privateKey": "hidden"], ["hostIds": [["password": "hidden"]]],
+                           ["label": ["key": "hidden"]]] {
+            precondition(send(["ok": true, "identityList": [row]]).text.contains("invalid"))
+        }
+        precondition(send(["ok": true, "knownHosts": [["passphrase": "hidden"]]]).text.contains("invalid"))
         precondition(key == original && adds == 1)
         let before = calls
         key = Data(count: 31)
