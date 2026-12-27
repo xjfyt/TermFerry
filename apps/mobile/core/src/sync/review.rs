@@ -12,7 +12,9 @@ fn summary(record: Option<&Record>) -> Value {
         RecordData::Host(h) => ("host", h.display_name()),
         RecordData::Group(g) => ("group", g.label.as_str()),
         RecordData::Snippet(s) => ("snippet", s.label.as_str()),
-        RecordData::KnownHost(_) => ("pin", ""),
+        RecordData::KnownHost(pin) => {
+            return json!({"kind":"pin","label":super::projection::pin_label(pin).unwrap_or_default()});
+        }
         RecordData::Identity(_) => ("identity", ""),
         RecordData::Forward(_) => ("forward", ""),
         _ => ("other", ""),

@@ -1,6 +1,27 @@
 use super::*;
 use serde_json::{Value, json};
-use termferry_model::{Forward, Group, KnownHost, Record, Snippet};
+use termferry_model::{AuthKind, Forward, Group, KnownHost, Record, Snippet};
+
+fn save(store: &Store, profile: Profile) -> Result<()> {
+    super::save(store, profile, None)
+}
+
+fn credential(
+    store: &Store,
+    id: &str,
+    target: &str,
+    port: u16,
+    username: &str,
+    fp: &str,
+) -> Result<Identity> {
+    super::credential(
+        store,
+        &serde_json::from_value(json!({
+            "id":"terminal","hostId":id,"host":target,"port":port,"username":username,
+            "fingerprint":fp,"rows":22,"cols":80
+        }))?,
+    )
+}
 
 fn host(name: &str) -> Host {
     Host {
@@ -15,7 +36,7 @@ fn fingerprint() -> String {
 }
 
 #[test]
-fn linked_credentials_require_an_exact_direct_binding_and_a_device_pin() -> Result<()> {
+fn linked_credentials_require_an_exact_direct_binding_and_a_valid_pin() -> Result<()> {
     let store = Store::ephemeral()?;
     let identity = Record::new(Data::Identity(Identity {
         username: "demo".into(),
@@ -43,10 +64,12 @@ fn linked_credentials_require_an_exact_direct_binding_and_a_device_pin() -> Resu
     assert_eq!(state.host_meta[&id].tags, ["visible-tag"]);
     assert!(!serde_json::to_string(&state)?.contains("fixture-"));
     assert!(state.data.pins.is_empty());
+    assert_eq!(state.trust.account_pins["demo.example:22"], fingerprint());
     let login = || credential(&store, &id, "demo.example", 22, "demo", &fingerprint());
-    assert!(login().is_err());
+    let auth = login()?;
+    assert_eq!(auth.password, "fixture-password");
+    assert!(auth.private_key.is_empty() && auth.passphrase.is_empty());
     let mut next = state.data;
-    next.pins.insert("demo.example:22".into(), fingerprint());
     next.hosts[0].label = "Alias".into();
     next.hosts[0].favorite = true;
     next.resume.push(id.clone());
@@ -179,9 +202,11 @@ fn prompt_only_hosts_are_visible_but_cannot_unlock_credentials() -> Result<()> {
     );
     assert!(state.identities.is_empty());
     assert!(!serde_json::to_string(&state)?.contains("must-remain-private"));
-    let mut next = state.data;
-    next.pins.insert("jump.example:22".into(), fingerprint());
-    save(&store, next)?;
+    store.trust_host(KnownHost {
+        host: "jump.example".into(),
+        port: 22,
+        fingerprint: fingerprint(),
+    })?;
     for username in ["", "demo"] {
         assert!(credential(&store, &id, "jump.example", 22, username, &fingerprint()).is_err());
     }
@@ -228,7 +253,7 @@ fn clearing_username_removes_identity_and_startup_links() -> Result<()> {
 }
 
 #[test]
-fn account_keys_only_apply_to_the_linked_user_on_direct_hosts() -> Result<()> {
+fn account_keys_follow_the_effective_desktop_username_on_direct_hosts() -> Result<()> {
     let store = Store::ephemeral()?;
     let key = Record::new(Data::Identity(Identity {
         kind: AuthKind::Key,
@@ -240,7 +265,7 @@ fn account_keys_only_apply_to_the_linked_user_on_direct_hosts() -> Result<()> {
         identity_id: Some(key.id.clone()),
         ..host("direct.example")
     }));
-    let wrong_user = Record::new(Data::Host(Host {
+    let override_user = Record::new(Data::Host(Host {
         identity_id: Some(key.id.clone()),
         username: "other".into(),
         ..host("other.example")
@@ -251,11 +276,41 @@ fn account_keys_only_apply_to_the_linked_user_on_direct_hosts() -> Result<()> {
         ..host("private.example")
     }));
     let id = mobile_id(&direct.id).unwrap();
-    store.put_many(&[key, direct, wrong_user, target])?;
+    let override_id = mobile_id(&override_user.id).unwrap();
+    store.put_many(&[key, direct, override_user, target])?;
+    store.trust_host(KnownHost {
+        host: "other.example".into(),
+        port: 22,
+        fingerprint: fingerprint(),
+    })?;
     let state = snapshot(&store)?;
     assert_eq!(state.data.hosts.len(), 3);
-    assert_eq!(state.identities.len(), 1);
+    assert_eq!(state.identities.len(), 2);
     assert_eq!(state.identities[&id], "key");
+    assert_eq!(state.identities[&override_id], "key");
+    assert_eq!(
+        credential(
+            &store,
+            &override_id,
+            "other.example",
+            22,
+            "other",
+            &fingerprint()
+        )?
+        .private_key,
+        "fixture-key"
+    );
+    assert!(
+        credential(
+            &store,
+            &override_id,
+            "other.example",
+            22,
+            "demo",
+            &fingerprint()
+        )
+        .is_err()
+    );
     assert!(!serde_json::to_string(&state)?.contains("fixture-key"));
     Ok(())
 }
@@ -491,10 +546,14 @@ fn remote_changes_to_a_jump_invalidate_downstream_pins_and_recents() -> Result<(
     }));
     store.put_many(&[jump.clone(), target.clone()])?;
     let id = mobile_id(&jump.id).unwrap();
+    let mut legacy = Device::default();
+    legacy
+        .pins
+        .insert("private.example:22".into(), fingerprint());
+    store.set_preference(PREF, &serde_json::to_string(&legacy)?)?;
     let mut next = snapshot(&store)?.data;
     let key = format!("via/{id}/private.example:22");
     next.pins.insert(key.clone(), fingerprint());
-    next.pins.insert("private.example:22".into(), fingerprint());
     next.resume.push(mobile_id(&target.id).unwrap());
     save(&store, next)?;
     let state = snapshot(&store)?.data;
@@ -565,5 +624,179 @@ fn malformed_routes_and_commands_are_rejected_before_writing() -> Result<()> {
         command: "echo \u{202e}text".into(),
     });
     assert!(save(&store, profile).is_err());
+    Ok(())
+}
+
+#[test]
+fn account_pin_migration_retires_only_duplicates_and_blocks_disagreement() -> Result<()> {
+    let store = Store::ephemeral()?;
+    let old = format!("SHA256:{}", "A".repeat(43));
+    let other = format!("SHA256:B{}", "A".repeat(42));
+    let mut legacy = Device::default();
+    let at = "demo.example:22";
+    let other_port = "demo.example:2222";
+    legacy.pins.insert(at.into(), old.clone());
+    legacy.pins.insert(other_port.into(), old.clone());
+    legacy.pins.insert("device.example:22".into(), old.clone());
+    store.set_preference(PREF, &serde_json::to_string(&legacy)?)?;
+    let pin = |port, fp: &str| {
+        Record::new(Data::KnownHost(KnownHost {
+            host: "DEMO.example".into(),
+            port,
+            fingerprint: fp.into(),
+        }))
+    };
+    let same = pin(22, &old);
+    let disagreement = pin(2222, &other);
+    store.put_many(&[same.clone(), disagreement])?;
+    let first = snapshot(&store)?;
+    assert!(!first.data.pins.contains_key(at));
+    assert_eq!(first.trust.account_pins[at], old);
+    assert_eq!(first.data.pins[other_port], old);
+    assert!(first.trust.pin_conflicts.contains(other_port));
+    assert!(!first.trust.account_pins.contains_key(other_port));
+    let library = Library::load(&store)?;
+    assert!(!library.trusted(other_port, &old));
+    assert!(!library.trusted(other_port, &other));
+    assert!(library.trusted("device.example:22", &old));
+    // Repeated status calls are read-only after the one-time migration.
+    let version = store.generation();
+    snapshot(&store)?;
+    assert_eq!(version, store.generation());
+    store.delete(&same.id)?;
+    assert!(!Library::load(&store)?.trusted(at, &old));
+    let mut next = snapshot(&store)?.data;
+    next.pins.remove(other_port);
+    save(&store, next)?;
+    assert!(Library::load(&store)?.trusted(other_port, &other));
+    Ok(())
+}
+
+#[test]
+fn competing_pins_pending_replacements_and_invalid_records_fail_closed() -> Result<()> {
+    use termferry_vault::Conflict;
+    let pin = |host: &str, fp: String| {
+        Record::new(Data::KnownHost(KnownHost {
+            host: host.into(),
+            port: 22,
+            fingerprint: fp,
+        }))
+    };
+    let first = pin("[2001:0db8::1]", fingerprint());
+    let alternate = pin("2001:db8::1", format!("SHA256:C{}", "A".repeat(42)));
+    let invalid = pin("demo.example", "not-a-valid-fingerprint".into());
+    let store = Store::ephemeral()?;
+    store.put_many(&[first.clone(), alternate, invalid])?;
+    let state = snapshot(&store)?;
+    assert!(state.trust.account_pins.is_empty());
+    assert!(state.trust.pin_conflicts.contains("[2001:db8::1]:22"));
+    assert!(state.trust.pin_conflicts.contains("demo.example:22"));
+    assert!(!serde_json::to_string(&state)?.contains("not-a-valid"));
+    let other = pin("new.example", fingerprint());
+    let conflict = Conflict {
+        id: first.id.clone(),
+        local: Some(first),
+        remote: Some(other),
+    };
+    let review = trust::Trust::new(&BTreeMap::new(), &[conflict], &Device::default());
+    assert!(review.account_pins.is_empty());
+    assert!(review.pin_conflicts.contains("new.example:22"));
+    assert!(review.pin_conflicts.contains("[2001:db8::1]:22"));
+    assert!(
+        serde_json::to_value(review)?["knownHosts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|row| row["conflict"] == true)
+    );
+    Ok(())
+}
+
+#[test]
+fn reusable_identity_metadata_has_public_values_only() -> Result<()> {
+    use russh::keys::{PrivateKey, ssh_key::private::Ed25519Keypair};
+    let store = Store::ephemeral()?;
+    let private: PrivateKey = Ed25519Keypair::from_seed(&[7; 32]).into();
+    let public = private.public_key().to_openssh()?;
+    let record = Record::new(Data::Identity(Identity {
+        label: "Shared".into(),
+        kind: AuthKind::Key,
+        password: "private-password".into(),
+        passphrase: "private-passphrase".into(),
+        private_key: "private-key".into(),
+        public_key: format!("{public} private-comment"),
+        ..Default::default()
+    }));
+    let id = mobile_id(&record.id).unwrap();
+    let target = Record::new(Data::Host(Host {
+        identity_id: Some(record.id.clone()),
+        ..host("demo.example")
+    }));
+    let hid = mobile_id(&target.id).unwrap();
+    store.put_many(&[record, target])?;
+    let state = serde_json::to_value(snapshot(&store)?)?;
+    assert!(!state.to_string().contains("private-"));
+    assert_eq!(state["identities"][&hid], "key");
+    assert_eq!(state["hostMeta"][&hid]["identityId"], id);
+    assert_eq!(
+        state["identityList"][0],
+        json!({
+            "id":id,"username":"","label":"Shared","kind":"key","available":true,
+            "hostIds":[hid],"publicKey":public,"fingerprint":private.public_key().fingerprint(russh::keys::HashAlg::Sha256).to_string()
+        })
+    );
+    let mut library = Library::load(&store)?;
+    library.conflicts.insert(desktop_id(&id)?);
+    assert_eq!(
+        serde_json::to_value(library.project(&store))?["identityList"][0]["reason"],
+        "conflict"
+    );
+    assert!(library.project(&store).identities.is_empty());
+    Ok(())
+}
+
+#[test]
+fn association_rejects_missing_fields_unusable_secrets_and_indirect_routes_atomically() -> Result<()>
+{
+    let store = Store::ephemeral()?;
+    let key = Record::new(Data::Identity(Identity {
+        label: "Available".into(),
+        kind: AuthKind::Key,
+        private_key: "hidden-key".into(),
+        ..Default::default()
+    }));
+    let gateway = Record::new(Data::Host(Host {
+        identity_id: Some(key.id.clone()),
+        ..host("jump.example")
+    }));
+    let target = Record::new(Data::Host(Host {
+        jump_id: Some(gateway.id.clone()),
+        ..host("target.example")
+    }));
+    let empty = Record::new(Data::Identity(Identity::default()));
+    let id = mobile_id(&gateway.id).unwrap();
+    let target_id = mobile_id(&target.id).unwrap();
+    let key_id = mobile_id(&key.id).unwrap();
+    let empty_id = mobile_id(&empty.id).unwrap();
+    store.put_many(&[gateway, target, key, empty])?;
+    assert!(serde_json::from_value::<Association>(json!({"hostId":id})).is_err());
+    let version = store.generation();
+    for binding in [
+        json!({"hostId":target_id, "identityId":key_id}),
+        json!({"hostId":id,"identityId":empty_id}),
+        json!({"hostId":id,"identityId":id}),
+        json!({"hostId":id,"identityId":Uuid::new_v4().simple().to_string()}),
+        json!({"hostId":"missing","identityId":null}),
+    ] {
+        let mut profile = snapshot(&store)?.data;
+        profile.hosts[0].label = "must not commit".into();
+        assert!(super::save(&store, profile, Some(serde_json::from_value(binding)?)).is_err());
+        assert_eq!(store.generation(), version);
+    }
+    let profile = snapshot(&store)?.data;
+    let unlink = serde_json::from_value(json!({"hostId":id,"identityId":null}))?;
+    super::save(&store, profile, Some(unlink))?;
+    assert!(snapshot(&store)?.host_meta[&id].identity_id.is_none());
+    assert!(snapshot(&store)?.identities.is_empty());
     Ok(())
 }

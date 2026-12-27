@@ -1,16 +1,20 @@
 //! The account library is a view of the encrypted vault, not a second copy of
 //! its records. Only representable hosts and single-line snippets are editable.
 //! Private device preferences live in the same local transaction as edits.
+mod identities;
 mod input;
 #[cfg(test)]
 mod tests;
+mod trust;
 mod write;
 
-use anyhow::{Context, Result, ensure};
+use anyhow::{Result, ensure};
+pub(super) use identities::credential;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
-use termferry_model::{AuthKind, Host, Identity, OS_ICONS, RecordData as Data};
+use termferry_model::{Host, Identity, OS_ICONS, RecordData as Data};
 use termferry_vault::Store;
+pub(super) use trust::{edit_pin, pin_label};
 use uuid::Uuid;
 use zeroize::Zeroize;
 
@@ -25,6 +29,9 @@ pub(super) struct Snapshot {
     pub skipped_snippets: usize,
     pub read_only_hosts: Vec<ReadOnlyHost>,
     pub identities: BTreeMap<String, String>,
+    pub identity_list: Vec<identities::IdentityRow>,
+    #[serde(flatten)]
+    pub trust: trust::Trust,
     pub groups: Vec<GroupRow>,
     pub host_meta: BTreeMap<String, HostMeta>,
 }
@@ -69,6 +76,8 @@ pub(super) struct ReadOnlyHost {
 #[serde(rename_all = "camelCase")]
 pub(super) struct HostMeta {
     #[serde(skip_serializing_if = "Option::is_none")]
+    identity_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     group_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     os_icon: Option<&'static str>,
@@ -82,6 +91,7 @@ impl HostMeta {
         // Read the endpoint cache with the same manual override as desktop.
         let icon = store.os_icon(host);
         Self {
+            identity_id: host.identity_id.as_deref().and_then(mobile_id),
             group_id: host
                 .group_id
                 .as_deref()
@@ -99,6 +109,16 @@ impl HostMeta {
                 .collect(),
         }
     }
+}
+
+// Binding is deliberately outside Profile. Omission preserves the previous
+// link when its endpoint is unchanged. Only an explicit null can unlink it.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(super) struct Association {
+    host_id: String,
+    #[serde(deserialize_with = "Option::deserialize")]
+    identity_id: Option<String>,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -204,6 +224,7 @@ struct Library {
     records: BTreeMap<String, Data>,
     conflicts: BTreeSet<String>,
     device: Device,
+    trust: trust::Trust,
 }
 
 impl Drop for Library {
@@ -225,10 +246,14 @@ impl Library {
             .map(|s| serde_json::from_str(&s))
             .transpose()?
             .unwrap_or_default();
+        let records = store.list()?.into_iter().map(|r| (r.id, r.data)).collect();
+        let conflicts = store.conflicts()?;
+        let trust = trust::Trust::new(&records, &conflicts, &device);
         Ok(Self {
-            records: store.list()?.into_iter().map(|r| (r.id, r.data)).collect(),
-            conflicts: store.conflicts()?.into_iter().map(|c| c.id).collect(),
+            records,
+            conflicts: conflicts.into_iter().map(|c| c.id).collect(),
             device,
+            trust,
         })
     }
 
@@ -306,22 +331,6 @@ impl Library {
         Ok(entry)
     }
 
-    fn linked(&self, id: &str, h: &Host, entry: &MobileHost) -> Option<(&'static str, &Identity)> {
-        if h.jump_id.is_some() || self.conflicts.contains(id) {
-            return None;
-        }
-        let i = self.identity(h)?;
-        if entry.username.is_empty() || !i.key_path.is_empty() || entry.username != i.username {
-            return None;
-        }
-        let kind = match i.kind {
-            AuthKind::Password if !i.password.is_empty() => "password",
-            AuthKind::Key if !i.private_key.trim().is_empty() => "key",
-            _ => return None,
-        };
-        Some((kind, i))
-    }
-
     fn project(&self, store: &Store) -> Snapshot {
         let mut hosts = Vec::new();
         let mut snippets = Vec::new();
@@ -396,8 +405,10 @@ impl Library {
             skipped_snippets,
             read_only_hosts,
             groups,
+            identity_list: self.identity_list(&host_meta),
             host_meta,
             identities,
+            trust: self.trust.clone(),
             data: Profile {
                 version: 1,
                 hosts,
@@ -412,48 +423,13 @@ impl Library {
 }
 
 pub(super) fn snapshot(store: &Store) -> Result<Snapshot> {
-    Ok(Library::load(store)?.project(store))
+    let mut library = Library::load(store)?;
+    library.retire_duplicate_pins(store)?;
+    Ok(library.project(store))
 }
 
-// Called only after the bridge checks the authenticated device and forbids
-// a via session. Resolve the entire association again, never a JS-supplied
-// identity ID. Synced KnownHost records do not authorize a mobile login.
-pub(super) fn credential(
-    store: &Store,
-    host_id: &str,
-    host: &str,
-    port: u16,
-    username: &str,
-    fingerprint: &str,
-) -> Result<Identity> {
-    let library = Library::load(store)?;
-    let id = desktop_id(host_id)?;
-    let Some(Data::Host(h)) = library.records.get(&id) else {
-        anyhow::bail!("Missing host");
-    };
-    let entry = library
-        .host(&id, h)
-        .map_err(|_| anyhow::anyhow!("Unsupported host"))?;
-    ensure!(
-        entry.host == host
-            && entry.port == port
-            && entry.username == username
-            && library
-                .device
-                .pins
-                .get(&entry.endpoint())
-                .map(String::as_str)
-                == Some(fingerprint),
-        "Host binding changed"
-    );
-    let (_, identity) = library
-        .linked(&id, h, &entry)
-        .context("Unavailable identity")?;
-    Ok(identity.clone())
-}
-
-pub(super) fn save(store: &Store, next: Profile) -> Result<()> {
+pub(super) fn save(store: &Store, next: Profile, binding: Option<Association>) -> Result<()> {
     let library = Library::load(store)?;
     next.validate()?;
-    library.write(store, next)
+    library.write(store, next, binding)
 }

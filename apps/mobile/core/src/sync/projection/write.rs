@@ -1,4 +1,4 @@
-use super::{Data, Device, Library, MobileHost, PREF, Profile, desktop_id, input};
+use super::{Association, Data, Device, Library, MobileHost, PREF, Profile, desktop_id, input};
 use anyhow::{Context, Result, ensure};
 use std::collections::{BTreeMap, BTreeSet};
 use termferry_model::{Group, Record, Snippet};
@@ -77,7 +77,13 @@ impl Changes {
         Ok(())
     }
 
-    fn host(&mut self, library: &Library, h: &MobileHost, old: Option<&MobileHost>) -> Result<()> {
+    fn host(
+        &mut self,
+        library: &Library,
+        h: &MobileHost,
+        old: Option<&MobileHost>,
+        binding: Option<&Association>,
+    ) -> Result<()> {
         let id = desktop_id(&h.id)?;
         self.check(library, &id, old.is_some())?;
         let mut dest = match library.records.get(&id) {
@@ -102,6 +108,26 @@ impl Changes {
         }
         if old.is_none_or(|v| h.group != v.group) {
             dest.group_id = self.group(&h.group)?;
+        }
+        if let Some(binding) = binding {
+            ensure!(
+                h.jump_id.is_none(),
+                "Cannot use a direct credential on a jump route"
+            );
+            let selected = binding.identity_id.as_deref().map(desktop_id).transpose()?;
+            if let Some(identity_id) = &selected {
+                let identity = library
+                    .usable(identity_id)
+                    .context("Identity unavailable")?;
+                // Inheriting a new username would also change every dependent
+                // jump route. Editing a protected route requires desktop review.
+                if h.username.is_empty() && !identity.username.is_empty() {
+                    ensure!(!self.protected.contains(&id), "Host is in use");
+                    dest.startup_snippet_id = None;
+                }
+            }
+            dest.username.clone_from(&h.username);
+            dest.identity_id = selected;
         }
         dest.label.clone_from(&h.label);
         let data = Data::Host(dest);
@@ -150,15 +176,35 @@ impl Changes {
 }
 
 impl Library {
-    pub(super) fn write(&self, store: &Store, next: Profile) -> Result<()> {
+    pub(super) fn write(
+        &self,
+        store: &Store,
+        next: Profile,
+        binding: Option<Association>,
+    ) -> Result<()> {
         let current = self.project(store).data;
+        // New direct trust is always an explicit, generation-checked operation.
+        // Never let an ordinary profile save install account pins as local fallbacks.
+        for (key, value) in &next.pins {
+            ensure!(
+                input::jump(key).is_some() || current.pins.get(key) == Some(value),
+                "Use the account trust operation"
+            );
+        }
+        ensure!(
+            binding
+                .as_ref()
+                .is_none_or(|b| next.hosts.iter().any(|h| h.id == b.host_id)),
+            "Missing host for identity"
+        );
         let mut hosts: BTreeMap<_, _> = current.hosts.iter().map(|h| (&h.id, h)).collect();
         let mut snippets: BTreeMap<_, _> = current.snippets.iter().map(|s| (&s.id, s)).collect();
         let mut changes = Changes::new(self);
         for h in &next.hosts {
             let old = hosts.remove(&h.id);
-            if old != Some(h) {
-                changes.host(self, h, old)?;
+            let link = binding.as_ref().filter(|b| b.host_id == h.id);
+            if old != Some(h) || link.is_some() {
+                changes.host(self, h, old, link)?;
             }
         }
         for s in &next.snippets {

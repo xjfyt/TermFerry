@@ -47,7 +47,7 @@ pub(super) fn normalized(host: &str) -> Option<String> {
     (clean(&host, 253) && DNS.is_match(&host)).then_some(host)
 }
 
-fn endpoint(host: &str, port: u16) -> String {
+pub(super) fn endpoint(host: &str, port: u16) -> String {
     if host.contains(':') {
         format!("[{host}]:{port}")
     } else {

@@ -39,6 +39,9 @@ struct Command {
 pub(super) struct Connection {
     #[serde(rename = "hostId")]
     host_id: String,
+    #[serde(rename = "identityId", default, deserialize_with = "selected_identity")]
+    identity_id: Option<String>,
+    generation: Option<u64>,
     pub id: String,
     pub host: String,
     pub port: u16,
@@ -46,6 +49,21 @@ pub(super) struct Connection {
     pub fingerprint: String,
     pub cols: u16,
     pub rows: u16,
+}
+
+// A null or malformed explicit selection must never fall back to a linked
+// credential. Omitting the field is the only way to request the default.
+fn selected_identity<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
+    String::deserialize(d).map(Some)
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PinEdit {
+    generation: u64,
+    host: String,
+    port: u16,
+    fingerprint: String,
 }
 
 #[derive(Deserialize)]
@@ -81,7 +99,10 @@ enum Action {
     Save {
         generation: u64,
         data: Box<projection::Profile>,
+        binding: Option<projection::Association>,
     },
+    Trust(PinEdit),
+    ForgetPin(PinEdit),
     AcceptRemote {
         id: String,
         generation: u64,
@@ -232,30 +253,37 @@ impl Account {
                 self.fault = None;
                 self.device_fault = None;
             }
-            Action::Save { generation, data } if s.approved => {
+            Action::Save {
+                generation,
+                data,
+                binding,
+            } if s.approved => {
                 if generation != self.store.generation() {
                     return Err("stale");
                 }
-                projection::save(&self.store, *data).map_err(|_| "save")?;
+                projection::save(&self.store, *data, binding).map_err(|_| "save")?;
+            }
+            Action::Trust(ref pin) | Action::ForgetPin(ref pin) if s.approved => {
+                if pin.generation != self.store.generation() {
+                    return Err("stale");
+                }
+                projection::edit_pin(&self.store, pin, matches!(action, Action::ForgetPin(_)))
+                    .map_err(|_| "save")?;
             }
             Action::AcceptRemote { id, generation } if s.approved => {
                 if generation != self.store.generation() {
                     return Err("stale");
                 }
-                // The encrypted account mirror follows the selected server
-                // record. Local SSH trust lives in separate device preferences.
                 self.store.resolve(&id, false).map_err(|_| "stale")?;
             }
             Action::Connect(c) if s.approved => {
-                let identity = projection::credential(
-                    &self.store,
-                    &c.host_id,
-                    &c.host,
-                    c.port,
-                    &c.username,
-                    &c.fingerprint,
-                )
-                .map_err(|_| "vault")?;
+                if c.identity_id.is_some() && c.generation.is_none() {
+                    return Err(INVALID);
+                }
+                if c.generation.is_some_and(|g| g != self.store.generation()) {
+                    return Err("stale");
+                }
+                let identity = projection::credential(&self.store, &c).map_err(|_| "vault")?;
                 crate::bridge::connect_account(c, identity)?;
                 return Ok(json!({"ok":true}));
             }
@@ -309,6 +337,8 @@ impl Account {
         }
         if s.approved {
             let snapshot = projection::snapshot(&self.store).map_err(|_| "storage")?;
+            // An upgrade may have retired a duplicate device pin.
+            reply["generation"] = json!(self.store.generation());
             reply["data"] = json!(snapshot.data);
             reply["skipped"] = json!(snapshot.skipped);
             reply["skippedHosts"] = json!(snapshot.skipped_hosts);
@@ -317,6 +347,10 @@ impl Account {
             reply["groups"] = json!(snapshot.groups);
             reply["hostMeta"] = json!(snapshot.host_meta);
             reply["identities"] = json!(snapshot.identities);
+            reply["identityList"] = json!(snapshot.identity_list);
+            reply["knownHosts"] = json!(snapshot.trust.known_hosts);
+            reply["accountPins"] = json!(snapshot.trust.account_pins);
+            reply["pinConflicts"] = json!(snapshot.trust.pin_conflicts);
             reply["pending"] = json!(s.pending);
             reply["conflicts"] = json!(s.conflicts);
             if s.conflicts > 0 {
