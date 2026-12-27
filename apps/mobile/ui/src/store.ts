@@ -1,6 +1,7 @@
 import { request } from './bridge'
 import { defaults, profile, type Profile } from './model'
 import { language, toast, t } from './ui'
+import { parseTerminalPrefs, setTerminalPrefs, terminalPrefs, type TerminalPrefs } from './terminal-options'
 
 export interface SyncDevice {
   id:string; name:string; platform:string; version:string; approved:boolean; revoked:boolean
@@ -10,6 +11,11 @@ export type Version={kind:string;label:string}|null
 export interface ReadOnlyHost {
   label:string;groupId?:string;reason:string;host?:string;port?:number
 }
+export interface CloudIdentity {
+  id:string; label:string; username:string; kind:'password'|'key'|'keyFile'|'interactive'
+  available:boolean; reason?:string; hostIds:string[]; fingerprint?:string; publicKey?:string
+}
+export interface Association {hostId:string; identityId:string|null}
 export interface SyncState {
   review?:{id:string;local:Version;remote:Version}[]
   busy:boolean; loggedIn:boolean; approved:boolean; server:string; name:string; deviceId:string
@@ -17,7 +23,12 @@ export interface SyncState {
   deviceFault?:string|null
   data?:Profile; skipped?:number; identities?:Record<string,'key'|'password'>
   pending?:number; conflicts?:number; lastSync?:number; devices?:SyncDevice[]
-  hostMeta?:Record<string,{osIcon?:string;tags?:string[];groupId?:string}>
+  defaultServer?:string
+  hostMeta?:Record<string,{osIcon?:string;tags?:string[];groupId?:string;identityId?:string}>
+  identityList?:CloudIdentity[]
+  knownHosts?:{host:string;port:number;fingerprint:string;conflict:boolean}[]
+  accountPins?:Record<string,string>
+  pinConflicts?:string[]
   groups?:{id:string;label:string}[]
   readOnlyHosts?:ReadOnlyHost[]
   skippedHosts?:number; skippedSnippets?:number
@@ -45,9 +56,21 @@ let canSwitch=()=>true
 
 // Layout and library selection are device preferences.
 // Never merge a downloaded profile into it, even on logout or failed saves.
-async function persist(value:Profile, selected:boolean, view=hostView) {
+async function persist(value:Profile, selected:boolean, view=hostView, terminal=terminalPrefs) {
   const layout=view.list || view.sort!=='asc'?{hostView:{list:view.list,sort:view.sort}}:{}
-  await request('save',{value:JSON.stringify({...value,...layout,...(selected?{accountView:true}:{})})})
+  const options=JSON.stringify(terminal)===JSON.stringify(parseTerminalPrefs(null))?{}:{terminalPrefs:terminal}
+  await request('save',{value:JSON.stringify({...value,...layout,...options,...(selected?{accountView:true}:{})})})
+}
+
+export function editTerminalPrefs(change:Partial<TerminalPrefs>) {
+  let success=false
+  saving=saving.then(async()=>{
+    const next=parseTerminalPrefs({...terminalPrefs,...change})
+    await persist(local,useAccount,hostView,next)
+    setTerminalPrefs(next)
+    success=true
+  }).catch(()=>toast(t('无法保存终端设置','Could not save terminal settings.')))
+  return saving.then(()=>success)
 }
 
 export function setHostView(value:HostView) {
@@ -66,6 +89,7 @@ export async function load() {
   if (value!=null) {
     const raw=JSON.parse(value)
     prefs=local=profile(raw)
+    setTerminalPrefs(parseTerminalPrefs(raw.terminalPrefs))
     useAccount=raw.accountView===true
     const view=raw.hostView
     if (typeof view?.list==='boolean' && ['asc','desc','recent'].includes(view.sort))
@@ -111,7 +135,8 @@ async function select(selected:boolean) {
 function displayInfo(state?:SyncState) {
   // JSONSerialization on iOS can reorder object keys between bridge calls.
   // Preserve array order, but don't make a form stale on key order alone.
-  return JSON.stringify([state?.hostMeta,state?.groups,state?.identities,state?.readOnlyHosts],(_,v)=>
+  return JSON.stringify([state?.hostMeta,state?.groups,state?.identities,state?.readOnlyHosts,
+    state?.identityList,state?.accountPins,state?.knownHosts,state?.pinConflicts],(_,v)=>
     v && typeof v==='object' && !Array.isArray(v)?
       Object.fromEntries(Object.keys(v).sort().map(k=>[k,v[k]])):v)
 }
@@ -168,9 +193,9 @@ export function syncAction(action:string,fields:object={},background=false) {
       await select(action==='cloud')
       apply(account!)
     } else {
-      if (action==='login' || action==='recover' || action==='logout') {
+      if (action==='login' || action==='recover' || action==='logout' || action==='switchServer') {
         if (!canSwitch()) throw Error('sessions')
-        if (action!=='logout') await select(true)
+        if (action==='login' || action==='recover') await select(true)
       }
       const state=await call(action,fields)
       if (!state.loggedIn && useAccount) {
@@ -208,7 +233,7 @@ export function syncAction(action:string,fields:object={},background=false) {
 
 // Apply each edit to the most recently committed version. On disk error,
 // neither an unconfirmed fingerprint nor a half-saved host becomes current.
-export function edit(change:(next:Profile)=>void, beforeSave?:()=>Promise<boolean>) {
+export function edit(change:(next:Profile)=>void, beforeSave?:()=>Promise<boolean>, binding?:Association) {
   let success=false
   const cloud=inCloud
   const base=revision
@@ -221,7 +246,7 @@ export function edit(change:(next:Profile)=>void, beforeSave?:()=>Promise<boolea
     const checked=profile(next,cloud)
     if (beforeSave && !await beforeSave()) return
     if (inCloud) {
-      const state=await call('save',{generation:account!.generation,data:checked})
+      const state=await call('save',{generation:account!.generation,data:checked,binding})
       apply(state)
       schedule(600)
       onAccount(false)
@@ -236,4 +261,38 @@ export function edit(change:(next:Profile)=>void, beforeSave?:()=>Promise<boolea
     else toast(t('无法保存，请检查输入和设备存储空间','Could not save. Check your entry and device storage.'))
   })
   return saving.then(()=>success)
+}
+
+// Keep direct account records separate from device-only pins. In particular,
+// saving an unrelated profile edit must not revive a revoked account pin.
+export function trustedKey(key:string) {
+  if (!inCloud) return prefs.pins[key]
+  if (account?.pinConflicts?.includes(key)) return undefined
+  return account?.accountPins?.[key] ?? prefs.pins[key]
+}
+
+export function changePin(action:'trust'|'forgetPin',host:string,port:number,fingerprint:string) {
+  const base=account?.generation
+  let ok=false
+  saving=saving.then(async()=>{
+    if (!inCloud || !account?.approved || account.generation!==base ||
+        document.querySelector('dialog[open][data-stale]')) throw Error('stale')
+    const state=await call(action,{host,port,fingerprint,generation:base})
+    apply(state)
+    schedule(600)
+    onAccount(false)
+    ok=true
+  }).catch(()=>toast(t('指纹无法更新，请刷新资料后重新核对。','Could not update host key. Refresh and verify again.')))
+  return saving.then(()=>ok)
+}
+
+// Recheck after an in-flight pull. A queued connection may already be
+// closed by the time the account is available again.
+export function connectAccount(fields:object, generation:number, current:()=>boolean) {
+  const sent=saving.then(async()=>{
+    if (!current() || !inCloud || !account?.approved || account.generation!==generation) throw Error('stale')
+    await request('sync',{action:'connect',generation,...fields})
+  })
+  saving=sent.catch(()=>{})
+  return sent
 }

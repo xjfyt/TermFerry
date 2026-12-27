@@ -35,3 +35,11 @@
 @media(min-width:600px) {
   dialog.sync-sheet[open]{width:min(94vw,500px)}
 }
+.sync-url-actions,.sync-credentials{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:4px 10px}
+.sync-url-actions{margin-top:-10px}
+.sync-url-actions button,.sync-server-editor .sync-reset{font-size:14px;min-height:44px;color:var(--accent);padding:0}
+.sync-server-editor .sync-reset{align-self:flex-start}
+.sync-credentials{color:var(--dim);font-size:14px;border-block:1px solid var(--line);padding-block:10px}
+.sync-credentials>span{display:flex;gap:8px;align-items:center}
+.sync-credentials svg{color:var(--accent)}
+.sync-sheet .sync-edit-url{color:var(--accent)}

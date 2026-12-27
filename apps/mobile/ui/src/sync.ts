@@ -1,6 +1,6 @@
 import {
   AlertCircle, ChevronRight, Cloud, CloudOff, CloudUpload, HardDrive, KeyRound, Laptop,
-  LogOut, RefreshCw, ShieldCheck, Smartphone, Unplug, UserCheck,
+  LogOut, RefreshCw, ShieldCheck, Smartphone, Unplug, UserCheck, ServerCog,
 } from 'lucide'
 import { request } from './bridge'
 import { account, automatic, deviceError, inCloud, local, refreshIfStale, stopSync, syncAction, syncError, syncing, type ReadOnlyHost, type SyncDevice, type Version } from './store'
@@ -48,7 +48,8 @@ function problem(error:string) {
     case 'stale':return t('记录已变化，请刷新后再核对。','Record changed. Refresh and review it again.')
     case 'sessions':return t('请先关闭所有会话标签，再切换资料库或账号。','Close all session tabs before switching libraries or accounts.')
     case 'browser':return t('无法打开登录页，请检查默认浏览器。','Could not open sign-in. Check your default browser.')
-    case 'account':return t('此设备已绑定其他服务或账号，请使用原账号。','Use the original account and server linked to this installation.')
+    case 'account':return t('此服务已绑定其他账号，请使用原账号或更换服务地址。','Use the original account for this server or change servers.')
+    case 'invalid':return t('无法使用此地址，请核对同步服务地址。','Check the sync server URL.')
     case 'revoked':return t('登录已失效或设备已被撤销，请重新登录或联系管理员。','Session expired or device revoked. Sign in again or contact your administrator.')
     case 'timeout':return t('登录超时，请重新打开浏览器登录。','Sign-in timed out. Try signing in again.')
     case 'cancelled':return t('已取消，请刷新确认当前状态。','Cancelled. Refresh to check the latest state.')
@@ -105,11 +106,65 @@ export function syncChanged() {
   refresh?.()
 }
 
-function login(body:HTMLElement,foot:HTMLElement) {
-  const url=field('https://sync.example.org',account?.server || draft?.server,2048,'url')
+function serverUrl(input:HTMLInputElement) {
+  const value=input.value.trim()
+  let address:URL|undefined
+  try {address=new URL(value)} catch {}
+  if (!address || address.port==='0' || address.href.length>2048 || address.username || address.password || address.search || address.hash ||
+      !/^https?:\/\//i.test(value) || /[\s\\?#]/.test(value) ||
+      !(address.protocol==='https:' || (address.protocol==='http:' &&
+        ['localhost','127.0.0.1','[::1]'].includes(address.hostname)))) {
+    input.focus()
+    toast(t('请输入完整 HTTPS 服务地址，不含账号、参数或片段。','Enter an HTTPS URL without credentials, query or fragment.'))
+    return
+  }
+  return address.href.replace(/\/+$/,'')
+}
+
+function resetServer(input:HTMLInputElement) {
+  const reset=button(t('恢复默认地址','Restore default URL'),RefreshCw,()=>{
+    if (account?.defaultServer) input.value=account.defaultServer
+  },'sync-reset')
+  reset.hidden=!account?.defaultServer
+  return reset
+}
+
+function serverEditor() {
+  const {body,foot,close}=sheet(t('同步服务地址','Sync server URL'),'sync-server-editor')
+  const url=field('https://sync.example.org',account?.server || account?.defaultServer,2048,'url')
   url.className='sync-server'
-  url.readOnly=!!account?.server
-  const device=field(t('设备名称','Device name'),draft?.name ?? (account?.server?account.name:
+  const form=el('form','fields',
+    el('label','',t('服务地址','Server URL'),url),resetServer(url),
+    el('p','muted',t('各服务使用独立的账号资料库。切换后需要重新登录，原服务的凭据不会发送到新地址。',
+      'Servers use separate libraries. Sign in again after switching. Credentials from the current server stay with it.')))
+  body.append(form)
+  form.onsubmit=e=>{
+    e.preventDefault()
+    const server=serverUrl(url)
+    if (!server) return
+    if (server===account?.server) return close()
+    if (account?.pending || account?.conflicts)
+      return toast(t('请先完成同步并处理冲突，再切换服务。','Sync pending edits and resolve conflicts before switching.'))
+    const change=async()=>{
+      close()
+      draft=undefined
+      if (account?.loggedIn && !await syncAction('logout')) return
+      await syncAction('switchServer',{server})
+    }
+    if (account?.loggedIn) confirmAction(t('退出并切换服务？','Sign out and switch servers?'),
+      t('原账号资料会保留。下一次登录将使用 ','Your original library will be kept. Your next sign-in will use ')+server,
+      t('退出并切换','Sign out & switch'),()=>void change())
+    else void change()
+  }
+  foot.append(button(t('取消','Cancel'),null,close,'subtle'),
+    button(t('保存地址','Save URL'),null,()=>form.requestSubmit(),'primary'))
+}
+
+function login(body:HTMLElement,foot:HTMLElement) {
+  const url=field('https://sync.example.org',draft?.server ?? (account?.server || account?.defaultServer),2048,'url')
+  url.className='sync-server'
+  url.readOnly=!!account?.loggedIn
+  const device=field(t('设备名称','Device name'),draft?.name ?? (account?.server && account.name?account.name:
     /android/i.test(navigator.userAgent)?'Android':/ipad|macintosh/i.test(navigator.userAgent)?'iPad':'iPhone'),60)
   device.className='sync-name'
   const port=field(t('自动','Automatic'),draft?.port,5)
@@ -118,22 +173,23 @@ function login(body:HTMLElement,foot:HTMLElement) {
     el('summary','',t('固定回调端口（可选）','Fixed callback port (optional)')),
     el('label','',t('仅当服务要求固定端口时填写','Only for providers requiring a fixed port'),port))
   advanced.open=!!port.value
+  const actions=el('div','sync-url-actions',resetServer(url),
+    button(t('保存地址','Save URL'),null,async()=>{
+      const server=serverUrl(url)
+      if (!server) return
+      draft={server,name:device.value,port:port.value}
+      if (await syncAction('switchServer',{server})) toast(t('服务地址已保存','Server URL saved'))
+    },'sync-save-url'))
+  actions.hidden=!!account?.loggedIn || !account?.defaultServer
   const form=el('form','fields',
-    el('label','',t('TermFerry 服务地址','TermFerry server'),url),
+    el('label','',t('TermFerry 服务地址','TermFerry server'),url),actions,
     el('label','',t('这台设备','This device'),device),advanced)
   const submit=button(t('在浏览器登录','Sign in via browser'),Cloud,()=>form.requestSubmit(),'primary sync-login')
-  form.onsubmit=e=>{
+  form.onsubmit=async e=>{
     e.preventDefault()
-    const server=url.value.trim()
+    const server=serverUrl(url)
+    if (!server) return
     const name=device.value.trim()
-    let address:URL|undefined
-    try {address=new URL(server)} catch {}
-    if (!address || address.username || address.password || address.search || address.hash ||
-        /[\s\\?#]/.test(server) || !(address.protocol==='https:' ||
-        (address.protocol==='http:' && ['localhost','127.0.0.1','[::1]'].includes(address.hostname)))) {
-      url.focus()
-      return toast(t('请输入完整 HTTPS 服务地址，不含账号、参数或片段。','Enter an HTTPS URL without credentials, query or fragment.'))
-    }
     if (!name || new TextEncoder().encode(name).length>100) {
       device.focus()
       return toast(t('设备名称需为 1 至 100 字节。','Enter a device name of 1 to 100 bytes.'))
@@ -144,12 +200,13 @@ function login(body:HTMLElement,foot:HTMLElement) {
       return toast(t('端口范围为 1024 至 65535。','Choose a port from 1024 to 65535.'))
     }
     draft={server,name,port:port.value}
+    if (account?.server && account.server!==server && !await syncAction('switchServer',{server})) return
     void syncAction('login',{server,name,port:Number(port.value)})
   }
   body.append(el('p','muted',t('连接桌面端使用的自建服务。授权后切到账号资料，本机主机和片段不会自动上传。',
     'Connect to your desktop’s self-hosted server. Approval opens a separate library. Local hosts and snippets stay on this device.')),
-    form,el('p','muted',t('只登录可信服务。开启托管的服务器可解密同步的记录，包括密码和密钥。此安装会绑定首次登录的服务和账号。',
-    'Use a trusted server. Managed servers can decrypt synced records, including passwords and keys. This installation stays linked to the first server and account.')))
+    form,el('p','muted',t('只登录可信服务。托管服务可解密同步的密码和密钥。每个服务地址使用独立的账号资料库。',
+    'Use a trusted server. Managed servers can decrypt synced passwords and keys. Each server uses a separate account library.')))
   foot.append(submit)
 }
 
@@ -200,11 +257,11 @@ function reviewVersions() {
   const generation=account!.generation
   const names:Record<string,string>={
     host:t('主机','Host'),group:t('分组','Group'),snippet:t('片段','Snippet'),
-    identity:t('身份','Identity'),forward:t('转发','Forward'),pin:t('桌面信任记录','Desktop trust record'),
+    identity:t('身份','Identity'),forward:t('转发','Forward'),pin:t('主机指纹','Host key'),
   }
   const version=(v:Version)=>v?[names[v.kind] ?? t('其他','Other'),v.label].filter(Boolean).join(' · '):t('已删除','Deleted')
-  body.append(el('p','muted',t('这里只显示记录类型和名称。先在桌面核对内容，再决定是否采用服务器版本。此操作不影响手机或平板单独核验的指纹。',
-    'Only types and names are shown. Review details on desktop before accepting the server version. This leaves mobile trust decisions unchanged.')))
+  body.append(el('p','muted',t('先核对内容，再决定是否采用服务器版本。指纹变更会改变账号对主机的信任，请通过独立渠道确认。',
+    'Review each record first. A different host key changes which host your account trusts. Verify it independently.')))
   for (const c of account?.review ?? []) {
     const item=el('section','sync-device',el('code','',c.id.slice(0,8)),
       el('p','',t('本机 · ','Device · ')+version(c.local)),
@@ -268,6 +325,7 @@ function openSync() {
       el('span','sync-symbol',icon(a.approved?Cloud:Smartphone,25)),
       el('div','lines',el('strong','',a.name),el('bdi','',a.server),
         el('small','',a.managed?t('托管账号','Managed account'):t('设备配对','Device pairing'))))
+    if (a.defaultServer) summary.append(button(t('修改服务地址','Change server URL'),ServerCog,serverEditor,'solo sync-edit-url'))
     const logout=button(t('退出登录','Sign out'),LogOut,()=>{
       confirmAction(t('退出账号？','Sign out?'),
         (a.pending?t('还有未上传的更改。','There are pending changes. '):'')+
@@ -306,6 +364,12 @@ function openSync() {
       [t('待上传','Pending'),a.pending ?? 0]] as const) counts.append(el('div','',el('strong','',String(value)),el('small','',label)))
     body.append(counts,el('div','sync-detail',el('strong','',status()),
       el('p','muted',t('最近同步 · ','Last sync · ')+stamp(a.lastSync))))
+    if (a.identityList && a.knownHosts) {
+      const keys=a.identityList.filter(i=>i.kind==='key' && i.available).length
+      body.append(el('div','sync-credentials',
+        el('span','',icon(KeyRound,17),t('身份 ','Identities ')+a.identityList.length+t('（含私钥 ',' (keys ')+keys+t('）',')')),
+        el('span','',icon(ShieldCheck,17),t('主机指纹 ','Host keys ')+a.knownHosts.length)))
+    }
     if (a.conflicts) body.append(button(t('检查同步冲突 · ','Review conflicts · ')+a.conflicts,AlertCircle,reviewVersions,'sync-error sync-conflicts'))
     if (syncError && inCloud) body.append(el('p','muted',t(
       '正在显示本机缓存。已保存的更改会保留，前台将自动重试。','Showing cached data. Saved edits are kept and sync will retry in the foreground.')))
@@ -322,7 +386,7 @@ function openSync() {
       button(t('账号资料','Account'),Cloud,()=>void syncAction('cloud'),'sync-cloud'))
     switcher.children[Number(inCloud)].setAttribute('aria-pressed','true')
     body.append(switcher,el('p','muted',inCloud?
-      t('前台自动同步。修改和删除会传到其他设备。收藏、指纹、会话历史和设备密钥只留在本机。','Syncs in the foreground. Edits and deletions reach other devices. Favorites, trust, session history and device keys stay here.'):
+      t('前台自动同步。直连主机指纹与账号共享。收藏、跳板路径指纹、会话记录和设备密钥只留在本机。','Direct host keys sync with your account in the foreground. Favorites, jump-route keys, history and device keys stay here.'):
       t('正在使用本机资料，自动同步已暂停。切换到「账号资料」可查看已同步的主机。','Sync is paused for this device. Select Account to see your synced hosts.')))
     const tools=el('div','sync-tools')
     if (inCloud && (local.hosts.length || local.snippets.length)) {
