@@ -3,7 +3,7 @@
 > **对应代码** — [API 路由](../../apps/server/src/main.rs)、[设备](../../apps/server/src/devices.rs)、[同步](../../apps/server/src/sync.rs)、[网关授权](../../crates/web/src/api.rs)
 >
 > **维护提示** — 路由、字段、权限、错误和兼容规则变化时更新
-> **最后验证** — 2026-12-27（移动主机专属配色与终端偏好）
+> **最后验证** — 2026-12-27（TF-67 移动端口转发与原生浏览器桥接代码核对）
 
 **CURRENT**。下表使用绝对路由。身份来自服务端验证的会话。所有设备、库与操作 ID 使用 UUID，记录 ID 使用不透明字符串。请求的 JSON 体上限为 1 MiB。
 
@@ -89,7 +89,8 @@ Web 使用 HttpOnly、SameSite=Lax 的 `tf_session` Cookie，HTTPS 时设置 Sec
 | `probe` | 每次使用新字符串 `id`，发送 `host` 和 `port`。在 `poll` 收到 `fingerprint` 或 `closed` 后终止本次探测 |
 | `connect` | 独立 `id`，目标、`username`、核对后的 `fingerprint`、`cols`、`rows` 和当次 `password` 或 `privateKey` 与可选 `passphrase`。也可单独提交 `interactive=true` 进行键盘交互认证。仅在 `ready` 后传输终端输入 |
 | `answer` | `challenge` 事件含会话 ID、单次随机标识 `challenge`、`name`、`instructions` 与 `prompts[{text,echo}]`。回复携带同一 ID、标识及等长 `answers` 数组。过期回答无效，关闭会话取消认证 |
-| `forward`、`unforward` | 按会话 ID 和 32 位小写十六进制标识 `rule` 管理。前者还需 `localPort`（0 自动分配）、`host`、`port`。事件为含实际本机端口 `port` 的 `forwarded`、`unforwarded` 或含 `reason` 的 `forwardError` |
+| `forward`、`unforward` | 传会话 `id` 和 32 个小写十六进制字符的规则标识 `rule`。启动另传监听端口 `localPort`、可选 `kind`，固定目标另带 `host`、`port`。在 `poll` 收取 `forwarded`、`unforwarded` 或 `forwardError` |
+| `browse`、`closeBrowser` | 仅原生层处理。传同一临时转发的 `id` 与 `rule`，打开另传已分配的监听端口 `port`、路径 `path` 和语言标记 `zh`，拒绝旧字段 `https`。关闭网页后由原生层通知内置页面回收转发 |
 | `input`、`resize` | 关联会话 ID。输入 `data` 为标准 Base64，解码后每次最多 8192 字节。调整只保留最新行列数 |
 | `list`、`preview` | 每次另带 `token`，目录起点为 `.`，后续为绝对路径。响应 `directory`、`preview` 或 `fileError`。同一会话同时处理一个浏览请求，15 秒超时，忽略过期结果 |
 | `manage` | 会话 ID、`token`、绝对 `path`、`kind` 和 `action`。新建用 `mkdir` 与 `dir`。同目录 `rename` 另带单一名称 `name`。非递归 `remove` 仅允许普通文件或空目录。结果为 `managed` 或 `fileError` |
@@ -99,7 +100,7 @@ Web 使用 HttpOnly、SameSite=Lax 的 `tf_session` Cookie，HTTPS 时设置 Sec
 
 可选的[本机终端偏好](../../apps/mobile/ui/src/terminal-options.ts)存于 `terminalPrefs`。配色 `theme` 可取 `default`（桌面默认 Homebrew）、`desk-<id>`（[其他桌面预设](../../apps/mobile/ui/src/terminal-palettes.json)）或移动配色 `ocean`、`black`、`dusk`、`paper`。未知值回退到默认。光标 `cursor` 取 `block`、`bar`、`underline`，`blink` 为布尔值，回滚行数 `scrollback` 取 1000、3000、5000 或 10000。辅助栏优先键组 `toolbar` 取 `standard`、`shell`、`navigation` 或 `function`。缺省值依次为 `default`、`block`、`true`、3000、`standard`。不写入账号的 `save.data`。
 
-[主机](../../apps/mobile/ui/src/model.ts)可带 `jumpId`，引用已保存的直连主机。跳板目标的信任键使用 `via/<jumpId>/<endpoint>`，直连键保持原格式。恢复列表 `resume` 最多 8 个已保存的主机 ID，仅用于显示重新登录入口。
+[主机](../../apps/mobile/ui/src/model.ts)保留布尔字段 `favorite` 以兼容旧资料。新建时写 `false`，编辑时保留原值，不参与筛选和排序。主机可带 `jumpId`，引用已保存的直连主机。跳板目标的信任键使用 `via/<jumpId>/<endpoint>`，直连键保持原格式。恢复列表 `resume` 最多 8 个已保存的主机 ID，仅用于显示重新登录入口。
 
 `probe`、`connect`、`connectSaved` 和 `connectIdentity` 可带 `via`，其值为在线直连会话的 ID。显式空值、未知会话和嵌套跳板均拒绝。认证总时限 120 秒，每轮最多 32 个问题，回答单条不超过 16 KiB、合计不超过 64 KiB。
 
@@ -107,7 +108,25 @@ Web 使用 HttpOnly、SameSite=Lax 的 `tf_session` Cookie，HTTPS 时设置 Sec
 
 [传输](../../apps/mobile/core/src/transfer.rs)使用单独的 SSH 通道，按 32 KiB 分块。进度通知至多每秒 10 次，单次响应超时 15 秒，流式阶段最长 30 分钟。上传仅使用标准 SFTP v3 无覆盖重命名，不使用覆盖扩展。
 
-### 1、账号桥接
+### 1、端口转发与浏览器
+
+[转发任务](../../apps/mobile/core/src/tunnels.rs)按会话独立管理。每次启动使用新的 `rule`。同一会话最多 8 条，含等待启动、正在停止和浏览器临时规则。`localPort` 在三种模式中都指监听端口，取 0 时由监听端自动分配。
+
+| `kind` | 监听位置 | 目标字段 |
+|---|---|---|
+| `local` 或省略 | 设备 `127.0.0.1` | `host`、`port` 由 SSH 服务器连接 |
+| `remote` | 请求 SSH 服务器监听 `127.0.0.1`，实际范围受服务端策略影响 | `host`、`port` 由设备连接 |
+| `dynamic` | 设备 `127.0.0.1`，无认证 SOCKS5 | 省略 `host` 和 `port`，由 SOCKS5 客户端通过 `CONNECT` 指定 |
+
+固定目标端口取 1 至 65535。`forward` 返回成功表示请求已入队，待收到带 `id`、`rule` 的 `forwarded` 后才使用事件中的实际监听端口 `port`。停止以 `unforwarded` 为准。`forwardError.reason` 可为重复规则 `exists`、超额 `limit`、本机监听失败 `bind`、远程分配失败 `remote` 或远程停止未获确认 `stop`。遇到 `stop` 应提示断开 SSH 并核实服务器监听状态。
+
+[网页入口](../../apps/mobile/ui/src/remote-browser.ts)使用 `localPort=0` 且省略 `kind` 的 `forward` 单独申请网页转发，传布尔值 `browserHttps` 选择远端 HTTP 或 HTTPS。手动规则显式传 `kind`。[Android](../../apps/mobile/android/app/src/main/java/io/termferry/mobile/BrowserBridge.java) 和 [iOS](../../apps/mobile/ios/BrowserRoute.swift) 只接受已观察到匹配 `forwarded` 的 `browse`。`id` 与 `rule` 均为 32 个小写十六进制字符，`port` 须为该规则的实际监听端口。`path` 用单个斜线开头，可含查询与片段，禁止反斜线和控制字符。调用方传 URL 编码后的路径，最长 8192 个 ASCII 字符。
+
+每次打开都创建独立网页视图，不注入应用桥。请求限于该转发的同源地址。原生层只连接已批准的 `http://127.0.0.1` 端口。[Rust 网页转发](../../apps/mobile/core/src/browser.rs)在 SSH 上向指定目标发送 HTTP 请求，保留原目标 `Host`，HTTPS 通过 rustls 和 WebPKI 根证书核验原域名或 IP。仅处理 HTTP/1.1，每条网页转发最多 16 个并发请求，单次请求限时 60 秒。禁止跨源重定向、CONNECT 和协议升级。[Android](../../apps/mobile/android/app/src/main/java/io/termferry/mobile/BrowserRoute.java) 使用每次随机的 `.invalid` 域名，仅将同源 GET 和 HEAD 映射到回环端口，逐跳核验重定向，不支持 POST 或 WebSocket。[iOS](../../apps/mobile/ios/Browser.swift) 使用非持久化网页存储、内容规则和导航检查。
+
+用户关闭网页时，原生层通知内置页面 `window.termferryBrowserClosed({id,rule,error?})`。打开失败可返回错误或回调 `error="browser"`。页面按 `id`、`rule` 核对后请求 `unforward`。主动调用 `closeBrowser` 只关闭匹配的视图，单独停止转发仍应用 `unforward`。会话结束或桥重置时清理关联视图和监听。
+
+### 2、账号桥接
 
 [账号操作](../../apps/mobile/core/src/sync.rs)使用 `op=sync` 和下表的 `action`。原生桥在请求外层补充私有 SQLite 路径、32 字节本机解锁密钥的标准 Base64 与页面请求 `request`，专用 JNI 或 `tf_sync` 接收，C 返回值使用 `tf_free` 释放。仅原生层处理 `openUrl` 和 `recoveryCode`，页面不得自行指定外层参数。普通 SSH 不依赖账号库。
 

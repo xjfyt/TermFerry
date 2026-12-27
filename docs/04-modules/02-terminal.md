@@ -6,11 +6,11 @@
 > - [双栏文件管理](../../crates/files/src/lib.rs)、[传输](../../crates/files/src/transfer.rs)
 >
 > **维护提示** — 会话模型、输入输出、传输与转发行为变化时更新
-> **最后验证** — 2026-12-27（常驻主页、后台会话与桌面配色）
+> **最后验证** — 2026-12-27（连接管理、会话工具、转发与内置浏览器）
 
 **CURRENT · 实现范围**。桌面、移动宿主和 Web 网关共用 Rust SSH 层。桌面在本机选择身份和信任策略。Web 网关只接收服务端预先授权的目标和独立凭据。
 
-[移动会话](../../apps/mobile/core/src/session.rs)复用已认证的直连会话作为单层跳板。目标另行探测、核对指纹和认证，路由失效时停止连接。交互问题与回答关联本轮随机标识。移动本地转发限制在设备 IPv4 回环，规则随会话结束清理。[重连](../../apps/mobile/ui/src/sessions.ts)要复核资料库、账号、跳板和目标。只读历史截取活动屏幕和回滚文本，最多 128 Ki 个 UTF-16 码元。重连不回放旧输入或终端控制序列。详见[移动操作](../11-hosts/03-mobile/01-overview.md)。
+[移动会话](../../apps/mobile/core/src/session.rs)复用已认证的直连会话作为单层跳板。目标另行探测、核对指纹和认证，路由失效时停止连接。交互问题与回答关联本轮随机标识。移动端规则随会话结束清理。[重连](../../apps/mobile/ui/src/sessions.ts)要复核资料库、账号、跳板和目标。只读历史截取活动屏幕和回滚文本，最多 128 Ki 个 UTF-16 码元。重连不回放旧输入或终端控制序列。详见[移动操作](../11-hosts/03-mobile/01-overview.md)。
 
 移动端点按已保存的直连主机时，若账号已有无冲突的主机指纹、用户名和可用的关联身份，可跳过单独探测。正式 SSH 握手仍在发送凭据前检查公钥。长按「选择登录方式」可改用其他身份。账号身份的[使用条件](03-sync.md)由 Rust 重新核对。
 
@@ -47,7 +47,7 @@
 - 网络和绘制之间使用有界队列。关闭视图时取消接收或待发送任务，单通道拥塞仍可能影响同一 SSH 连接上的吞吐量。大输出与 SFTP 并行要做独立压力测试。
 - 本地终端使用 portable-pty，和 SSH 通道共用输入输出适配。调整尺寸通过 PTY 更新，不需要重新认证。
 - Web 浏览器使用 xterm.js 处理终端字节。Web 与桌面不共享私钥，也不共享活动 shell 进程。
-- [移动终端](../../apps/mobile/ui/src/terminal.ts)按会话保留独立的 xterm.js 实例。[标签栏](../../apps/mobile/ui/src/session-tabs.ts)挂在应用根节点。主页与管理页仍显示后台标签，切换时保留每个终端的通道和输出。跳板登录或 SFTP 准备完成时若标签在后台，重回前台且弹窗关闭后再执行下一步。长按复制按[可见网格](../../apps/mobile/ui/src/terminal-touch.ts)合并折行，支持双指调整字号。辅助栏的方向键支持按住连发，组合键单次生效。[终端偏好](../../apps/mobile/ui/src/terminal-options.ts)控制本机配色、光标和回滚行数。桌面预设由[共享模型](../../crates/model/src/presets.rs)生成[离线色表](../../apps/mobile/ui/src/terminal-palettes.json)，含普通与高亮 ANSI、光标及选区。账号主机指定的有效主题固定到本次会话，标题栏随当前标签切换。
+- [移动终端](../../apps/mobile/ui/src/terminal.ts)按会话保留独立的 xterm.js 实例。[标签栏](../../apps/mobile/ui/src/session-tabs.ts)挂在应用根节点。连接管理、SFTP 与终端共用标签栏，标签使用主机名称及系统图标，切换时保留每个终端的通道和输出。跳板登录或所选工具准备完成时若标签在后台，重回前台且弹窗关闭后再执行下一步。长按复制按[可见网格](../../apps/mobile/ui/src/terminal-touch.ts)合并折行，支持双指调整字号。辅助栏的方向键支持按住连发，组合键单次生效。[终端偏好](../../apps/mobile/ui/src/terminal-options.ts)控制本机配色、光标和回滚行数。桌面预设由[共享模型](../../crates/model/src/presets.rs)生成[离线色表](../../apps/mobile/ui/src/terminal-palettes.json)，含普通与高亮 ANSI、光标及选区。账号主机指定的有效主题固定到本次会话，标题栏随当前标签切换。
 
 ## 三、文件与转发
 
@@ -60,6 +60,10 @@
 | 本地 | 桌面监听，经 SSH 服务器连接指定目标 | 回环监听，目标主机名由远端解析 |
 | 远程 | 请求 SSH 服务器监听，已注册通道连接桌面侧目标 | 仅请求回环监听，管理员需核实远端 GatewayPorts 策略不会强制对外绑定 |
 | 动态 | 桌面 SOCKS5，经远端连接目标 | 回环监听，仅 CONNECT，无密码协商，拒绝 UDP 与 BIND |
+
+[移动转发](../../apps/mobile/core/src/tunnels.rs)按会话管理最多 8 条规则。设备端本地转发和动态 SOCKS5 限制在 IPv4 回环，远程转发向 SSH 服务器申请回环监听，实际范围受服务器配置影响。任务单独等待服务器响应，期间终端仍可输入。若取消未获远端确认，需断开 SSH 并检查服务端监听。
+
+[移动浏览器](../../apps/mobile/ui/src/remote-browser.ts)单独申请临时转发，使用独立的 [Android 网页视图](../../apps/mobile/android/app/src/main/java/io/termferry/mobile/TunnelBrowser.java)或 [iOS 网页视图](../../apps/mobile/ios/Browser.swift)，网页不持有原生桥。目标地址、导航限制与关闭流程见[移动接口](../10-developer-api/00-overview.md)。
 
 [桌面规则编辑器](../../crates/forms/src/view/forwarding.rs)按方向标出监听与目标，主机选择按分组展示。转发必须主动启动。每条规则最多 64 条并发流，停止时一并取消。动态转发的本机端口可能被同机其他进程访问，使用完毕应关闭。远程申请超时后无法确认分配状态，会断开所在传输连接以避免远端遗留监听。
 
