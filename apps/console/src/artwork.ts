@@ -1,4 +1,3 @@
-/// <reference types="vite/client" />
 // Shared by the console and mobile shell. Avoid importing either host's UI
 // bootstrap here. A host value can only select known desktop artwork.
 const masks = import.meta.glob<string>('../../../crates/icons/assets/*.svg', { eager: true, query: '?url', import: 'default' })

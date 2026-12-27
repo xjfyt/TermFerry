@@ -141,7 +141,7 @@
 
 - 本地 Rustfmt、严格 Clippy 与 222 项 Rust 测试通过。9 项需独立服务或数据库的测试按默认设置跳过。控制台 12 项与移动界面 26 项单测、两套生产前端构建、3 项桌面打包单测、工作流静态校验和文档检查通过。
 - 本地 Apple Silicon 桌面 Release 链接通过。Android 未签名 APK 通过包名、版本、架构、16 KiB 对齐、界面资源与调试标志校验，21 项 Release JVM 测试通过，Lint 无错误、2 项既有警告。iOS 四组原生测试通过，真机 Release 使用优化 Rust 静态库与 Swift 代码，输出未签名应用 ZIP。
-- 提交时远端作业尚未触发。请按目标提交在 [TermFerry CI](https://github.com/xjfyt/TermFerry/actions/workflows/ci.yml) 核对各作业与制品清单。未安装未签名移动包，未创建发行标签、上传商店或发布 GitHub Release。
+- [首轮主线构建](https://github.com/xjfyt/TermFerry/actions/runs/52064941194)的移动作业在共享图标处找不到控制台目录的 Vite 类型。拆分两个前端的类型入口后，仅安装移动依赖的干净目录通过 26 项测试和生产构建，三份界面文件与本地原产物逐字节一致。控制台 12 项测试和生产构建也通过。按目标提交在 [TermFerry CI](https://github.com/xjfyt/TermFerry/actions/workflows/ci.yml) 核对各作业与制品清单。未安装未签名移动包，未创建发行标签、上传商店或发布 GitHub Release。
 
 ## 三、开发预览验证记录
 

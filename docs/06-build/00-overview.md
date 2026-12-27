@@ -66,7 +66,7 @@ Windows 作业在临时运行器上依次静默安装、重装和卸载，用 `d
 
 ### 2、Android 和 Apple 移动端
 
-从仓库根执行，使用工作区 Rust 和 Node 24。[移动界面](../../apps/mobile/ui/package.json)单独打包到 `apps/mobile/dist`，两个宿主的应用界面只加载本地资源，SSH 网页使用独立的原生视图。工作流检查 Rust、界面单测和编译。布局测试、APK 与 Apple 工程在本机运行。
+从仓库根执行，使用工作区 Rust 和 Node 24。[移动界面](../../apps/mobile/ui/package.json)单独打包到 `apps/mobile/dist`，两个宿主的应用界面只加载本地资源，SSH 网页使用独立的原生视图。移动 Release 作业只安装移动界面依赖，两个前端分别声明 Vite 类型。修改共享图标时，在未安装控制台依赖的干净目录复核移动界面构建。布局测试与真机交互在本机运行。
 
 ```sh
 cargo test --locked -p termferry-mobile -p termferry-ssh -p termferry-vault
