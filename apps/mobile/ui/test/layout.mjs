@@ -76,9 +76,12 @@ try {
     await check('first launch')
     await tap('.welcome .primary')
     const values=['中文主机'.repeat(15),'host.example','2222','demo','example-group-'.repeat(4)]
-    for (const [i,v] of values.entries()) await page.locator('dialog.editor input').nth(i).fill(v)
+    const fields=['name','address','port','user','group'].map(key=>page.locator('.editor .edit-'+key))
+    for (const [i,v] of values.entries()) await fields[i].fill(v)
+    // Inspect the settled layout, not the clipped edge of the entry slide.
+    await page.locator('.editor>.sheet-body').evaluate(body=>Promise.allSettled(body.getAnimations().map(a=>a.finished)))
     await check('draft')
-    assert.deepEqual(await page.locator('dialog.editor input').evaluateAll(fields=>fields.map(f=>f.value)),values)
+    assert.deepEqual(await Promise.all(fields.map(field=>field.inputValue())),values)
     await tap('.editor .sheet-foot .subtle')
     assert.equal(await page.locator('.host-card .star,.host-card .edit-host').count(),0)
     await visible('.host-card .host-link .badge')
