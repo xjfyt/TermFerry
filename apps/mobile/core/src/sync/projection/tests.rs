@@ -3,7 +3,11 @@ use serde_json::{Value, json};
 use termferry_model::{AuthKind, Forward, Group, KnownHost, Record, Snippet};
 
 fn save(store: &Store, profile: Profile) -> Result<()> {
-    super::save(store, profile, None)
+    super::save(store, profile, None, None)
+}
+
+fn edit(store: &Store, profile: Profile, patch: Value) -> Result<()> {
+    super::save(store, profile, None, Some(&serde_json::from_value(patch)?))
 }
 
 fn credential(
@@ -99,7 +103,7 @@ fn linked_credentials_require_an_exact_direct_binding_and_a_valid_pin() -> Resul
 }
 
 #[test]
-fn desktop_host_theme_is_read_only_and_limited_to_known_presets() -> Result<()> {
+fn profile_excludes_the_desktop_theme_and_projection_uses_known_presets() -> Result<()> {
     let store = Store::ephemeral()?;
     let mut record = Record::new(Data::Host(host("theme.example")));
     let id = mobile_id(&record.id).unwrap();
@@ -128,7 +132,7 @@ fn desktop_host_theme_is_read_only_and_limited_to_known_presets() -> Result<()> 
 }
 
 #[test]
-fn desktop_groups_icons_and_tags_are_read_only_and_filtered() -> Result<()> {
+fn ordinary_saves_preserve_desktop_groups_icons_and_filtered_tags() -> Result<()> {
     let store = Store::ephemeral()?;
     let group = Record::new(Data::Group(Group {
         label: "Demo".into(),
@@ -156,7 +160,8 @@ fn desktop_groups_icons_and_tags_are_read_only_and_filtered() -> Result<()> {
     assert!(state.groups.iter().any(|g| g.id == gid));
     assert_eq!(
         serde_json::to_value(&state)?["hostMeta"][&id],
-        json!({"tags":["dev"], "osIcon":"debian", "groupId":gid})
+        json!({"tags":["dev"], "tagsLocked":true, "osIcon":"debian", "manualIcon":"debian",
+               "hasNote":true, "groupId":gid})
     );
     assert!(!serde_json::to_string(&state)?.contains("private-note"));
     let mut forged = serde_json::to_value(&state.data)?;
@@ -197,6 +202,153 @@ fn desktop_os_cache_survives_mobile_edits_without_overriding_manual_icons() -> R
     }
     store.reset_os(&termferry_model::os_cache_key(&machine))?;
     assert_eq!(snapshot(&store)?.host_meta[&id].os_icon, None);
+    Ok(())
+}
+
+#[test]
+fn editor_creates_updates_and_resets_one_host_without_freezing_detected_icons() -> Result<()> {
+    let store = Store::ephemeral()?;
+    let mut profile = snapshot(&store)?.data;
+    let id = Uuid::new_v4().simple().to_string();
+    profile.hosts.push(serde_json::from_value(json!({
+        "id":id,"host":"demo.example","port":22,"label":"","username":"demo",
+        "favorite":false,"group":""
+    }))?);
+    let note = "测试\nline\t2";
+    edit(
+        &store,
+        profile,
+        json!({
+            "hostId":id,"theme":"forest","tags":["test"],"note":note,"backspace":"del"
+        }),
+    )?;
+    store.remember_os(&host("demo.example"), "ubuntu")?;
+    let state = snapshot(&store)?;
+    let meta = &state.host_meta[&id];
+    assert_eq!(meta.os_icon, Some("ubuntu"));
+    assert!(meta.manual_icon.is_none());
+    assert_eq!(meta.backspace, Some("del"));
+    assert_eq!(details(&store, &id)?, json!({"ok":true,"note":note}));
+    edit(&store, state.data, json!({"hostId":id, "osIcon":"debian"}))?;
+    let state = snapshot(&store)?;
+    let meta = &state.host_meta[&id];
+    assert_eq!(meta.os_icon, Some("debian"));
+    assert_eq!(meta.manual_icon, Some("debian"));
+    assert_eq!(meta.theme, Some("forest"));
+    assert_eq!(meta.tags, ["test"]);
+    assert_eq!(details(&store, &id)?["note"], note);
+    edit(
+        &store,
+        state.data,
+        json!({
+            "hostId":id, "osIcon":"","theme":"","tags":[],"note":"","backspace":""
+        }),
+    )?;
+    let state = snapshot(&store)?;
+    assert_eq!(
+        serde_json::to_value(&state.host_meta[&id])?,
+        json!({"osIcon":"ubuntu"})
+    );
+    assert_eq!(details(&store, &id)?, json!({"ok":true,"note":""}));
+    Ok(())
+}
+
+#[test]
+fn exact_group_can_move_between_duplicate_names_and_remove_a_host_from_its_group() -> Result<()> {
+    let store = Store::ephemeral()?;
+    let group = Record::new(Data::Group(Group {
+        label: "Demo".into(),
+    }));
+    let target = Record::new(group.data.clone());
+    let machine = Record::new(Data::Host(Host {
+        group_id: Some(group.id.clone()),
+        ..host("demo.example")
+    }));
+    let id = mobile_id(&machine.id).unwrap();
+    let destination = mobile_id(&target.id).unwrap();
+    store.put_many(&[group, target, machine])?;
+    edit(
+        &store,
+        snapshot(&store)?.data,
+        json!({"hostId":id,"groupId":destination}),
+    )?;
+    let mut state = snapshot(&store)?;
+    assert_eq!(state.host_meta[&id].group_id.as_ref(), Some(&destination));
+    state.data.hosts[0].group.clear();
+    edit(&store, state.data, json!({"hostId":id,"groupId":""}))?;
+    assert!(snapshot(&store)?.host_meta[&id].group_id.is_none());
+    Ok(())
+}
+
+#[test]
+fn invalid_edit_cannot_commit_ordinary_changes_or_overwrite_hidden_desktop_fields() -> Result<()> {
+    let store = Store::ephemeral()?;
+    let machine = Record::new(Data::Host(Host {
+        tags: vec!["visible".into(), "invalid\n".into()],
+        note: "😄".repeat(2049),
+        ..host("demo.example")
+    }));
+    let hidden = Record::new(Data::Host(Host {
+        port: 0,
+        note: "hidden-note".into(),
+        ..host("hidden.example")
+    }));
+    let id = mobile_id(&machine.id).unwrap();
+    let hidden_id = mobile_id(&hidden.id).unwrap();
+    store.put_many(&[machine, hidden])?;
+    assert!(details(&store, &hidden_id).is_err());
+    assert_eq!(
+        details(&store, &id)?,
+        json!({"ok":true,"note":"","noteLocked":true})
+    );
+    let version = store.generation();
+    for patch in [
+        json!({"hostId":hidden_id,"theme":"forest"}),
+        json!({"hostId":id,"tags":["visible"]}),
+        json!({"hostId":id,"note":""}),
+        json!({"hostId":id,"groupId":id}),
+        json!({"hostId":id,"osIcon":"https://invalid.example"}),
+        json!({"hostId":id,"theme":"custom"}),
+        json!({"hostId":id,"backspace":"enter"}),
+        json!({"hostId":id,"backspace":null}),
+        json!({"hostId":id,"identityId":null}),
+        json!({"hostId":id,"startupSnippetId":id}),
+    ] {
+        let mut state = snapshot(&store)?;
+        state.data.hosts[0].label = "must not commit".into();
+        assert!(edit(&store, state.data, patch).is_err());
+        assert_eq!(store.generation(), version);
+    }
+    edit(
+        &store,
+        snapshot(&store)?.data,
+        json!({"hostId":id,"theme":"light"}),
+    )?;
+    let state = snapshot(&store)?;
+    assert_eq!(state.host_meta[&id].theme, Some("light"));
+    assert!(state.host_meta[&id].tags_locked);
+    assert!(state.host_meta[&id].has_note);
+    Ok(())
+}
+
+#[test]
+fn editor_rejects_unsupported_text_without_partially_replacing_tags() -> Result<()> {
+    let store = Store::ephemeral()?;
+    let machine = Record::new(Data::Host(host("demo.example")));
+    let id = mobile_id(&machine.id).unwrap();
+    store.put(&machine)?;
+    let version = store.generation();
+    for patch in [
+        json!({"hostId":id, "tags":vec!["x";65]}),
+        json!({"hostId":id, "tags":["a"," "]}),
+        json!({"hostId":id, "tags":["a","x\t"]}),
+        json!({"hostId":id, "tags":["a","😄".repeat(49)]}),
+        json!({"hostId":id, "tags":["a"], "note":"\u{202e}bad"}),
+        json!({"hostId":id, "tags":["a"], "note":"😄".repeat(2049)}),
+    ] {
+        assert!(edit(&store, snapshot(&store)?.data, patch).is_err());
+        assert_eq!(store.generation(), version);
+    }
     Ok(())
 }
 
@@ -819,12 +971,20 @@ fn association_rejects_missing_fields_unusable_secrets_and_indirect_routes_atomi
     ] {
         let mut profile = snapshot(&store)?.data;
         profile.hosts[0].label = "must not commit".into();
-        assert!(super::save(&store, profile, Some(serde_json::from_value(binding)?)).is_err());
+        assert!(
+            super::save(
+                &store,
+                profile,
+                Some(serde_json::from_value(binding)?),
+                None
+            )
+            .is_err()
+        );
         assert_eq!(store.generation(), version);
     }
     let profile = snapshot(&store)?.data;
     let unlink = serde_json::from_value(json!({"hostId":id,"identityId":null}))?;
-    super::save(&store, profile, Some(unlink))?;
+    super::save(&store, profile, Some(unlink), None)?;
     assert!(snapshot(&store)?.host_meta[&id].identity_id.is_none());
     assert!(snapshot(&store)?.identities.is_empty());
     Ok(())

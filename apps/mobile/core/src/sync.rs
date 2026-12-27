@@ -100,6 +100,13 @@ enum Action {
         generation: u64,
         data: Box<projection::Profile>,
         binding: Option<projection::Association>,
+        #[serde(rename = "hostEdit")]
+        host_edit: Option<Box<projection::HostEdit>>,
+    },
+    HostDetails {
+        generation: u64,
+        #[serde(rename = "hostId")]
+        host_id: String,
     },
     Trust(PinEdit),
     ForgetPin(PinEdit),
@@ -257,11 +264,22 @@ impl Account {
                 generation,
                 data,
                 binding,
+                host_edit,
             } if s.approved => {
                 if generation != self.store.generation() {
                     return Err("stale");
                 }
-                projection::save(&self.store, *data, binding).map_err(|_| "save")?;
+                projection::save(&self.store, *data, binding, host_edit.as_deref())
+                    .map_err(|_| "save")?;
+            }
+            Action::HostDetails {
+                generation,
+                host_id,
+            } if s.approved => {
+                if generation != self.store.generation() {
+                    return Err("stale");
+                }
+                return projection::details(&self.store, &host_id).map_err(|_| "vault");
             }
             Action::Trust(ref pin) | Action::ForgetPin(ref pin) if s.approved => {
                 if pin.generation != self.store.generation() {

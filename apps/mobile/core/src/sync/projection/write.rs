@@ -1,4 +1,6 @@
-use super::{Association, Data, Device, Library, MobileHost, PREF, Profile, desktop_id, input};
+use super::{
+    Association, Data, Device, HostEdit, Library, MobileHost, PREF, Profile, desktop_id, input,
+};
 use anyhow::{Context, Result, ensure};
 use std::collections::{BTreeMap, BTreeSet};
 use termferry_model::{Group, Record, Snippet};
@@ -83,6 +85,7 @@ impl Changes {
         h: &MobileHost,
         old: Option<&MobileHost>,
         binding: Option<&Association>,
+        edit: Option<&HostEdit>,
     ) -> Result<()> {
         let id = desktop_id(&h.id)?;
         self.check(library, &id, old.is_some())?;
@@ -106,8 +109,27 @@ impl Changes {
             dest.port = h.port;
             dest.jump_id = h.jump_id.as_deref().map(desktop_id).transpose()?;
         }
-        if old.is_none_or(|v| h.group != v.group) {
+        if let Some(group) = edit.and_then(|e| e.group_id.as_deref()) {
+            // The editor may distinguish folders with identical names. The
+            // ID and the profile label must still describe the same folder.
+            if group.is_empty() {
+                ensure!(h.group.is_empty(), "Group label mismatch");
+                dest.group_id = None;
+            } else {
+                let group = desktop_id(group)?;
+                ensure!(
+                    !library.conflicts.contains(&group)
+                        && input::display_label(&h.group, 64)
+                        && matches!(library.records.get(&group), Some(Data::Group(g)) if g.label == h.group),
+                    "Group mismatch"
+                );
+                dest.group_id = Some(group);
+            }
+        } else if old.is_none_or(|v| h.group != v.group) {
             dest.group_id = self.group(&h.group)?;
+        }
+        if let Some(edit) = edit {
+            edit.apply(&mut dest)?;
         }
         if let Some(binding) = binding {
             ensure!(
@@ -181,6 +203,7 @@ impl Library {
         store: &Store,
         next: Profile,
         binding: Option<Association>,
+        edit: Option<&HostEdit>,
     ) -> Result<()> {
         let current = self.project(store).data;
         // New direct trust is always an explicit, generation-checked operation.
@@ -197,14 +220,22 @@ impl Library {
                 .is_none_or(|b| next.hosts.iter().any(|h| h.id == b.host_id)),
             "Missing host for identity"
         );
+        if let Some(edit) = edit {
+            ensure!(
+                next.hosts.iter().any(|h| h.id == edit.host_id)
+                    && binding.as_ref().is_none_or(|b| b.host_id == edit.host_id),
+                "Invalid edit target"
+            );
+        }
         let mut hosts: BTreeMap<_, _> = current.hosts.iter().map(|h| (&h.id, h)).collect();
         let mut snippets: BTreeMap<_, _> = current.snippets.iter().map(|s| (&s.id, s)).collect();
         let mut changes = Changes::new(self);
         for h in &next.hosts {
             let old = hosts.remove(&h.id);
             let link = binding.as_ref().filter(|b| b.host_id == h.id);
-            if old != Some(h) || link.is_some() {
-                changes.host(self, h, old, link)?;
+            let patch = edit.filter(|e| e.host_id == h.id);
+            if old != Some(h) || link.is_some() || patch.is_some() {
+                changes.host(self, h, old, link, patch)?;
             }
         }
         for s in &next.snippets {

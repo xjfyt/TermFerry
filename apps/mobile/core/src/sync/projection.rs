@@ -1,6 +1,7 @@
 //! The account library is a view of the encrypted vault, not a second copy of
 //! its records. Only representable hosts and single-line snippets are editable.
 //! Private device preferences live in the same local transaction as edits.
+mod edit;
 mod identities;
 mod input;
 #[cfg(test)]
@@ -9,6 +10,7 @@ mod trust;
 mod write;
 
 use anyhow::{Result, ensure};
+pub(super) use edit::{HostEdit, details};
 pub(super) use identities::credential;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -36,8 +38,8 @@ pub(super) struct Snapshot {
     pub host_meta: BTreeMap<String, HostMeta>,
 }
 
-// These fields live outside Profile. They cannot be supplied by the page on
-// save, and group IDs distinguish desktop folders with the same display name.
+// Display metadata lives outside Profile. Editing one host never sends the
+// projection back as a replacement for the original desktop records.
 #[derive(Serialize)]
 pub(super) struct GroupRow {
     id: String,
@@ -82,7 +84,15 @@ pub(super) struct HostMeta {
     #[serde(skip_serializing_if = "Option::is_none")]
     os_icon: Option<&'static str>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    manual_icon: Option<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     theme: Option<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    backspace: Option<&'static str>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    has_note: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    tags_locked: bool,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     tags: Vec<String>,
 }
@@ -91,7 +101,11 @@ impl HostMeta {
     fn new(store: &Store, host: &Host, entry: &MobileHost) -> Self {
         // Store::list deliberately strips detected_os from editable records.
         // Read the endpoint cache with the same manual override as desktop.
-        let icon = store.os_icon(host);
+        let icon = |name: &str| {
+            OS_ICONS
+                .iter()
+                .find_map(|&(slug, _)| slug.eq_ignore_ascii_case(name.trim()).then_some(slug))
+        };
         let theme = match host.theme.as_str() {
             "Homebrew" => "homebrew",
             name => name,
@@ -103,12 +117,18 @@ impl HostMeta {
                 .as_deref()
                 .filter(|_| !entry.group.is_empty())
                 .and_then(mobile_id),
-            os_icon: OS_ICONS
-                .iter()
-                .find_map(|&(slug, _)| slug.eq_ignore_ascii_case(icon.trim()).then_some(slug)),
+            os_icon: icon(&store.os_icon(host)),
+            manual_icon: icon(&host.os_icon),
             theme: TERMINAL_THEMES
                 .iter()
                 .find_map(|&(id, _)| (id == theme).then_some(id)),
+            backspace: match host.backspace.as_str() {
+                "bs" => Some("bs"),
+                "del" => Some("del"),
+                _ => None,
+            },
+            has_note: !host.note.is_empty(),
+            tags_locked: !input::tags(&host.tags),
             tags: host
                 .tags
                 .iter()
@@ -437,8 +457,13 @@ pub(super) fn snapshot(store: &Store) -> Result<Snapshot> {
     Ok(library.project(store))
 }
 
-pub(super) fn save(store: &Store, next: Profile, binding: Option<Association>) -> Result<()> {
+pub(super) fn save(
+    store: &Store,
+    next: Profile,
+    binding: Option<Association>,
+    edit: Option<&HostEdit>,
+) -> Result<()> {
     let library = Library::load(store)?;
     next.validate()?;
-    library.write(store, next, binding)
+    library.write(store, next, binding, edit)
 }

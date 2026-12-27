@@ -46,6 +46,7 @@ const PASSWORD: &str = "test-only-password-marker";
 const PASSPHRASE: &str = "fixture-only-key-passphrase";
 const KEY_HEADER: &str = "BEGIN OPENSSH PRIVATE KEY";
 const NOTE: &str = "desktop-only-note-marker";
+const EDITED_NOTE: &str = "tablet-note-marker";
 
 #[derive(Default)]
 struct Peer {
@@ -173,6 +174,7 @@ async fn api(
     assert!(!q["ciphertext"].as_str().unwrap().is_empty());
     for marker in [
         NOTE,
+        EDITED_NOTE,
         PASSWORD,
         PASSPHRASE,
         KEY_HEADER,
@@ -218,6 +220,13 @@ fn request(path: &Path, mut action: Value) -> Value {
     bridge(message, tf_sync)
 }
 
+fn host_details(path: &Path, state: &Value, id: &str) -> Value {
+    request(
+        path,
+        json!({"action":"hostDetails","generation":state["generation"],"hostId":id}),
+    )
+}
+
 fn bridge(message: Value, call: unsafe extern "C" fn(*const c_char) -> *mut c_char) -> Value {
     let input = CString::new(message.to_string()).unwrap();
     // SAFETY: input lives through the call. Copy the response before freeing it exactly once.
@@ -238,7 +247,11 @@ fn bridge(message: Value, call: unsafe extern "C" fn(*const c_char) -> *mut c_ch
     ] {
         assert!(!String::from_utf8_lossy(&raw).contains(marker));
     }
-    serde_json::from_slice(&raw).unwrap()
+    let reply: Value = serde_json::from_slice(&raw).unwrap();
+    if message["request"]["action"] != "hostDetails" || reply["ok"] != true {
+        assert!(!String::from_utf8_lossy(&raw).contains(EDITED_NOTE));
+    }
+    reply
 }
 
 async fn mobile(path: &Path, action: Value) -> Value {
@@ -415,15 +428,32 @@ async fn reuse_encrypted_key(
     assert_eq!(data["hosts"][0]["username"], "demo");
     data["hosts"][0]["username"] = "deploy".into();
     let host_id = connect["hostId"].as_str().unwrap();
+    let group_id = &state["hostMeta"][host_id]["groupId"];
     let linked = mobile(
         path,
         json!({
             "action":"save", "generation":state["generation"], "data":data,
-            "binding":{"hostId":host_id,"identityId":key_id}
+            "binding":{"hostId":host_id,"identityId":key_id},
+            "hostEdit":{"hostId":host_id,"groupId":group_id,"tags":["build","测试"],
+                "osIcon":"ubuntu","theme":"forest","backspace":"bs","note":EDITED_NOTE}
         }),
     )
     .await;
-    assert_eq!(linked["hostMeta"][host_id]["identityId"], key_id);
+    let meta = &linked["hostMeta"][host_id];
+    assert_eq!(meta["identityId"], key_id);
+    assert_eq!(&meta["groupId"], group_id);
+    assert_eq!(meta["tags"], json!(["build", "测试"]));
+    assert_eq!(meta["manualIcon"], "ubuntu");
+    assert_eq!(meta["osIcon"], "ubuntu");
+    assert_eq!(meta["theme"], "forest");
+    assert_eq!(meta["backspace"], "bs");
+    assert_eq!(meta["hasNote"], true);
+    assert_eq!(host_details(path, &state, host_id)["error"], "stale");
+    assert_eq!(host_details(path, &linked, &key_id)["ok"], false);
+    assert_eq!(
+        host_details(path, &linked, host_id),
+        json!({"ok":true,"note":EDITED_NOTE})
+    );
     assert_eq!(linked["identities"][host_id], "key");
     assert_eq!(request(path, once)["error"], "stale", "stale key selection");
     assert_eq!(request(path, connect.clone())["ok"], false, "previous user");
@@ -434,9 +464,31 @@ async fn reuse_encrypted_key(
     desktop.sync().await?;
     let records = desktop.list()?;
     assert!(records.contains(synced_key));
-    assert!(records.iter().any(|r| r.id.replace('-', "") == host_id
-        && matches!(&r.data, RecordData::Host(h)
-            if h.identity_id.as_ref() == Some(&synced_key.id) && h.username == "deploy")));
+    let mut host = records
+        .into_iter()
+        .find(|r| r.id.replace('-', "") == host_id)
+        .unwrap();
+    let RecordData::Host(h) = &mut host.data else {
+        panic!("missing synced host")
+    };
+    assert_eq!(h.identity_id.as_ref(), Some(&synced_key.id));
+    assert_eq!(h.username, "deploy");
+    assert_eq!(h.tags, ["build", "测试"]);
+    assert_eq!(h.os_icon, "ubuntu");
+    assert_eq!(h.theme, "forest");
+    assert_eq!(h.backspace, "bs");
+    assert_eq!(h.note, EDITED_NOTE);
+    // A later desktop edit should refresh the projected options while
+    // keeping the note behind an explicit request for this host.
+    h.theme = "dark".into();
+    desktop.put(&host)?;
+    desktop.sync().await?;
+    let refreshed = mobile(path, json!({"action":"run"})).await;
+    assert_eq!(refreshed["hostMeta"][host_id]["theme"], "dark");
+    assert_eq!(
+        host_details(path, &refreshed, host_id),
+        json!({"ok":true,"note":EDITED_NOTE})
+    );
     Ok(bound)
 }
 
@@ -631,6 +683,8 @@ async fn mobile_and_desktop_pair_sync_and_revoke() -> anyhow::Result<()> {
     assert_eq!(state["hostMeta"][&id]["groupId"], state["groups"][0]["id"]);
     assert_eq!(state["hostMeta"][&id]["tags"], json!(["tag"]));
     assert_eq!(state["hostMeta"][&id]["osIcon"], "debian");
+    assert_eq!(state["hostMeta"][&id]["manualIcon"], "debian");
+    assert_eq!(state["hostMeta"][&id]["hasNote"], true);
     assert!(data["hosts"][0].get("tags").is_none());
     assert_eq!(data["snippets"][0]["command"], "hostname -s");
     assert_eq!(state["identities"][&id], "password");
@@ -724,6 +778,7 @@ async fn mobile_and_desktop_pair_sync_and_revoke() -> anyhow::Result<()> {
     assert_eq!(revoked["fault"], "revoked");
     assert!(revoked["data"].is_null());
     assert!(revoked["identityList"].is_null() && revoked["knownHosts"].is_null());
+    assert_eq!(host_details(path, &revoked, &id)["ok"], false);
     assert_eq!(request(path, connect)["ok"], false, "revoked account");
     assert!(
         !Store::open_mobile(path, Zeroizing::new(KEY))?
@@ -749,6 +804,7 @@ async fn mobile_and_desktop_pair_sync_and_revoke() -> anyhow::Result<()> {
     assert_eq!(signed_in["data"]["hosts"], json!([]));
     assert_eq!(signed_in["identityList"], json!([]));
     assert_eq!(signed_in["knownHosts"], json!([]));
+    assert_eq!(host_details(path, &signed_in, &id)["ok"], false);
     assert!(peer.lock().unwrap().log.is_empty());
     mobile(path, json!({"action":"logout"})).await;
     let restored = mobile(path, json!({"action":"switchServer","server":server})).await;

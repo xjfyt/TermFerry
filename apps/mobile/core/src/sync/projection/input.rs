@@ -5,11 +5,23 @@ use anyhow::{Result, ensure};
 use regex::Regex;
 use std::{collections::BTreeSet, net::Ipv6Addr, sync::LazyLock};
 
+fn printable(c: char) -> bool {
+    !c.is_control() && !matches!(c, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+}
+
 pub(super) fn clean(value: &str, max: usize) -> bool {
-    value.encode_utf16().count() <= max
-        && !value.chars().any(|c| {
-            c.is_control() || matches!(c, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
-        })
+    value.encode_utf16().count() <= max && value.chars().all(printable)
+}
+
+pub(super) fn note(value: &str) -> bool {
+    value.encode_utf16().count() <= 4096
+        && value
+            .chars()
+            .all(|c| printable(c) || matches!(c, '\r' | '\n' | '\t'))
+}
+
+pub(super) fn tags(tags: &[String]) -> bool {
+    tags.len() <= 64 && tags.iter().all(|tag| display_label(tag, 96))
 }
 
 fn blank(value: &str) -> bool {
