@@ -122,6 +122,8 @@ try {
         .map(el=>el.className))
       assert.deepEqual(overflow,[],locale+' '+width+'×'+height)
     }
+    const openLab=()=>tap('.group-link:has-text("Lab")')
+    await openLab()
     await visible('.host-link:has-text("Tablet")')
     const initial=(await read()).local
     assert.deepEqual((await read()).requests.map(m=>m.op),['load'])
@@ -188,6 +190,7 @@ try {
     assert.equal((await read()).peer.revoked,true)
     await tap('.sync-sheet .sheet-foot .subtle')
     await back()
+    await openLab()
     await visible('.host-link:has-text("Desk")')
     assert.equal(await page.locator('.host-link:has-text("Tablet")').count(),0)
 
@@ -280,6 +283,7 @@ try {
     await tap('.sync-local')
     await visible('.sync-local[aria-pressed=true]')
     await back()
+    await openLab()
     assert.equal(await page.locator('.host-link').count(),1)
     await visible('.star[aria-pressed=true]')
     await show()
@@ -289,6 +293,7 @@ try {
     await tap('.alert .danger')
     await visible('.sync-login')
     await back()
+    await openLab()
     await visible('.host-link:has-text("Tablet")')
     const final=await read()
     assert.equal(final.loggedIn,false)

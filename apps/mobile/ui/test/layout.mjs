@@ -57,7 +57,7 @@ try {
           }
           const fp=q('.auth .fingerprint')
           if (fp && r(fp).bottom>r(q('.sheet-foot')).top+1) bad.push('fingerprint obscured')
-          const quick=q('.welcome .quick')
+          const quick=q('.host-heading .quick')
           if (quick && top.id==='app' && r(quick).bottom>r(q('.main')).bottom+1) bad.push('quick connect obscured')
           const screen=q('.xterm-screen')
           if (screen && screen.offsetHeight && top.id==='app') {

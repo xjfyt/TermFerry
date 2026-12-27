@@ -1,0 +1,483 @@
+import {
+  ArrowDownAZ, ArrowUpAZ, Check, ChevronDown, ChevronRight, Clock, Copy, Ellipsis, FileUp, FolderOpen,
+  FolderPlus, LayoutGrid, List, LockKeyhole, Pencil, Plus, Search, Server, SquareTerminal, Star, Tags, Terminal, X,
+} from 'lucide'
+import { badge } from '../../../console/src/artwork'
+import { openConfig } from './config'
+import { type Host, endpoint, matchHost, parseTarget } from './model'
+import { jumpFor } from './routes'
+import { connect, sessions } from './sessions'
+import { exportable, formatConfig } from './ssh-config'
+import { account, edit, hostView, inCloud, prefs, setHostView, type ReadOnlyHost } from './store'
+import { readOnlyReason, showReadOnly, syncButton } from './sync'
+import { button, el, field, icon, sheet, t, toast } from './ui'
+import './hosts.css'
+
+type Group={id:string;label:string}
+// These keys only identify selection in the directory. A read-only summary
+// has no login identity and must never be written back as a mobile Host.
+type Entry=Host | {id:string;summary:ReadOnlyHost}
+type Target=NonNullable<ReturnType<typeof parseTarget>>
+type Option=[Parameters<typeof icon>[0],string,()=>void,boolean?]
+const title=(h:Entry)=>'summary' in h?h.summary.label || h.summary.host || t('只读主机','Read-only host'):h.label || h.host
+const address=(h:Host)=>(h.username?h.username+'@':'')+endpoint(h)
+const metadata=(h:Host)=>inCloud?account?.hostMeta?.[h.id]:undefined
+const tags=(h:Host)=>metadata(h)?.tags ?? []
+
+// Rust compares valid UTF-8 lexically. Compare Unicode scalar values so the
+// order of Chinese labels and supplementary characters matches on every OS.
+function compareNames(a:string,b:string) {
+  const left=a.toLowerCase(),right=b.toLowerCase()
+  let index=0
+  while (index<left.length && index<right.length) {
+    const l=left.codePointAt(index)!,r=right.codePointAt(index)!
+    if (l!==r) return l-r
+    index+=l>0xffff?2:1
+  }
+  return left.length-right.length
+}
+
+// A desktop group is identified by its UUID. Use a separate namespace for
+// older mobile profiles, where only the host's group label is available.
+function groups() {
+  const groups=new Map<string,Group & {count:number}>()
+  const byName=new Map<string,string>()
+  const members=new Map<string,string>()
+  for (const g of inCloud?account?.groups ?? []:[]) {
+    groups.set(g.id,{...g,count:0})
+    byName.set(g.label,byName.has(g.label)?'':g.id)
+  }
+  for (const h of prefs.hosts) {
+    const id=metadata(h)?.groupId
+    const key=id && groups.has(id)?id:h.group?byName.get(h.group) || 'label:'+h.group:''
+    if (!key) continue
+    if (!groups.has(key)) groups.set(key,{id:key,label:h.group,count:0})
+    groups.get(key)!.count++
+    members.set(h.id,key)
+  }
+  const summaries=(inCloud?account?.readOnlyHosts ?? []:[]).map((summary,i)=>{
+    const id='summary:'+i
+    const group=summary.groupId?groups.get(summary.groupId):undefined
+    if (group) {
+      group.count++
+      members.set(id,group.id)
+    }
+    return {id,summary}
+  })
+  return {groups,members,summaries}
+}
+
+function options(name:string,choices:Option[]) {
+  const {body,close}=sheet(name,'host-options')
+  for (const [glyph,label,run,active] of choices) {
+    const action=button('',glyph,()=>{close();run()},'host-option')
+    action.append(el('bdi','cut',label))
+    if (active) action.append(icon(Check,17))
+    if (active!==undefined) action.setAttribute('aria-pressed',String(active))
+    body.append(action)
+  }
+}
+
+function copyText(label:string,value:string) {
+  const {body,foot,close}=sheet(label,'host-copy')
+  const text=el('textarea','config-text')
+  text.value=value
+  text.readOnly=true
+  text.setAttribute('aria-label',label)
+  body.append(text)
+  function copy() {
+    text.focus()
+    text.select()
+    try {
+      if (document.execCommand('copy')) {close();return toast(t('已复制','Copied'))}
+    } catch { /* Some hosts only support the selection menu. */ }
+    toast(t('请长按文本，选择复制。','Long press the text and choose Copy.'))
+  }
+  foot.append(button(t('复制','Copy'),Copy,copy,'primary'))
+  copy()
+}
+
+function labels(name:string,detail:string) {
+  return el('span','host-label',el('strong','cut',name),el('bdi','cut',detail))
+}
+
+function art(first:boolean) {
+  const scene=el('div','host-art',el('span','',icon(FolderOpen,21)),el('i'),
+    el('span','host-shell',icon(first?Terminal:Search,32)),el('i'),el('span','',icon(Server,21)))
+  scene.setAttribute('aria-hidden','true')
+  return scene
+}
+
+export class HostDirectory {
+  private group?:Group
+  private tag?:string
+  private favorites=false
+  private selected?:string
+  private rows:Entry[]=[]
+  private list=el('div','listing')
+  private tools=el('div','host-tools')
+  private search!:HTMLInputElement
+  private launch!:HTMLButtonElement
+  query=''
+
+  constructor(private editor:(h?:Host,group?:string)=>void,private quick:(target:Target)=>void) {
+    const phone=matchMedia('(max-width:480px)')
+    phone.addEventListener('change',()=>{if (this.search) this.search.placeholder=this.hint()})
+    matchMedia('(max-height:330px)').addEventListener('change',()=>this.align())
+  }
+
+  // In very short windows the toolbar and cards share one scroll area.
+  // Keep the breadcrumb and first result visible after entering a folder.
+  private align() {
+    const main=this.list.parentElement
+    if (main) main.scrollTop=(this.group || this.favorites || this.tag) &&
+      document.activeElement!==this.search?this.list.offsetTop:0
+  }
+
+  private hint() {
+    return matchMedia('(max-width:480px)').matches?t('搜索或输入地址','Search or connect'):
+      t('搜索主机或输入 user@host:port','Search or type user@host:port')
+  }
+
+  focus() {
+    this.search.focus()
+    this.search.select()
+  }
+
+  groupNames() {
+    return new Set([...groups().groups.values()].map(g=>g.label))
+  }
+
+  reset(host?:Host) {
+    const index=groups()
+    this.group=host?index.groups.get(index.members.get(host.id) ?? ''):undefined
+    this.tag=this.selected=undefined
+    this.favorites=false
+    this.query=''
+  }
+
+  back() {
+    if (this.selected) this.selected=undefined
+    else if (this.query) this.query=this.search.value=''
+    else if (this.tag || this.favorites || this.group) this.reset()
+    else return false
+    this.render(true)
+    return true
+  }
+
+  mount(main:HTMLElement) {
+    const search=this.search=field(this.hint(),this.query,410,'search')
+    search.setAttribute('aria-label',t('搜索或快速连接','Search or quick connect'))
+    search.enterKeyHint='go'
+    search.oninput=()=>{this.query=search.value;this.selected=undefined;this.render(true)}
+    search.onkeydown=e=>{
+      if (e.isComposing || !this.rows.length) return
+      const idx=this.rows.findIndex(h=>h.id===this.selected)
+      if (e.key==='F2' && idx>=0) {
+        e.preventDefault()
+        const row=this.rows[idx]
+        return 'summary' in row?showReadOnly(row.summary):this.editor(row)
+      }
+      if (e.key!=='ArrowUp' && e.key!=='ArrowDown') return
+      e.preventDefault()
+      const n=this.rows.length
+      const next=e.key==='ArrowDown'?(idx+1)%n:idx<=0?n-1:idx-1
+      this.selected=this.rows[next].id
+      this.render()
+      this.list.querySelector('.host-card.selected')?.scrollIntoView({block:'nearest'})
+    }
+    const form=el('form','quick',icon(Search,17),search)
+    this.launch=button(t('快速连接','Quick connect'),null,()=>form.requestSubmit(),'solo host-connect')
+    this.launch.append(el('span','',t('连接','Connect')))
+    form.append(this.launch)
+    form.onsubmit=e=>{
+      e.preventDefault()
+      const input=this.query.trim()
+      const selected=this.rows.find(h=>h.id===this.selected)
+      if (selected) return 'summary' in selected?showReadOnly(selected.summary):connect(selected)
+      if (!input) return
+      // Never reinterpret a matching read-only label as a network address,
+      // even when a desktop label happens to contain an account and '@'.
+      if (this.rows.some(h=>'summary' in h)) {
+        const first=this.rows[0]
+        if (this.rows.length===1 && 'summary' in first) return showReadOnly(first.summary)
+        return toast(t('请选择要查看或连接的主机','Select a host to view or connect'))
+      }
+      // An explicitly typed account is always a one-time connection. It
+      // must not implicitly opt into a stored password or bypass a jump.
+      if (!input.includes('@') && this.rows.length) {
+        const first=this.rows[0]
+        if (this.rows.length===1 && !('summary' in first)) return connect(first)
+        return toast(t('请选择一台主机，或输入 user@host:port','Select a host or type user@host:port'))
+      }
+      const target=parseTarget(input)
+      if (target) return this.quick(target)
+      search.focus()
+      toast(t('请输入主机名或 user@host:port','Enter a hostname or user@host:port'))
+    }
+    this.list.scrollTop=0
+    main.replaceChildren(el('header','host-heading',form,syncButton(true)),this.tools,this.list)
+  }
+
+  private create=()=>this.editor(undefined,this.group?.label)
+  private import=()=>openConfig(()=>{this.reset();this.search.value='';this.render(true)})
+
+  private newGroup=()=>{
+    // Both libraries use the group label on a host for writes. Never
+    // display a newly created empty group that cannot survive a restart.
+    const {body,foot,close,dialog}=sheet(t('新建组','New group'),'host-group')
+    const name=field(t('分组名称','Group name'),'',64)
+    body.append(el('label','fields',t('分组名称','Group name'),name),
+      el('p','muted',t('选择要移入的主机，或继续添加新主机。保存主机时创建分组。',
+        'Select hosts to move or add a new host. The group is created when the hosts are saved.')))
+    const selected=new Set<string>()
+    const original=prefs
+    const next=button('',null,async()=>{
+      const label=name.value.trim()
+      if (!label) return name.focus()
+      if (prefs!==original) return toast(t('主机已变化，请重新选择。','Hosts changed. Reopen to select again.'))
+      if (this.groupNames().has(label)) return toast(t('分组已存在','Group already exists'))
+      if (!selected.size) {close();return this.editor(undefined,label)}
+      const moving=new Set(selected)
+      next.disabled=name.disabled=true
+      for (const box of items.querySelectorAll('input')) box.disabled=true
+      const ok=await edit(p=>{
+        if (prefs!==original) throw Error('stale')
+        for (const h of p.hosts) if (moving.has(h.id)) h.group=label
+      })
+      next.disabled=name.disabled=false
+      for (const box of items.querySelectorAll('input')) box.disabled=false
+      if (ok && dialog.open) {
+        close()
+        this.reset(prefs.hosts.find(h=>moving.has(h.id)))
+        this.search.value=''
+        this.render(true)
+      }
+    },'primary')
+    function update() {
+      next.textContent=selected.size?t('移入新组','Move to group')+' ('+selected.size+')':t('添加主机','Add host')
+    }
+    const items=el('div','group-choices')
+    for (const h of prefs.hosts) {
+      const input=el('input')
+      input.type='checkbox'
+      input.onchange=()=>{if (input.checked) selected.add(h.id);else selected.delete(h.id);update()}
+      items.append(el('label','row',input,labels(title(h),[address(h),h.group].filter(Boolean).join(' · '))))
+    }
+    if (prefs.hosts.length) body.append(items)
+    update()
+    foot.append(next)
+  }
+
+  private filters=()=>{
+    const select=(favorite=false,tag?:string)=>{
+      this.group=this.selected=undefined
+      this.favorites=favorite
+      this.tag=tag
+      this.render(true)
+    }
+    const choices:Option[]=[
+      [Server,t('全部主机','All hosts'),()=>select(),!this.favorites && !this.tag],
+      [Star,t('收藏','Favorites'),()=>select(true),this.favorites],
+    ]
+    for (const tag of [...new Set(prefs.hosts.flatMap(tags))].sort())
+      choices.push([Tags,tag,()=>select(false,tag),this.tag===tag])
+    options(t('筛选主机','Filter hosts'),choices)
+  }
+
+  private async view(list:boolean,sort:typeof hostView.sort) {
+    if (await setHostView({list,sort})) this.render(true)
+  }
+
+  private toolbar() {
+    const {list,sort}=hostView
+    const add=t('新建主机','New host')
+    const group=t('新建组','New group')
+    const more=t('导入或更多操作','Import and more')
+    const sortBy=t('排序方式','Sort by')
+    const importLabel=t('导入配置','Import')
+    const create=button(add,Plus,this.create,'new-host')
+    create.lastChild?.replaceWith(el('span','',add))
+    create.setAttribute('aria-label',add)
+    const popup=()=>options(more,[[Plus,add,this.create],[FolderPlus,group,this.newGroup],[FileUp,importLabel,this.import]])
+    const sortMenu=()=>options(sortBy,[
+      [ArrowDownAZ,t('名称升序','Name · A to Z'),()=>this.view(list,'asc'),sort==='asc'],
+      [ArrowUpAZ,t('名称降序','Name · Z to A'),()=>this.view(list,'desc'),sort==='desc'],
+      [Clock,t('最近连接','Recently connected'),()=>this.view(list,'recent'),sort==='recent'],
+    ])
+    const filter=button(t('筛选主机','Filter hosts'),Tags,this.filters,'solo host-filter')
+    filter.setAttribute('aria-pressed',String(this.favorites || !!this.tag))
+    this.tools.replaceChildren(create,button(more,ChevronDown,popup,'solo host-more'),
+      button(group,FolderPlus,this.newGroup,'new-group'),button(importLabel,FileUp,this.import,'host-import'),
+      button(list?t('卡片视图','Grid view'):t('列表视图','List view'),list?LayoutGrid:List,
+        ()=>this.view(!list,sort),'solo host-layout'),filter,
+      button(sortBy,sort==='recent'?Clock:sort==='desc'?ArrowUpAZ:ArrowDownAZ,sortMenu,'solo host-sort'))
+  }
+
+  private actions(h:Host) {
+    const original=prefs
+    const check=(run:()=>void)=>()=>{
+      if (prefs!==original) return toast(t('主机已变化，请重新打开。','Hosts changed. Open the menu again.'))
+      run()
+    }
+    const addr=t('复制主机地址','Copy host address')
+    const choices:Option[]=[
+      [SquareTerminal,t('在新标签中连接','Open in new tab'),check(()=>connect(h))],
+      [FolderOpen,'SFTP',check(()=>connect(h,undefined,true))],
+      [Copy,addr,check(()=>copyText(addr,h.host))],
+    ]
+    if (exportable([h]).length) {
+      const label=t('复制 SSH 配置','Copy SSH config')
+      choices.push([Copy,label,check(()=>copyText(label,formatConfig([h])))])
+    }
+    choices.push([Pencil,t('编辑主机','Edit host'),check(()=>this.editor(h))])
+    options(title(h),choices)
+  }
+
+  private card(h:Entry) {
+    const name=title(h)
+    if ('summary' in h) {
+      const details=button('',null,()=>showReadOnly(h.summary),'host-link')
+      const reason=readOnlyReason(h.summary.reason)
+      details.append(el('span','badge',icon(LockKeyhole,17)),labels(name,t('只读','Read only')+' · '+reason),icon(ChevronRight,16))
+      const card=el('article','host-card host-readonly',details)
+      card.classList.toggle('selected',h.id===this.selected)
+      return card
+    }
+    let held=false
+    const start=button('',null,()=>{if (!held) connect(h)},'host-link')
+    const symbol=badge(metadata(h)?.osIcon)
+    if (sessions.some(s=>s.current() && s.host.id===h.id && s.state==='live')) symbol.append(el('span','dot live'))
+    const detail=['ssh'+(h.username?', '+h.username:'')]
+    if (h.port!==22) detail.push(String(h.port))
+    if (hostView.list && h.host!==name) detail.push(h.host)
+    if (h.jumpId) {
+      const jump=jumpFor(h)
+      detail.push(t('经由 ','via ')+(jump?.label || jump?.host || '…'))
+    }
+    if (hostView.list && tags(h).length) detail.push(tags(h).join('  '))
+    const text=labels(name,detail.join(' · '))
+    if (h.jumpId) text.lastElementChild?.classList.add('route-hint')
+    start.append(symbol,text)
+    start.title=address(h)
+    start.setAttribute('aria-label',[name,address(h),detail.join(' · ')].join(' · '))
+    const star=button(t('收藏','Favorite')+' '+name,Star,async()=>{
+      if (await edit(p=>{const item=p.hosts.find(v=>v.id===h.id);if (item) item.favorite=!item.favorite}))
+        this.render()
+    },'solo star')
+    star.setAttribute('aria-pressed',String(h.favorite))
+    const actions=button(t('更多操作','More actions')+' '+name,Ellipsis,()=>this.actions(h),'solo host-actions')
+    const editAction=button(t('编辑','Edit')+' '+name,Pencil,()=>this.editor(h),'solo edit-host')
+    const card=el('article','host-card',start,el('div','card-tools',actions,star,editAction))
+    card.classList.toggle('selected',h.id===this.selected)
+    // WKWebView does not consistently emit contextmenu for plain buttons.
+    // Cancel a hold on movement and swallow the tap following a long press.
+    let timer:number|undefined
+    const stop=()=>clearTimeout(timer)
+    start.onpointerdown=e=>{
+      held=false
+      stop()
+      if (!e.isPrimary || e.pointerType==='mouse') return
+      start.onpointermove=move=>{
+        if (Math.hypot(move.clientX-e.clientX,move.clientY-e.clientY)>10) stop()
+      }
+      timer=window.setTimeout(()=>{
+        if (card.isConnected && !document.querySelector('dialog[open]')) {
+          held=true
+          this.actions(h)
+        }
+      },550)
+    }
+    start.onpointerup=start.onpointercancel=stop
+    start.onkeydown=()=>{held=false}
+    card.oncontextmenu=e=>{
+      e.preventDefault()
+      stop()
+      if (!held) {held=true;this.actions(h)}
+    }
+    return card
+  }
+
+  render(resetScroll=false) {
+    if (!this.list.isConnected) return
+    const {groups:all,members,summaries}=groups()
+    if (this.group) this.group=all.get(this.group.id)
+    if (this.tag && !prefs.hosts.some(h=>tags(h).includes(this.tag!))) this.tag=undefined
+    const search=this.query.trim().toLowerCase()
+    const filtered=this.favorites || this.tag
+    const folders=this.group || filtered?[]:[...all.values()].filter(g=>g.label.toLowerCase().includes(search))
+    const {list,sort}=hostView
+    const compare=(a:string,b:string)=>compareNames(a,b)*(sort==='desc'?-1:1)
+    folders.sort((a,b)=>compare(a.label,b.label))
+    const rank=(h:Entry)=>{const i=prefs.resume.indexOf(h.id);return i<0?Infinity:i}
+    const rows=this.rows=[...prefs.hosts,...summaries].filter(h=>{
+      if ('summary' in h) {
+        if (filtered) return false
+        if (!search) return members.get(h.id)===this.group?.id
+        const {groupId,host,port}=h.summary
+        const addr=host && port?endpoint({host,port}):host
+        return [title(h),addr,groupId && all.get(groupId)?.label].filter(Boolean)
+          .join(' ').toLowerCase().includes(search)
+      }
+      if (this.favorites && !h.favorite || this.tag && !tags(h).includes(this.tag)) return false
+      if (search) return matchHost(h,search) || tags(h).some(tag=>tag.toLowerCase().includes(search))
+      return filtered || members.get(h.id)===this.group?.id
+    }).sort((a,b)=>(sort==='recent'?rank(a)-rank(b):0) || compare(title(a),title(b)))
+    const selected=rows.find(h=>h.id===this.selected)
+    if (!selected) this.selected=undefined
+    this.launch.disabled=!search && !this.selected
+    const candidate=selected ?? (search && rows.length===1?rows[0]:undefined)
+    const locked=candidate && 'summary' in candidate
+    this.launch.firstElementChild!.textContent=locked?t('查看','Details'):t('连接','Connect')
+    this.launch.title=locked?t('查看只读原因','View read-only details'):t('快速连接','Quick connect')
+    this.launch.setAttribute('aria-label',this.launch.title)
+    this.toolbar()
+    const content=document.createDocumentFragment()
+    const reset=()=>{this.reset();this.search.value='';this.render(true)}
+    if (this.group) content.append(el('div','row host-path',
+      button(t('全部主机','All hosts'),Server,reset,'host-home'),icon(ChevronRight,16),el('bdi','cut',this.group.label)))
+    if (filtered) content.append(button(this.tag || t('收藏','Favorites'),X,reset,'host-clear'))
+    const section=(label:string,count:number)=>{
+      const heading=el('h2','host-caption',label)
+      if (list) heading.append(el('small','',String(count)))
+      const grid=el('div','host-grid')
+      content.append(heading,grid)
+      return grid
+    }
+    if (folders.length) {
+      const grid=section(t('分组','Groups'),folders.length)
+      for (const folder of folders) {
+        const open=button('',null,()=>{
+          this.reset()
+          this.search.value=''
+          this.group=folder
+          this.render(true)
+        },'group-link')
+        open.append(badge('group'),labels(folder.label,String(folder.count)+t(' 台主机',folder.count===1?' host':' hosts')))
+        grid.append(el('article','group-card',open))
+      }
+    }
+    if (rows.length) {
+      const grid=section(t('主机','Hosts'),rows.length)
+      grid.classList.add('hosts')
+      for (const h of rows) grid.append(this.card(h))
+    } else if (!folders.length) {
+      const first=!filtered && !search
+      const empty=el('section','welcome',art(first),el('h2','',first?
+        t('添加第一台主机','Add your first host'):t('未找到主机','No results found')),
+        el('p','muted',first?t('新建 SSH 连接，或导入已有的 SSH 配置。','Save an SSH connection or import an existing configuration.'):
+          t('调整搜索条件，或直接输入 SSH 地址。','Adjust your search or enter an SSH address.')))
+      if (first) empty.append(el('div','row',
+        button(t('新建主机','New host'),Plus,this.create,'primary'),
+        button(t('导入配置','Import'),FileUp,this.import,'subtle')))
+      else empty.append(button(t('清除筛选','Clear filters'),X,reset,'subtle'))
+      content.append(empty)
+    }
+    this.list.classList.toggle('list',list)
+    this.list.replaceChildren(content)
+    if (resetScroll) {
+      this.list.scrollTop=0
+      this.align()
+    }
+  }
+}

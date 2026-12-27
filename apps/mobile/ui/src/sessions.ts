@@ -430,7 +430,7 @@ function limit() {
   toast(t('最多打开 8 个会话，请先关闭不需要的会话。','Close a session before opening another. The limit is eight.'))
 }
 
-export function connect(host:Host, previous=closedTab(host)) {
+export function connect(host:Host, previous=closedTab(host),openFiles=false) {
   if (pendingProbe) return
   if (previous && !previous.current()) return changed()
   const current=stillCurrent(host)
@@ -441,12 +441,16 @@ export function connect(host:Host, previous=closedTab(host)) {
   const priorJump=jump && !via?closedTab(jump):undefined
   const required=(previous?0:1)+(jump && !via && !priorJump?1:0)
   if (sessions.length+required>8) return limit()
+  // SFTP is requested for the destination only, never the intermediate jump.
+  const destination=openFiles?(s:Session)=>s.files.open(s.title):undefined
   if (jump && !via) return promptJump(host,jump,()=>current()?begin(jump,priorJump,undefined,session=>{
     if (!current()) return changed()
-    if (sameLogin(session.host,jump)) begin(host,previous,session)
+    // Only this just-authenticated session can supply a missing jump user.
+    if (sameLogin(session.host,jump.username?jump:{...jump,username:session.host.username}))
+      begin(host,previous,session,destination)
     else toast(t('跳板机用户名已更改，请重新选择目标。','Jump username changed. Select the target again.'))
   }):changed())
-  begin(host,previous,via)
+  begin(host,previous,via,destination)
 }
 
 function begin(host:Host,previous?:Session,via?:Session,afterConnect?:(s:Session)=>void) {

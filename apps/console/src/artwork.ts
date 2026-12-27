@@ -1,7 +1,6 @@
 /// <reference types="vite/client" />
-import { el } from './ui'
-
-// Bundle the actual desktop masks. A host value can only select known artwork.
+// Shared by the console and mobile shell. Avoid importing either host's UI
+// bootstrap here. A host value can only select known desktop artwork.
 const masks = import.meta.glob<string>('../../../crates/icons/assets/*.svg', { eager: true, query: '?url', import: 'default' })
 const ramps: Record<string, [string, string, number]> = {
   server: ['309eff','185ccd',80], ubuntu: ['ff7335','d43e10',84], debian: ['e51c62','a30037',84],
@@ -23,7 +22,8 @@ const aliases: Record<string,string> = {
   win32:'windows', win64:'windows', raspberrypi:'raspbian', 'raspberrypi-os':'raspbian'
 }
 export function mask(name: string, color='#fff') {
-  const layer = el('span', 'glyph')
+  const layer = document.createElement('span')
+  layer.className = 'glyph'
   layer.setAttribute('aria-hidden','true')
   layer.style.mask = 'url("' + masks['../../../crates/icons/assets/' + name + '.svg'] + '") center / contain no-repeat'
   layer.style.backgroundColor = color
@@ -33,7 +33,9 @@ export function badge(slug = '') {
   const key = slug.trim().toLowerCase()
   const id = Object.hasOwn(ramps,key) ? key : Object.hasOwn(aliases,key) ? aliases[key] : 'server'
   const [a,b,scale] = ramps[id]
-  const tile = el('span', 'badge', mask(id, id === 'linux' ? '#182334' : id === 'macos' ? '#222d41' : '#fff'))
+  const tile = document.createElement('span')
+  tile.className = 'badge'
+  tile.append(mask(id, id === 'linux' ? '#182334' : id === 'macos' ? '#222d41' : '#fff'))
   if (id === 'linux') tile.append(mask('linux-bib'),mask('linux-gold','#ffb12e'))
   tile.style.background = 'linear-gradient(155deg,#' + a + ',#' + b + ')'
   tile.style.setProperty('--scale',scale+'%')

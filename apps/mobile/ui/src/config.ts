@@ -7,12 +7,12 @@ import { button, el, icon, sheet, t, toast } from './ui'
 import './config.css'
 
 export function configAction():HTMLButtonElement {
-  const action=button(t('迁移 SSH 配置','Transfer SSH config'),ArrowLeftRight,openConfig,'pref config-action')
+  const action=button(t('迁移 SSH 配置','Transfer SSH config'),ArrowLeftRight,()=>openConfig(),'pref config-action')
   action.append(icon(ChevronRight))
   return action
 }
 
-function openConfig() {
+export function openConfig(imported?:()=>void) {
   const {dialog,body,foot,close}=sheet(t('迁移 SSH 配置','Transfer SSH config'),'config-sheet')
   const input=el('textarea','config-text')
   input.placeholder='Host demo\n    HostName host.example\n    User demo\n    Port 22'
@@ -101,6 +101,7 @@ function openConfig() {
       from.disabled=to.disabled=false
       if (ok) {
         close()
+        imported?.()
         toast(t('已添加 '+added+' 台主机','Added '+added+' hosts'))
       } else {
         if (back) back.disabled=false

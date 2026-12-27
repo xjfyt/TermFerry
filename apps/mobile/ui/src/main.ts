@@ -1,18 +1,19 @@
 import {
   ArrowRight, ArrowUpRight, ChevronRight, X, HardDrive, KeyRound, Languages, Monitor,
-  Server, Plus, Search, Settings, ShieldCheck, Star, SquareTerminal, Trash2, Ellipsis,
-  Braces, Minus, FileText, Folder, CircleAlert, Terminal,
+  Server, Plus, Settings, ShieldCheck, SquareTerminal, Trash2,
+  Braces, Minus, FileText, CircleAlert,
 } from 'lucide'
 import { forget, removeLoginAction, sameLogin, storedKind } from './credentials'
 import { identityPage } from './identities'
 import { configAction } from './config'
-import { describePin, jumpFor } from './routes'
+import { HostDirectory } from './hosts'
+import { describePin } from './routes'
 import { snippetPage } from './snippets'
 import searchLicense from '../node_modules/@xterm/addon-search/LICENSE?raw'
 import { identifier } from './bridge'
-import { type Host, endpoint, parseTarget, matchHost, pinKey } from './model'
+import { type Host, endpoint, parseTarget, pinKey } from './model'
 import { account, inCloud, initSync, prefs, edit, load } from './store'
-import { syncButton, syncChanged } from './sync'
+import { showReadOnly, syncButton, syncChanged } from './sync'
 import { active, choose, connect, initSessions, sessions, workspace } from './sessions'
 import { button, confirmAction, el, field, icon, language, sheet, t, toast } from './ui'
 import logo from '../../../../assets/TermFerry.png'
@@ -22,14 +23,10 @@ import './style.css'
 
 type Page='hosts'|'sessions'|'terminal'|'snippets'|'keys'|'settings'
 let page:Page='hosts'
-let filter:string|null=null
-let query=''
-let favorites=false
-let search:HTMLInputElement
+const library=new HostDirectory(hostEditor,quickConnect)
 const root=document.getElementById('app')!
 const nav=el('nav','nav')
 const main=el('main','main')
-const listing=el('div','listing')
 const side=el('aside','side')
 const dock=el('div','dock',side,workspace)
 root.append(nav,main,dock)
@@ -45,7 +42,7 @@ function go(next:Page) {
   root.dataset.page=page
   dock.hidden=page!=='terminal'
   main.hidden=page==='terminal'
-  if (page==='hosts') library()
+  if (page==='hosts') library.mount(main)
   if (page==='snippets') snippetPage(main)
   if (page==='keys') identityPage(main)
   if (page==='settings') settings()
@@ -56,9 +53,9 @@ function go(next:Page) {
 function refresh() {
   const brand=el('img','mark')
   brand.src=logo
-  brand.alt='TermFerry'
+  brand.alt=''
   const tabs=[
-    button(t('主机','Hosts'),Server,()=>go('hosts')),
+    button(t('主机','Hosts'),Server,()=>{library.reset();go('hosts')}),
     button(t('会话','Sessions'),SquareTerminal,()=>go('sessions')),
     button(t('片段','Snippets'),Braces,()=>go('snippets'),'nav-snippets'),
     button(t('密钥','Keys'),KeyRound,()=>go('keys'),'nav-keys'),
@@ -71,8 +68,8 @@ function refresh() {
     tabs[1].append(count)
   }
   tabs[page==='hosts'?0:page==='snippets'?2:page==='keys'?3:page==='settings'?4:1].setAttribute('aria-current','page')
-  nav.replaceChildren(brand,...tabs)
-  if (page==='hosts') showHosts()
+  nav.replaceChildren(el('div','nav-brand',brand,el('strong','','TermFerry')),...tabs)
+  if (page==='hosts') library.render()
   if (page==='sessions' || page==='terminal') sessionList()
 }
 
@@ -99,7 +96,7 @@ function sessionList() {
       if (!h) continue
       const retry=button('',null,()=>connect(h),'session-link resume-link')
       retry.append(icon(SquareTerminal),el('span','lines',el('strong','cut',h.label || h.host),
-        el('small','cut',h.username+'@'+endpoint(h)),el('small','session-status',t('重新登录','Sign in again'))))
+        el('small','cut',(h.username?h.username+'@':'')+endpoint(h)),el('small','session-status',t('重新登录','Sign in again'))))
       list.append(el('div','session-item',retry,button(t('从列表移除','Dismiss')+' '+(h.label || h.host),X,async()=>{
         if (await edit(p=>{p.resume=p.resume.filter(v=>v!==id)})) refresh()
       },'solo dismiss-resume')))
@@ -118,8 +115,10 @@ function blank():Host {
 function quickConnect(target:NonNullable<ReturnType<typeof parseTarget>>) {
   // A typed address might be private to a configured jump host. Never probe
   // its DNS name on the local network before the user chooses a route.
+  const blocked=inCloud && account?.readOnlyHosts?.find(h=>h.host===target.host && h.port===target.port)
+  if (blocked) return showReadOnly(blocked)
   const matches=prefs.hosts.filter(h=>endpoint(h)===endpoint(target) &&
-    (!target.username || h.username===target.username) && h.jumpId)
+    (!target.username || !h.username || h.username===target.username) && h.jumpId)
   if (!matches.length) return connect({...blank(),...target})
   const {body,foot,close}=sheet(t('选择连接路径','Choose a route'),'quick-route')
   body.append(el('p','muted',t('此地址已配置跳板机。选择已保存的路径，或明确使用本机网络直连。',
@@ -127,121 +126,28 @@ function quickConnect(target:NonNullable<ReturnType<typeof parseTarget>>) {
   for (const h of matches) {
     const open=button('',null,()=>{close();connect(h)},'session-link subtle')
     open.append(el('span','lines',el('strong','cut',h.label || h.host),el('small','route-hint',
-      h.username+'@'+describePin(pinKey(h)))))
+      (h.username?h.username+'@':'')+describePin(pinKey(h)))))
     body.append(open)
   }
   foot.append(button(t('取消','Cancel'),null,close,'subtle'),
     button(t('本次直连','Direct once'),ArrowRight,()=>{close();connect({...blank(),...target})}))
 }
 
-function library() {
-  const hasHosts=prefs.hosts.length>0
-  const title=el('header','title',el('div','row host-heading',el('h1','',t('主机','Hosts')),syncButton(true)))
-  const add=button(t('添加主机','Add host'),Plus,()=>hostEditor(),'primary')
-  search=field(hasHosts?t('搜索或输入 user@host:port','Search or type user@host:port'):'user@host:port',query,410,'search')
-  search.setAttribute('aria-label',t('搜索或快速连接','Search or quick connect'))
-  search.enterKeyHint='go'
-  search.oninput=()=>{query=search.value; showHosts()}
-  const quick=el('form','quick',icon(hasHosts?Search:Terminal),search,
-    button(t('快速连接','Quick connect'),ArrowRight,()=>quick.requestSubmit(),'solo'))
-  quick.onsubmit=event=>{
-    event.preventDefault()
-    const target=parseTarget(search.value)
-    if (!target) {
-      search.focus()
-      toast(t('请输入主机名或 user@host:port','Enter a hostname or user@host:port'))
-      return
-    }
-    quickConnect(target)
-  }
-  if (!hasHosts) {
-    const art=el('div','art',el('div','orbit'),
-      el('div','screen',el('span','lights'),el('div','prompt',icon(Terminal,42)),el('i'),el('i')),
-      el('div','satellite',icon(ShieldCheck,28)))
-    art.setAttribute('aria-hidden','true')
-    const content=el('section','welcome',art,el('h2','',t('连接到 SSH 主机','Connect to an SSH host')),
-      el('p','muted',t('输入地址快速连接，或添加主机以便下次访问。','Connect by address or save a host for next time.')),
-      quick,add)
-    main.replaceChildren(title,content)
-    return
-  }
-  title.append(add)
-  main.replaceChildren(title,quick,listing)
-}
-
-function showHosts() {
-  if (!listing.isConnected) return
-  const groups=[...new Set(prefs.hosts.map(h=>h.group))].sort()
-  if (filter!==null && !groups.includes(filter)) filter=null
-  const controls=el('div','filters')
-  function chip(value:string|null,fav:boolean,label:string) {
-    const b=button(label,fav?Star:value!==null?Folder:null,()=>{
-      filter=value;favorites=fav;showHosts()
-    })
-    b.lastChild?.replaceWith(el('span','cut',label))
-    b.setAttribute('aria-pressed', String(filter===value && favorites===fav))
-    controls.append(b)
-  }
-  chip(null,false,t('全部','All'))
-  chip(null,true,t('收藏','Favorites'))
-  if (groups.length>1 || groups[0]) {
-    for (const group of groups) chip(group,false,group || t('未分组','Ungrouped'))
-  }
-  const grid=el('div','hosts')
-  const matches=prefs.hosts.filter(h=>matchHost(h,query) && (!favorites || h.favorite) &&
-    (filter===null || h.group===filter)).sort((a,b)=>Number(b.favorite)-Number(a.favorite))
-  for (const h of matches) {
-    const title=h.label || h.host
-    const start=button('',null,()=>connect(h),'host-link')
-    const symbol=el('span','host-icon',icon(Server,22))
-    if (sessions.some(s=>s.current() && s.host.id===h.id && s.state==='live')) symbol.append(el('span','dot live'))
-    start.append(symbol,el('div','lines',el('strong','cut',title),
-      el('bdi','cut',h.username+'@'+endpoint(h))))
-    if (h.jumpId) {
-      const hop=jumpFor(h)
-      start.querySelector('.lines')!.append(el('small','cut route-hint',t('经由 ','via ')+(hop?.label || hop?.host)))
-    }
-    const favorite=button(t('收藏','Favorite')+' '+title,Star,async()=>{
-      if (await edit(p=>{const item=p.hosts.find(v=>v.id===h.id);if (item) item.favorite=!item.favorite}))
-        showHosts()
-    },'solo star')
-    favorite.setAttribute('aria-pressed',String(h.favorite))
-    const card=el('article','host-card',start,el('div','card-tools',
-      el('span','cut',h.group || 'SSH'),favorite,
-      button(t('编辑','Edit')+' '+title,Ellipsis,()=>hostEditor(h),'solo')))
-    grid.append(card)
-  }
-  const pos=controlsPosition()
-  listing.replaceChildren(controls,grid)
-  controls.scrollLeft=pos
-  if (!matches.length) {
-    const empty=el('div','empty',icon(Search,32),el('h2','',t('没有匹配的主机','No matching hosts')))
-    const parsed=parseTarget(query)
-    if (parsed) empty.append(button(t('快速连接','Quick connect'),ArrowRight,
-      ()=>quickConnect(parsed),'primary'))
-    else empty.append(button(t('显示全部','Show all'),null,()=>{resetFilter();go('hosts')},'subtle'))
-    listing.append(empty)
-  }
-}
-
-function controlsPosition() { return listing.querySelector('.filters')?.scrollLeft ?? 0 }
-function resetFilter() { favorites=false;filter=null;query='' }
-
-function hostEditor(existing?:Host) {
-  const h=existing ?? {...blank(),...parseTarget(query),group:filter || ''}
+function hostEditor(existing?:Host,initialGroup='') {
+  const h=existing ?? {...blank(),...parseTarget(library.query),group:initialGroup}
   const {body,foot,close,dialog}=sheet(existing?t('编辑主机','Edit host'):t('添加主机','Add host'),'editor')
   const label=field(t('可选，默认显示主机地址','Optional, defaults to address'),h.label)
   const addr=field('server.example.com',h.host,255)
   addr.inputMode='url'
   const port=field('22',String(h.port),5)
   port.inputMode='numeric'
-  const user=field('user',h.username,128)
+  const user=field(inCloud?t('留空则连接时询问','Leave blank to ask on connection'):'user',h.username,128)
   const group=field(t('可选','Optional'),h.group,64)
   const jump=el('select','jump-host')
   jump.append(new Option(t('直连','Direct connection'),''))
   for (const other of prefs.hosts) {
     if (other.id!==h.id && !other.jumpId && /^[a-f0-9]{32}$/.test(other.id))
-      jump.append(new Option((other.label?other.label+' · ':'')+other.username+'@'+endpoint(other),other.id))
+      jump.append(new Option((other.label?other.label+' · ':'')+(other.username?other.username+'@':'')+endpoint(other),other.id))
   }
   jump.value=h.jumpId ?? ''
   const route=el('label','',t('跳板机','Jump host'),jump)
@@ -250,7 +156,7 @@ function hostEditor(existing?:Host) {
   const inUse=()=>toast(t('请先为「'+(dependent?.label || dependent?.host)+'」更换跳板机。','Change the jump host on '+(dependent?.label || dependent?.host)+' first.'))
   const choices=el('datalist')
   choices.id='groups'
-  for (const name of new Set(prefs.hosts.map(v=>v.group).filter(Boolean))) choices.append(new Option(name,name))
+  for (const name of library.groupNames()) choices.append(new Option(name,name))
   group.setAttribute('list',choices.id)
   const help=el('p','muted',t('连接时再输入密码或私钥。','Enter your password or private key when connecting.'))
   const login=el('div','fields',help)
@@ -289,7 +195,7 @@ function hostEditor(existing?:Host) {
       port.focus()
       return toast(t('端口范围为 1 至 65535','Port must be between 1 and 65535'))
     }
-    if (!user.value.trim()) {
+    if (!inCloud && !user.value.trim()) {
       user.focus()
       return toast(t('请填写用户名','Enter a username'))
     }
@@ -314,7 +220,7 @@ function hostEditor(existing?:Host) {
       if (!ok) return
       const shouldOpen=open && dialog.open
       close()
-      resetFilter()
+      library.reset(result)
       go('hosts')
       if (shouldOpen) connect(result)
     }
@@ -336,7 +242,7 @@ function hostEditor(existing?:Host) {
           p.resume=p.resume.filter(id=>id!==h.id)
           for (const key of Object.keys(p.pins)) if (key.startsWith('via/'+h.id+'/')) delete p.pins[key]
         },()=>forget(h))) return
-        close();resetFilter();go('hosts')
+        close();go('hosts')
       })
   },'solo red push'))
   foot.append(button(t('保存','Save'),null,()=>void save(false),'subtle'),
@@ -415,19 +321,19 @@ function back() {
   if (dialogs.length) { dialogs[dialogs.length-1].close();return true }
   if (page==='terminal' && active?.term.closeSearch()) return true
   if (page==='terminal') {go('sessions');return true}
-  if (page!=='hosts' || query || favorites || filter!==null) {resetFilter();go('hosts');return true}
-  return false
+  if (page!=='hosts') {go('hosts');return true}
+  return library.back()
 }
 
 window.termferryBack=back
 window.addEventListener('keydown',e=>{
   if (e.isComposing || document.querySelector('dialog[open]')) return
   if (page==='terminal') return // let the remote shell own Esc and Ctrl shortcuts
-  if (e.key==='Escape') back()
+  if (e.key==='Escape' && back()) e.preventDefault()
   if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase()==='k') {
     e.preventDefault()
     go('hosts')
-    search.focus()
+    library.focus()
   }
 })
 
@@ -438,8 +344,8 @@ load().then(()=>{
     if (changed) {
       const switched=cloud!==inCloud
       cloud=inCloud
-      if (switched) resetFilter()
-      if (page==='hosts' && !switched && listing.isConnected===!!prefs.hosts.length) refresh()
+      if (switched) library.reset()
+      if (page==='hosts' && !switched) refresh()
       else if (page==='terminal' || page==='sessions') refresh()
       else if (page!=='keys' || switched) go(page)
     }
