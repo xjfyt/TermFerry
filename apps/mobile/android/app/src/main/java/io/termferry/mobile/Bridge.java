@@ -22,6 +22,7 @@ public final class Bridge {
     private final DocumentTransfers transfers;
     private final CredentialVault vault;
     private final SyncVault sync;
+    private final Runnable selectionHaptic;
     final BrowserBridge browser;
     private volatile int browserTicket;
     private volatile int failedTicket = -1;
@@ -29,6 +30,7 @@ public final class Bridge {
 
     Bridge(MainActivity activity) {
         File noBackupDir = activity.getNoBackupFilesDir();
+        selectionHaptic = () -> activity.runOnUiThread(activity::selectionHaptic);
         browser = new BrowserBridge(
             route -> activity.runOnUiThread(() -> activity.openBrowser(route)),
             route -> activity.runOnUiThread(() -> activity.closeBrowser(route)));
@@ -56,6 +58,11 @@ public final class Bridge {
             // Only native code supplies the path to a private staging file.
             if (message.has("local") || !(message.opt("op") instanceof String op)) return INVALID;
             return switch (op) {
+                case "selectionHaptic" -> {
+                    if (message.length() != 1) yield INVALID;
+                    selectionHaptic.run();
+                    yield "{\"ok\":true}";
+                }
                 case "load" -> load();
                 case "save" -> save(message.opt("value"));
                 case "sync" -> {

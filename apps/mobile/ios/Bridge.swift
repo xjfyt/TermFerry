@@ -53,12 +53,16 @@ private enum NativeRequests {
         return String(validatingCString: result) ?? invalidRequest
     }
 
-    static func handle(_ json: String, files: FileTransfers, ports: BrowserPorts) -> (SyncVault.Reply, BrowserAction?) {
+    static func handle(_ json: String, files: FileTransfers, ports: BrowserPorts) -> (SyncVault.Reply, PageAction?) {
         // Each byte in a saved string can expand to a six-byte JSON escape.
         guard json.utf8.count <= 6 * maxBytes + 512,
               let request = try? JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: Any],
               let op = request["op"] as? String, request["local"] == nil else {
             return (SyncVault.Reply(text: invalidRequest), nil)
+        }
+        if op == "selectionHaptic" {
+            guard request.count == 1 else { return (SyncVault.Reply(text: invalidRequest), nil) }
+            return (SyncVault.Reply(text: #"{"ok":true}"#), .selectionHaptic)
         }
         if op == "sync" {
             guard let url = try? storageURL("account.sqlite3") else { return (SyncVault.Reply(text: storageError), nil) }
@@ -150,8 +154,13 @@ final class Bridge: NSObject, WKScriptMessageHandlerWithReply {
         }
     }
 
-    private func apply(_ action: BrowserAction, web: WKWebView?) -> Bool {
+    private func apply(_ action: PageAction, web: WKWebView?) -> Bool {
         switch action {
+        case .selectionHaptic:
+            guard browser == nil, let host, host.presentedViewController == nil,
+                  let web, web.url == entry, let window = web.window, window.isKeyWindow,
+                  window.windowScene?.activationState == .foregroundActive else { return true }
+            UISelectionFeedbackGenerator().selectionChanged()
         case .open(let route):
             guard browser == nil, let host, host.presentedViewController == nil, let web,
                   web.url == entry, let container = host.viewIfLoaded,

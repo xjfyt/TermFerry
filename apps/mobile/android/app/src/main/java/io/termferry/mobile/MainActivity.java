@@ -14,6 +14,8 @@ import android.net.Network;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
+import android.view.HapticFeedbackConstants;
+import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.WindowInsets;
@@ -55,6 +57,7 @@ public final class MainActivity extends Activity {
     private AlertDialog recovery;
     private ConnectivityManager.NetworkCallback networkCallback;
     private boolean imeVisible;
+    private boolean localTouch;
 
     private void dispatchEvent(String name) {
         if (web != null && ENTRY.equals(web.getUrl()) && !isDestroyed() && !isFinishing()) {
@@ -136,7 +139,31 @@ public final class MainActivity extends Activity {
                 OnBackInvokedDispatcher.PRIORITY_DEFAULT, this::handleBack);
         }
 
-        web = new WebView(this);
+        web = new WebView(this) {
+            private boolean longPressPlayed;
+
+            @Override public boolean dispatchTouchEvent(MotionEvent event) {
+                switch (event.getActionMasked()) {
+                    case MotionEvent.ACTION_DOWN -> {
+                        localTouch = true;
+                        longPressPlayed = false;
+                    }
+                    case MotionEvent.ACTION_POINTER_DOWN, MotionEvent.ACTION_CANCEL, MotionEvent.ACTION_UP ->
+                        localTouch = false;
+                }
+                return super.dispatchTouchEvent(event);
+            }
+
+            // The WebView context gesture and the page's selection timer can
+            // fire in either order. Play only the first tick for this press.
+            @Override public boolean performHapticFeedback(int effect, int flags) {
+                if (localTouch && effect == HapticFeedbackConstants.LONG_PRESS) {
+                    if (longPressPlayed) return true;
+                    longPressPlayed = true;
+                }
+                return super.performHapticFeedback(effect, flags);
+            }
+        };
         WebView.setWebContentsDebuggingEnabled(
             (getApplicationInfo().flags & ApplicationInfo.FLAG_DEBUGGABLE) != 0);
         web.setBackgroundColor(0xff0b1120);
@@ -160,6 +187,12 @@ public final class MainActivity extends Activity {
         frame.addView(web);
         setContentView(frame);
         web.loadUrl(ENTRY);
+    }
+
+    void selectionHaptic() {
+        if (!localTouch || web == null || !web.isShown() || !ENTRY.equals(web.getUrl())
+                || browser != null || recovery != null || !hasWindowFocus() || isFinishing() || isDestroyed()) return;
+        web.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS, 0);
     }
 
     boolean openLogin(String url) {
@@ -215,6 +248,7 @@ public final class MainActivity extends Activity {
 
     @Override
     protected void onPause() {
+        localTouch = false;
         if (recovery != null) {
             recovery.dismiss();
             recovery = null;

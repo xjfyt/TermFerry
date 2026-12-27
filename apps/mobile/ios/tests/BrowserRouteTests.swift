@@ -43,7 +43,7 @@ enum BrowserRouteTests {
         // No arbitrary local port or pending, revoked, manual or foreign listener may open.
         let registry = BrowserPorts(queue: .main)
         var forward: Message = ["id": id, "rule": rule, "localPort": 0, "browserHttps": false]
-        func poll(_ type: String, _ session: String = id) -> BrowserAction? {
+        func poll(_ type: String, _ session: String = id) -> PageAction? {
             let event: Message = ["id": session, "rule": rule, "type": type, "port": 18080]
             let json = try! JSONSerialization.data(withJSONObject: ["ok": true, "events": [event]])
             return registry.observe("poll", [:], String(decoding: json, as: UTF8.self))

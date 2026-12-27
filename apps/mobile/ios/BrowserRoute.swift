@@ -67,7 +67,8 @@ struct BrowserRoute {
     }
 }
 
-enum BrowserAction {
+enum PageAction {
+    case selectionHaptic
     case open(BrowserRoute)
     case close(BrowserOwner)
     case invalidate(Set<BrowserOwner>)
@@ -93,7 +94,7 @@ final class BrowserPorts: @unchecked Sendable {
         ports.removeAll()
     }
 
-    func observe(_ op: String, _ request: [String: Any], _ response: String) -> BrowserAction? {
+    func observe(_ op: String, _ request: [String: Any], _ response: String) -> PageAction? {
         dispatchPrecondition(condition: .onQueue(queue))
         var expired = Set<BrowserOwner>()
         func remove(_ key: BrowserOwner) {
