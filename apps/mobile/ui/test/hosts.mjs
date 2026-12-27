@@ -1,0 +1,251 @@
+// Exercise the installed bundle with a directory large enough to push the
+// ungrouped hosts off screen. No SSH or account request leaves this page.
+import assert from 'node:assert/strict'
+import { chromium } from 'playwright'
+
+function installBridge(cloud) {
+  const id=i=>i.toString(16).padStart(32,'0')
+  const groups=Array.from({length:10},(_,i)=>({
+    id:id(100+i),label:cloud && i>=8?'Shared':'Zone '+i,
+  }))
+  const hostMeta={}
+  const hosts=Array.from({length:64},(_,i)=>{
+    const group=groups[Math.floor((i-4)/6)]
+    const label=['Alpha','Bravo','Charlie','Delta'][i] ?? ('Node '+i+(i===4?' · '+'服务器'.repeat(25):''))
+    hostMeta[id(i+1)]={groupId:group?.id,osIcon:i===0?'ubuntu':'debian',tags:i===4?['quartz']:[]}
+    return {id:id(i+1),host:'node-'+i+'.example',port:i===0?2222:22,username:'demo',
+      label,group:group?.label ?? '',favorite:false}
+  })
+  const profile={version:1,language:'system',font:14,hosts,resume:[hosts[1].id],snippets:[],pins:{}}
+  const state=window.fixture={
+    local:cloud?{...profile,hosts:[],resume:[],accountView:true}:profile,
+    account:{busy:false,loggedIn:true,approved:true,managed:true,server:'https://sync.example',
+      name:'Tablet',deviceId:id(200),generation:1,data:profile,groups,hostMeta,
+      identities:{},lastSync:1730000000,pending:0,conflicts:0,skipped:0},
+    probes:[],events:[],saves:0,
+  }
+  const request=json=>{
+    const m=JSON.parse(json)
+    const reply=fields=>JSON.stringify({ok:true,...fields})
+    if (m.op==='save' || (m.op==='sync' && m.action==='save')) state.saves++
+    if (m.op==='load') return reply({value:JSON.stringify(state.local)})
+    if (m.op==='save') state.local=JSON.parse(m.value)
+    if (m.op==='sync') {
+      const a=state.account
+      if (m.action==='save') {
+        if (m.generation!==a.generation) return reply({ok:false,error:'stale'})
+        a.data=m.data
+        a.generation++
+      }
+      if (m.action==='run' && state.addGroup) {
+        a.groups.push({id:id(150),label:'Empty'})
+        a.generation++
+        state.addGroup=false
+      }
+      return reply(a)
+    }
+    if (m.op==='probe') {
+      state.probes.push([m.host,m.port])
+      state.events.push({id:m.id,type:'fingerprint',fingerprint:'SHA256:'+'A'.repeat(43)})
+    }
+    if (m.op==='poll') return reply({events:state.events.splice(0)})
+    return reply({})
+  }
+  if (cloud) window.TermFerry={request}
+  else window.webkit={messageHandlers:{termferry:{postMessage:async json=>request(json)}}}
+}
+
+const browser=await chromium.launch()
+try {
+  for (const [locale,cloud] of [['zh-CN',true],['en',false]]) {
+    const t=(zh,en)=>locale==='zh-CN'?zh:en
+    const page=await browser.newPage({viewport:{width:1363,height:876},isMobile:true,hasTouch:true,locale})
+    page.setDefaultTimeout(5000)
+    const errors=[]
+    page.on('pageerror',err=>errors.push(err.message))
+    await page.addInitScript(installBridge,cloud)
+    await page.goto(new URL('../../dist/index.html',import.meta.url).href)
+    const tap=s=>page.locator(s).tap()
+    const visible=s=>page.locator(s).waitFor({state:'visible'})
+    const back=async()=>assert(await page.evaluate(()=>window.termferryBack()))
+    const hosts=page.locator('.host-card .host-link')
+    const groups=page.locator('.group-card .group-link')
+    const alpha=page.locator('.host-card').filter({hasText:'Alpha'})
+    const search=text=>page.fill('.quick input',text)
+    const choose=async(button,label)=>{
+      await tap(button)
+      await page.locator('dialog.host-options .host-option').filter({hasText:label}).tap()
+      await page.locator('dialog.host-options').waitFor({state:'hidden'})
+    }
+    const resize=async(width,height)=>{
+      await page.setViewportSize({width,height})
+      await page.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))))
+      const issues=await page.evaluate(()=>{
+        const bad=[]
+        for (const el of document.querySelectorAll('.group-card,.host-card,.main button,.quick input')) {
+          const r=el.getBoundingClientRect()
+          if (!r.height) continue
+          if (r.left< -1 || r.right>innerWidth+1) bad.push(el.className+' overflows')
+          if (el.tagName==='BUTTON' && (r.width<43.5 || r.height<43.5)) bad.push(el.className+' too small')
+        }
+        return bad
+      })
+      assert.deepEqual(issues,[],locale+' '+width+'×'+height)
+    }
+    await visible('.host-grid .host-link:has-text("Alpha")')
+    assert.equal(await hosts.count(),4)
+    assert.equal(await groups.count(),10)
+    assert.match(await groups.filter({hasText:'Zone 0'}).innerText(),/6/)
+    assert.match(await hosts.first().innerText(),/Alpha/)
+    assert.match(await alpha.innerText(),/2222/)
+    const masks=await hosts.evaluateAll(links=>links.map(link=>getComputedStyle(link.querySelector('.badge .glyph')).maskImage))
+    assert(masks.every(mask=>mask.startsWith('url(') && !mask.includes('undefined')))
+    assert.equal(new Set(masks).size,cloud?2:1)
+    const columns=()=>hosts.evaluateAll(links=>new Set(links.map(el=>el.getBoundingClientRect().left)).size)
+    assert(await columns()>=3)
+    await tap('.host-layout')
+    await visible('.listing.list')
+    assert.equal(await columns(),1)
+    assert.match(await alpha.innerText(),/node-0\.example/)
+    await choose('.host-sort',t('名称降序','Name · Z to A'))
+    assert.match(await hosts.first().innerText(),/Delta/)
+    await choose('.host-sort',t('最近连接','Recently connected'))
+    assert.match(await hosts.first().innerText(),/Bravo/)
+    const saved=await page.evaluate(()=>window.fixture.local)
+    assert.deepEqual(saved.hostView,{list:true,sort:'recent'})
+    if (cloud) assert.deepEqual(saved.hosts,[])
+    await tap('.host-layout')
+    for (const [w,h] of [[1363,876],[1024,768],[840,480],[664,610],[600,260],[412,672],[320,568],[320,240]]) {
+      await resize(w,h)
+    }
+    assert.equal(await columns(),1)
+    await groups.filter({hasText:'Zone 0'}).tap()
+    await visible('.host-home')
+    assert.equal(await hosts.count(),6)
+    await resize(320,240)
+    await search('node-13.example')
+    assert.equal(await hosts.count(),1)
+    assert.match(await hosts.first().innerText(),/Node 13/)
+    await resize(1363,876)
+    assert.equal(await page.inputValue('.quick input'),'node-13.example')
+    await search('')
+    assert.equal(await hosts.count(),6)
+    await tap('.host-home')
+    if (cloud) {
+      // Identically named desktop groups must retain separate memberships.
+      const twins=groups.filter({hasText:'Shared'})
+      assert.equal(await twins.count(),2)
+      await twins.first().tap()
+      assert.equal(await hosts.count(),6)
+      const first=await hosts.allTextContents()
+      await tap('.host-home')
+      await twins.last().tap()
+      assert.equal(await hosts.count(),6)
+      assert((await hosts.allTextContents()).every(name=>!first.includes(name)))
+      await tap('.host-home')
+      await choose('.host-filter','quartz')
+      assert.equal(await hosts.count(),1)
+      assert.match(await hosts.first().innerText(),/Node 4/)
+      await choose('.host-filter',t('全部主机','All hosts'))
+
+      // A sync can change only group metadata, with no host edits.
+      await tap('.host-heading .sync-open')
+      await page.evaluate(()=>{window.fixture.addGroup=true})
+      await tap('.sync-run')
+      await visible('.sync-numbers')
+      await back()
+      await groups.filter({hasText:'Empty'}).tap()
+      assert.equal(await hosts.count(),0)
+      await tap('.host-home')
+    } else {
+      await tap('.new-group')
+      await page.fill('.host-group input[type=text]','New lab')
+      await page.locator('.group-choices label').filter({hasText:'Delta'}).locator('input').check()
+      await tap('.host-group .primary')
+      await visible('.host-home')
+      assert.equal(await hosts.count(),1)
+      assert.match(await hosts.first().innerText(),/Delta/)
+      await tap('.host-home')
+      assert.equal(await groups.count(),11)
+      assert.equal(await hosts.count(),3)
+    }
+    await search('node-0.example')
+    await page.keyboard.press('ArrowDown')
+    await visible('.host-card.selected')
+    await page.keyboard.press('F2')
+    assert.equal(await page.locator('.editor input').first().inputValue(),'Alpha')
+    await back()
+    await search('')
+    await alpha.dispatchEvent('contextmenu')
+    await visible('.host-options .host-option:has-text("SFTP")')
+    await back()
+    await alpha.locator('.star').tap()
+    await alpha.locator('.star[aria-pressed=true]').waitFor()
+    await choose('.host-filter',t('收藏','Favorites'))
+    assert.equal(await hosts.count(),1)
+    await alpha.locator('.card-tools .edit-host').tap()
+    assert.equal(await page.locator('.editor input').first().inputValue(),'Alpha')
+    await back()
+    assert.deepEqual(await page.evaluate(()=>window.fixture.probes),[])
+    await hosts.first().tap()
+    await visible('.auth .fingerprint')
+    await back()
+    await choose('.host-filter',t('全部主机','All hosts'))
+    await search('guest@quick.example:2200')
+    await tap('.quick button')
+    await visible('.auth .fingerprint')
+    assert.deepEqual(await page.evaluate(()=>window.fixture.probes),[['node-0.example',2222],['quick.example',2200]])
+    if (cloud) {
+      await back()
+      await search('')
+      // A desktop route can be displayed even when it cannot be represented
+      // by a mobile SSH connection. Never resolve its name on the local network.
+      const activity=()=>page.evaluate(()=>[window.fixture.probes,window.fixture.saves])
+      const before=await activity()
+      await tap('.host-heading .sync-open')
+      await page.evaluate(()=>{
+        const a=window.fixture.account
+        a.readOnlyHosts=[{label:'Legacy',groupId:a.groups[0].id,reason:'multiHop',host:'legacy.example',port:22}]
+        a.skipped=a.skippedHosts=1
+        a.generation++
+      })
+      await tap('.sync-run')
+      await visible('.sync-numbers')
+      assert.equal(await page.locator('.sync-numbers strong').first().innerText(),'65')
+      await tap('.sync-readonly')
+      await visible('dialog.host-unavailable[open]')
+      assert.match(await page.locator('dialog.host-unavailable[open]').innerText(),/需要多层跳板/)
+      await back()
+      await back()
+      const zone=groups.filter({hasText:'Zone 0'})
+      assert.match(await zone.innerText(),/7 台主机/)
+      await zone.tap()
+      const legacy=page.locator('.host-card.host-readonly').filter({hasText:'Legacy'})
+      await legacy.waitFor()
+      assert.equal(await legacy.locator('.edit-host,.star,.host-actions').count(),0)
+      const unavailable=async()=>{
+        await visible('dialog.host-unavailable[open]')
+        assert.equal(await page.locator('dialog.auth[open],dialog.editor[open]').count(),0)
+        await back()
+        assert.deepEqual(await activity(),before)
+      }
+      await legacy.locator('.host-link').tap()
+      await unavailable()
+      await tap('.host-home')
+      await search('Legacy')
+      await legacy.waitFor()
+      await page.keyboard.press('Enter')
+      await unavailable()
+      await page.locator('.quick input').press('ArrowDown')
+      await visible('.host-readonly.selected')
+      await page.keyboard.press('F2')
+      await unavailable()
+      await search('guest@legacy.example')
+      await tap('.quick button')
+      await unavailable()
+    }
+    assert.deepEqual(errors,[])
+    await page.close()
+    console.log(locale,'desktop host grid, list, groups, search, sorting, filters and phone layout passed')
+  }
+} finally {await browser.close()}
