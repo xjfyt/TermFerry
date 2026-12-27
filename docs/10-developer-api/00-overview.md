@@ -3,7 +3,7 @@
 > **对应代码** — [API 路由](../../apps/server/src/main.rs)、[设备](../../apps/server/src/devices.rs)、[同步](../../apps/server/src/sync.rs)、[网关授权](../../crates/web/src/api.rs)
 >
 > **维护提示** — 路由、字段、权限、错误和兼容规则变化时更新
-> **最后验证** — 2026-12-27（TF-68 移动主机批量操作、同步保护与触觉桥接代码核对）
+> **最后验证** — 2026-12-27（TF-69 主机选项、账号编辑与按需读取备注代码核对）
 
 **CURRENT**。下表使用绝对路由。身份来自服务端验证的会话。所有设备、库与操作 ID 使用 UUID，记录 ID 使用不透明字符串。请求的 JSON 体上限为 1 MiB。
 
@@ -93,7 +93,7 @@ Web 使用 HttpOnly、SameSite=Lax 的 `tf_session` Cookie，HTTPS 时设置 Sec
 | `forward`、`unforward` | 传会话 `id` 和 32 个小写十六进制字符的规则标识 `rule`。启动另传监听端口 `localPort`、可选 `kind`，固定目标另带 `host`、`port`。在 `poll` 收取 `forwarded`、`unforwarded` 或 `forwardError` |
 | `browse`、`closeBrowser` | 仅原生层处理。传同一临时转发的 `id` 与 `rule`，打开另传已分配的监听端口 `port`、路径 `path` 和语言标记 `zh`，拒绝旧字段 `https`。关闭网页后由原生层通知内置页面回收转发 |
 | `input`、`resize` | 关联会话 ID。输入 `data` 为标准 Base64，解码后每次最多 8192 字节。调整只保留最新行列数 |
-| `list`、`preview` | 每次另带 `token`，目录起点为 `.`，后续为绝对路径。响应 `directory`、`preview` 或 `fileError`。同一会话同时处理一个浏览请求，15 秒超时，忽略过期结果 |
+| `list`、`preview` | 每次另带 `token`，目录起点默认为 `.`，也可使用本机主机的远端绝对路径。响应 `directory`、`preview` 或 `fileError`。同一会话同时处理一个浏览请求，15 秒超时，忽略过期结果 |
 | `manage` | 会话 ID、`token`、绝对 `path`、`kind` 和 `action`。新建用 `mkdir` 与 `dir`。同目录 `rename` 另带单一名称 `name`。非递归 `remove` 仅允许普通文件或空目录。结果为 `managed` 或 `fileError` |
 | `pickUpload`、`exportDownload`、`discardFile` | 原生层以 32 个小写十六进制字符的 `token` 关联唯一的暂存文件。上传选择和下载另存通过 `termferryFileResult({token,ok,name?,size?,error?})` 异步应答。导出要带 `name`，仅在下载完成后允许。释放时按标识清理 |
 | `upload`、`download`、`cancel` | 传入会话 `id`、`token`，前两者另带远端绝对路径 `path`。宿主拒绝页面提供的 `local`，自行传入私有文件路径。上限 128 MiB。Rust 回报 `progress`、`transferred` 的 `bytes`、`total` 或 `fileError.reason`。取消以最终事件为准 |
@@ -102,6 +102,14 @@ Web 使用 HttpOnly、SameSite=Lax 的 `tf_session` Cookie，HTTPS 时设置 Sec
 可选的[本机终端偏好](../../apps/mobile/ui/src/terminal-options.ts)存于 `terminalPrefs`。配色 `theme` 可取 `default`（桌面默认 Homebrew）、`desk-<id>`（[其他桌面预设](../../apps/mobile/ui/src/terminal-palettes.json)）或移动配色 `ocean`、`black`、`dusk`、`paper`。未知值回退到默认。光标 `cursor` 取 `block`、`bar`、`underline`，`blink` 为布尔值，回滚行数 `scrollback` 取 1000、3000、5000 或 10000。辅助栏优先键组 `toolbar` 取 `standard`、`shell`、`navigation` 或 `function`。缺省值依次为 `default`、`block`、`true`、3000、`standard`。不写入账号的 `save.data`。
 
 [主机](../../apps/mobile/ui/src/model.ts)保留布尔字段 `favorite` 以兼容旧资料。新建时写 `false`，编辑时保留原值，不参与筛选和排序。主机可带 `jumpId`，引用已保存的直连主机。跳板目标的信任键使用 `via/<jumpId>/<endpoint>`，直连键保持原格式。恢复列表 `resume` 最多 8 个已保存的主机 ID，仅用于显示重新登录入口。
+
+本机版本 1 的主机增加可选 `options`，旧资料缺省时沿用原行为。允许 `osIcon`、`theme`、`tags`、`note`、`backspace` 和以下三个设备专用字段。图标和主题用桌面原始标识，退格键可选 `bs` 或 `del`。空选项在保存时省略。[复制到账号](../../apps/mobile/ui/src/sync-plan.ts)只带基本连接资料、分组和必要跳板，不传 `options`。账号的 `save.data.hosts` 也不接受该对象。
+
+| 本机字段 | 约束与行为 |
+|---|---|
+| `auth` | `password`、`interactive` 或 `key`，缺省自动选择。仅预选登录方式，不触发认证 |
+| `keyId` | 仅用于 `auth="key"`，32 个小写十六进制字符。保存设备密钥引用，密码、私钥和口令不进入主机资料 |
+| `sftpPath` | 首次列目录用的远端绝对路径，最多 4096 个 UTF-8 字节。新会话的目标、用户名和跳板须与本机记录匹配。同一会话此后复用最近成功返回的目录 |
 
 [主机选择](../../apps/mobile/ui/src/host-selection.ts)在有效长按时请求一次触觉反馈。点图标和按键选择不发送请求。原生层仅在前台内置页可见、未被浏览器等界面遮挡时尝试反馈。[Android](../../apps/mobile/android/app/src/main/java/io/termferry/mobile/MainActivity.java)要求当前触摸仍有效，同一次按压的系统和页面 `LONG_PRESS` 反馈合并。iOS 核对内置主框架与活动窗口，使用 `UISelectionFeedbackGenerator`。该操作不进入 Rust，不传主机标识，不接受时长、强度等参数。反馈失败不影响选择。
 
@@ -113,7 +121,7 @@ Web 使用 HttpOnly、SameSite=Lax 的 `tf_session` Cookie，HTTPS 时设置 Sec
 
 `probe`、`connect`、`connectSaved` 和 `connectIdentity` 可带 `via`，其值为在线直连会话的 ID。显式空值、未知会话和嵌套跳板均拒绝。认证总时限 120 秒，每轮最多 32 个问题，回答单条不超过 16 KiB、合计不超过 64 KiB。
 
-[原生密钥入口](../../apps/mobile/core/src/identity.rs)仅供 JNI 和 Swift 调用。C 调用方对 `tf_identity` 的结果也须调用一次 `tf_free`。生成与导入结果含私钥，禁止转发给页面。可复用密钥与主机登录资料分区保存，前者由用户在登录时显式选择。
+[原生密钥入口](../../apps/mobile/core/src/identity.rs)仅供 JNI 和 Swift 调用。C 调用方对 `tf_identity` 的结果也须调用一次 `tf_free`。生成与导入结果含私钥，禁止转发给页面。可复用密钥与主机登录资料分区保存。[登录页](../../apps/mobile/ui/src/credentials.ts)仅在本机记录、端点、用户名、跳板和已保存指纹匹配时预选设备密钥，用户仍须确认连接。改换登录目标或密钥不可用时须重新选择。
 
 [传输](../../apps/mobile/core/src/transfer.rs)使用单独的 SSH 通道，按 32 KiB 分块。进度通知至多每秒 10 次，单次响应超时 15 秒，流式阶段最长 30 分钟。上传仅使用标准 SFTP v3 无覆盖重命名，不使用覆盖扩展。
 
@@ -146,20 +154,32 @@ Web 使用 HttpOnly、SameSite=Lax 的 `tf_session` Cookie，HTTPS 时设置 Sec
 | `login`、`logout`、`run` | 登录传 `server`、`name` 与可选回调 `port`，0 表示系统分配。退出清令牌，保留账号绑定。手动同步复用增量协议 |
 | `devices`、`approve`、`revoke` | 查询设备摘要。批准传 `id` 和完整 `pairing`，重新查询待批设备核对后才发放授权。撤销传其他设备的 `id` |
 | `recovery`、`recover` | 前者传 `language`，仅主密钥设备原生二次确认后展示恢复码。后者传用户输入的 `code` 完成恢复和同步 |
-| `save` | 传最近读取的 `generation` 和完整移动 `data`，在同一事务保存差异和设备偏好。可额外传 `binding`，含 `hostId` 和 `identityId`，为直连主机关联可用身份或用 `identityId=null` 解除关联。修改连接目标时会解除原身份与启动片段关联 |
+| `save` | 传最近读取的 `generation` 和完整移动 `data`，可带单台主机的 `hostEdit` 和 `binding`，在同一事务保存差异和设备偏好。`binding` 含 `hostId` 和 `identityId`，为直连主机关联可用身份或用 `identityId=null` 解除关联。修改连接目标时会解除原身份与启动片段关联 |
+| `hostDetails` | 传 `generation` 和 `hostId`，仅读取当前已授权资料库中可编辑、无冲突的主机。成功返回 `{"ok":true,"note":"…"}`，超出移动端表示范围时返回 `{"ok":true,"note":"","noteLocked":true}`。不返回完整状态或其他主机备注 |
 | `trust`、`forgetPin` | 传 `generation`、规范化的 `host`、`port`、完整 SHA256 `fingerprint`。保存直连账号指纹或删除精确匹配的记录。拒绝覆盖不一致的值或修改冲突项。普通 `save.data.pins` 只保留设备信任，不能新增直连指纹 |
 | `acceptRemote` | 传 `generation` 和冲突记录 `id`，单条采用服务器版本。有效指纹的冲突摘要包含端点和完整指纹 |
 | `connect` | 传 `hostId`、会话 `id`、`host`、`port`、`username`、`fingerprint`、`cols`、`rows`。省略 `identityId` 时查已关联身份和有效用户名。显式选择一次性身份时传 `identityId` 和必填的 `generation`，拒绝空标识。Rust 校验授权、已保存直连主机、身份及无冲突的已存指纹，禁止 `via` 和页面提供凭据 |
 
-完成后返回 `loggedIn`、`approved`、`managed`、`delegated`、`generation` 和可选故障分类 `fault`。仅已授权时返回[可编辑资料](../../apps/mobile/core/src/sync/projection.rs)及 `identities` 按主机标识列出的认证类型、`skipped`、`pending`、`lastSync`、`conflicts` 与可选的 `review`。不会将完整桌面记录、已保存密码、私钥或登录令牌交给页面。参见[账号回环](../../apps/mobile/core/tests/sync_roundtrip.rs)。
+常规状态响应含 `loggedIn`、`approved`、`managed`、`delegated`、`generation` 和可选故障分类 `fault`。仅已授权时返回[可编辑资料](../../apps/mobile/core/src/sync/projection.rs)及 `identities` 按主机标识列出的认证类型、`skipped`、`pending`、`lastSync`、`conflicts` 与可选的 `review`。不会将完整桌面记录、已保存密码、私钥或登录令牌交给页面。参见[账号回环](../../apps/mobile/core/tests/sync_roundtrip.rs)。
 
-[服务地址](../../apps/mobile/core/src/sync/servers.rs)分为共享默认值 `defaultServer` 和已绑定或主动选择的 `server`。未选择时后者为空。页面初次登录预填前者。保存、修改信任、处理冲突或认证时提交的 `generation` 过期会返回 `stale`。内置页面在关联身份登录时也带上版本。
+[服务地址](../../apps/mobile/core/src/sync/servers.rs)分为共享默认值 `defaultServer` 和已绑定或主动选择的 `server`。未选择时后者为空。页面初次登录预填前者。读取主机备注、保存、修改信任、处理冲突或认证时提交的 `generation` 过期会返回 `stale`。内置页面在关联身份登录时也带上版本。
 
 以下只读字段仅在已授权时返回，不可填入 `save.data`。
 
 - [身份列表](../../apps/mobile/core/src/sync/projection/identities.rs) `identityList` 中每项含 `id`、`label`、`username`、`kind`、`available`、`hostIds`，可带 `reason`、`publicKey`、`fingerprint`。类型为 `password`、`key`、`keyFile` 或 `interactive`。与设备密钥的独立 `op=identityList` 分开处理。有效用户名以主机为先，留空则使用关联身份用户名。两者均空时先向用户询问。
 - [账号信任](../../apps/mobile/core/src/sync/projection/trust.rs) `knownHosts` 含 `host`、`port`、`fingerprint` 和 `conflict`。`accountPins` 按端点列出可用的无冲突指纹，`pinConflicts` 列出被阻止的端点。端点格式为 `host:port`，IPv6 带方括号。
-- `groups[{id,label}]`、按主机标识索引的 `hostMeta`（可选 `groupId`、`tags`、`osIcon`、`identityId`、`theme`）、`skippedHosts` 和 `skippedSnippets`。`readOnlyHosts` 与 `skippedHosts` 一一对应，含安全显示名 `label`、`reason` 和可选的 `groupId`、`host`、`port`。总主机数等于 `data.hosts` 和 `readOnlyHosts` 两个数组的长度之和。只读摘要不含记录标识、用户名、凭据或路径。可连接主机的 `hostMeta.theme` 仅返回有效桌面预设原始标识，如 `forest`。旧值 `Homebrew` 规范为 `homebrew`。该字段只读，不参与移动端 `save.data`，缺失时采用本机终端偏好。
+- `groups[{id,label}]`、`skippedHosts` 和 `skippedSnippets`。`readOnlyHosts` 与 `skippedHosts` 一一对应，含安全显示名 `label`、`reason` 和可选的 `groupId`、`host`、`port`。总主机数等于 `data.hosts` 和 `readOnlyHosts` 两个数组的长度之和。只读摘要不含记录标识、用户名、凭据或路径。
+- 按主机标识索引的 `hostMeta` 可含 `groupId`、`identityId`、`tags`、`tagsLocked`、`hasNote`、`osIcon`、`manualIcon`、`theme` 和 `backspace`。`osIcon` 为实际显示图标，`manualIcon` 只表示手动指定值。主题只返回有效桌面预设标识，旧值 `Homebrew` 规范为 `homebrew`。没有主机主题时沿用本机终端偏好。常规响应仅用 `hasNote=true` 提示存在备注，正文由[编辑器](../../apps/mobile/ui/src/host-editor.ts)单独请求。
+
+[单台主机修改](../../apps/mobile/core/src/sync/projection/edit.rs)通过 `save.hostEdit` 提交。`hostId` 必须对应本次 `data.hosts` 中的一台主机。与 `binding` 同时提交时两者必须指向同一台。可选字段只传改动值，不接受 `null` 或未知字段。省略整个对象时沿用原有保存规则。
+
+| 可选字段 | [校验](../../apps/mobile/core/src/sync/projection/input.rs)与[写入](../../apps/mobile/core/src/sync/projection/write.rs) |
+|---|---|
+| `groupId` | 选择现有组时，标识与 `data.hosts` 中对应的 `group` 名称须匹配，可区分同名组。移出分组时两者均为空字符串。省略标识时沿用原先按名称处理分组的规则 |
+| `osIcon`、`theme` | 使用桌面预设原始标识。空字符串分别恢复自动图标和跟随终端设置。未改图标时不回写识别结果 |
+| `backspace` | `bs`、`del` 或空字符串，分别发送 `0x08`、`0x7f` 或恢复默认行为 |
+| `tags` | 最多 64 个非空标签，每项最多 96 个 UTF-16 单元。空数组清除标签。`tagsLocked=true` 表示无法完整显示原有标签，禁止回写 |
+| `note` | 最多 4096 个 UTF-16 单元，允许换行和制表符。空字符串清除备注。原值无法完整表示时禁止写入。读取失败或 `noteLocked=true` 时页面省略此字段 |
 
 `deviceFault` 单独报告设备管理异常。`fault` 区分连接中断 `network`、超时 `networkTimeout`、安全连接 `tls`、限流 `serverBusy`、服务错误 `serverError`、响应异常 `serverResponse`、记录异常 `records` 与并发重试 `concurrent`。成功同步会清除上次同步故障。
 
