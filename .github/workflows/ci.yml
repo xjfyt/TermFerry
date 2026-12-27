@@ -184,6 +184,76 @@ jobs:
           compression-level: 0
           retention-days: 14
 
+  mobile:
+    name: Mobile · ${{ matrix.platform }} arm64 · Release
+    if: github.event_name != 'pull_request'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: android
+            runner: ubuntu-24.04
+            target: aarch64-linux-android
+          - platform: ios
+            runner: macos-15
+            target: aarch64-apple-ios
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24"
+          package-manager-cache: false
+      - name: Bundle locked mobile UI
+        working-directory: apps/mobile/ui
+        run: |
+          npm ci --ignore-scripts --no-audit --no-fund
+          npm run build
+      - name: Prepare mobile Rust toolchain
+        run: |
+          rustup toolchain install "$RUST_VERSION" --profile minimal --target "${{ matrix.target }}"
+          rustc -vV
+      - name: Build and verify unsigned Android release
+        if: matrix.platform == 'android'
+        shell: bash
+        run: |
+          export JAVA_HOME="$JAVA_HOME_17_X64"
+          export PATH="$JAVA_HOME/bin:$PATH"
+          export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/27.2.12479018"
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" \
+            "platforms;android-35" "build-tools;35.0.0" "ndk;27.2.12479018"
+          cd "$RUNNER_TEMP"
+          curl --fail --location --retry 3 -o gradle.zip https://services.gradle.org/distributions/gradle-8.14.3-bin.zip
+          echo 'bd71102213493060956ec229d946beee57158dbd89d0e62b91bca0fa2c5f3531  gradle.zip' | sha256sum -c -
+          unzip -q gradle.zip
+          export GRADLE="$RUNNER_TEMP/gradle-8.14.3/bin/gradle"
+          cd "$GITHUB_WORKSPACE"
+          apps/mobile/android/build.sh --release --skip-ui
+          "$GRADLE" --max-workers=2 -p apps/mobile/android :app:testReleaseUnitTest :app:lintRelease
+      - name: Build and verify unsigned iOS device release
+        if: matrix.platform == 'ios'
+        run: |
+          xcodebuild -version
+          apps/mobile/ios/test.sh
+          TF_SKIP_UI=1 apps/mobile/ios/build.sh device --release
+      - name: Record commit and check packaged files
+        working-directory: dist/mobile/${{ matrix.platform }}
+        run: |
+          printf 'Commit %s\nTarget %s\nConfiguration Release\nSigning unsigned\n' \
+            "$GITHUB_SHA" "${{ matrix.target }}" > build-info.txt
+          shasum -a 256 TermFerry-* build-info.txt > SHA256SUMS
+          shasum -a 256 -c SHA256SUMS
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: TermFerry-${{ matrix.platform }}-arm64-release-unsigned
+          path: dist/mobile/${{ matrix.platform }}/
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 14
+
   services:
     name: API and gateway · linux/amd64
     if: github.event_name != 'pull_request'

@@ -1,11 +1,11 @@
 # TermFerry 文档中心
 
 > **维护提示** — 新增主题、调整路径或计划状态时更新
-> **最后验证** — 2026-12-26（移动端入口与构建说明）
+> **最后验证** — 2026-12-27（桌面与移动端 Release 构建入口）
 
 ## 一、按任务阅读
 
-[下载最新版 TermFerry](https://github.com/xjfyt/TermFerry/releases/latest)。桌面包未做发行签名。`CURRENT` 表示当前需求或首选计划有效，`DRAFT` 表示方案待验证。实际进度以台账为准。
+[下载最新版 TermFerry](https://github.com/xjfyt/TermFerry/releases/latest)。桌面包未做发行签名。[跨平台构建](06-build/00-overview.md)同时提供 Android 和 iOS 的未签名 Release 制品。`CURRENT` 表示当前需求或首选计划有效，`DRAFT` 表示方案待验证。实际进度以台账为准。
 
 | 分区 | 入口 | 使用场景 |
 |---|---|---|

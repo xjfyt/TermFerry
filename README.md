@@ -1,13 +1,13 @@
 # TermFerry
 
 > **维护提示** — 更新入口、平台、分发方式或验证状态时同步本页
-> **最后验证** — 2026-12-27（移动主机编辑、账号同步与变窗，实际验证范围见台账）
+> **最后验证** — 2026-12-27（0.5.0 跨平台 Release 构建入口，实际验证范围见台账）
 
 <img src="assets/TermFerry.png" alt="TermFerry" width="104">
 
-TermFerry 是一款原生 SSH 与 SFTP 桌面客户端。主机配置可以保存在本机，也能通过自建服务在多台电脑间同步。没有安装客户端时，可以用浏览器访问事先授权的主机。
+TermFerry 是一款基于 Rust 的 SSH 与 SFTP 客户端，支持桌面、手机和平板。主机配置可以保存在本机，也能通过自建服务在多台电脑间同步。没有安装客户端时，可以用浏览器访问事先授权的主机。
 
-Native SSH and SFTP with self-hosted sync, device approval and browser SSH. Built with Rust, GPUI and GPUI Kit. The desktop runs independently of the server. Use the [build instructions](docs/02-getting-started/02-run.md) or [GitHub Actions](https://github.com/xjfyt/TermFerry/actions/workflows/ci.yml) for unsigned development builds.
+Native SSH and SFTP with self-hosted sync, device approval and browser SSH. Built with Rust, GPUI and GPUI Kit. The desktop runs independently of the server. Use the [build instructions](docs/02-getting-started/02-run.md) or [GitHub Actions](https://github.com/xjfyt/TermFerry/actions/workflows/ci.yml) for unsigned desktop and mobile Release builds.
 
 **[下载最新版 TermFerry](https://github.com/xjfyt/TermFerry/releases/latest) · MIT**。桌面包未做发行签名或公证。首轮只使用测试主机和独立凭据。还没有经过独立安全评审、四平台真机验收或长期数据恢复验证。发布状态见[迭代台账](docs/08-progress/04-iteration-ledger.md)。
 
@@ -33,7 +33,7 @@ SFTP 左右栏均可选择本地目录或远端主机，支持两台主机间复
 
 [Android、iPhone 和 iPad 开发预览](docs/11-hosts/03-mobile/01-overview.md)复用 Rust SSH 核心。主机页沿用桌面分组与系统图标，支持卡片、列表、全局搜索和标签筛选。点主机名称连接，点图标或长按卡片进入选择。新建或编辑主机时，平板右侧显示编辑区，手机和窄窗使用全屏表单。可选分组、标签、系统图标、登录身份、跳板和终端配色。选择一台可编辑，选择多台可批量连接、打开 SFTP、移动分组、复制地址、导出配置或删除。「连接管理」、SFTP 和带服务器图标的终端标签在顶部，手机可左右滑动切换。终端默认使用桌面的 Homebrew 配色，支持主机专属主题、触摸辅助键、单层跳板、交互认证、本地与远程端口转发、动态 SOCKS5、经 SSH 访问同源网页、命令片段、SFTP 文件管理、双向传输和批量下载。
 
-在「设置 → 账号与同步」核对或修改与桌面端相同的默认服务地址。通过系统浏览器登录并取得授权后，可同步主机、分组、单行片段、身份和直连主机指纹。点按已有可信指纹和可用关联身份的直连主机即可登录。单选后可通过「更多操作 → 选择登录方式」更换身份。已有本机主机和片段需手动选择后复制到账号。设备上生成或导入的密钥保留在本机。见[本地构建](docs/06-build/00-overview.md)。移动包未进入正式发行渠道。
+在「设置 → 账号与同步」核对或修改与桌面端相同的默认服务地址。通过系统浏览器登录并取得授权后，可同步主机、分组、单行片段、身份和直连主机指纹。点按已有可信指纹和可用关联身份的直连主机即可登录。单选后可通过「更多操作 → 选择登录方式」更换身份。已有本机主机和片段需手动选择后复制到账号。设备上生成或导入的密钥保留在本机。见[本地构建](docs/06-build/00-overview.md)。[构建工作流](https://github.com/xjfyt/TermFerry/actions/workflows/ci.yml)生成 Android arm64 未签名 APK 与 iOS arm64 未签名应用归档。两者需要后续签名才能安装，均未上架商店。
 
 ## 二、从另一台电脑连接
 

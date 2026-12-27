@@ -4,13 +4,13 @@
 >
 > **维护提示** — 更换 Rust、运行器、安装包、镜像、签名或 CI 触发方式时更新
 >
-> **最后验证** — 2026-12-27（移动主机编辑、资料边界和登录偏好回归）
+> **最后验证** — 2026-12-27（0.5.0 全平台 Release 入口与制品校验）
 
 **CURRENT**。TermFerry 提供无发行签名的[版本下载](https://github.com/xjfyt/TermFerry/releases)。工作流只把制品保存在本次运行下，不会自动发布 Release、上传镜像仓库、登录测试机或获取生产凭据。部署步骤见[自建服务与恢复](01-deployment.md)。
 
 ## 一、按任务选择入口
 
-在 [TermFerry CI](https://github.com/xjfyt/TermFerry/actions/workflows/ci.yml) 选择目标提交。主线 push 和手动触发并行执行检查、桌面矩阵与服务作业。PR 只运行检查。候选包应核对同一提交的所有作业结果，单个产物存在不能代替整次通过。
+在 [TermFerry CI](https://github.com/xjfyt/TermFerry/actions/workflows/ci.yml) 选择目标提交。主线 push 和手动触发并行执行检查、桌面与移动矩阵及服务作业。同一分支重复触发会取消前一次未完成的运行。PR 只运行检查。候选包应核对同一提交的所有作业结果，单个产物存在不能代替整次通过。
 
 | 作业 | 环境 | 输出或验证 |
 |---|---|---|
@@ -19,7 +19,11 @@
 | Desktop | `windows-11-arm` · `aarch64-pc-windows-msvc` | ARM64 安装程序和 ZIP，主程序 PE Machine `0xAA64` |
 | Desktop | `windows-2025` · `x86_64-pc-windows-msvc` | x64 安装程序和 ZIP，主程序 PE Machine `0x8664` |
 | Desktop | `ubuntu-24.04` · `x86_64-unknown-linux-gnu` | tar.gz、amd64 DEB、ELF 架构和动态库检查 |
+| Mobile · android arm64 · Release | Ubuntu 24.04、JDK 17、Gradle 8.14.3、NDK r27c | 未签名 APK、16 KiB 对齐和资源比对、Release 单测及 Lint |
+| Mobile · ios arm64 · Release | macOS 15、Xcode、`aarch64-apple-ios` | 四组原生测试、未签名真机 .app.zip、架构与资源比对 |
 | API and gateway | Ubuntu 24.04 · Linux amd64 | 两个 Docker 镜像合并归档，临时 PostgreSQL、静态首页、健康与访问边界检查 |
+
+移动制品名为 `TermFerry-android-arm64-release-unsigned` 和 `TermFerry-ios-arm64-release-unsigned`，附 `build-info.txt` 和 `SHA256SUMS`。解开外层 ZIP 后，在对应目录运行 `shasum -a 256 -c SHA256SUMS`。
 
 桌面包旁有提交、工具链与架构清单及 SHA-256 校验文件，服务包附镜像标签。制品保留 14 天。下载后先解开 GitHub 外层 ZIP，再在解压目录按目标系统校验。macOS 可用 `shasum -a 256 -c *-SHA256SUMS`，Linux 可用 `sha256sum -c *-SHA256SUMS`，Windows 可用 `Get-FileHash -Algorithm SHA256` 比对。摘要只验证文件一致性。
 
@@ -84,7 +88,7 @@ adb install -r -t apps/mobile/android/app/build/outputs/apk/debug/app-debug.apk
 adb shell am start -n io.termferry.mobile/.MainActivity
 ```
 
-APK 只含 arm64-v8a 和优化后的 Rust 库，使用本地调试签名，默认关闭调试器。仅在隔离夹具下使用 `TF_WEBVIEW_DEBUG=1` 重新构建开启检查器。此时使用独立包名 `io.termferry.mobile.verification`，启动组件为 `io.termferry.mobile.verification/io.termferry.mobile.MainActivity`，与常规应用的本机资料分开。脚本校验 16 KiB 对齐，发行签名、商店上传、其他 ABI 和旧系统另验。
+上述调试 APK 只含 arm64-v8a 和优化后的 Rust 库，使用本地调试签名，默认关闭调试器。仅在隔离夹具下使用 `TF_WEBVIEW_DEBUG=1` 重新构建开启检查器。此时使用独立包名 `io.termferry.mobile.verification`，启动组件为 `io.termferry.mobile.verification/io.termferry.mobile.MainActivity`，与常规应用的本机资料分开。脚本校验 16 KiB 对齐，发行签名、商店上传、其他 ABI 和旧系统另验。
 
 [Apple 脚本](../../apps/mobile/ios/build.sh)在 Apple Silicon 和完整 Xcode 环境生成本机模拟器包及未签名真机包。两次构建均静态链接 Rust，默认 Debug 配置。先用脚本准备库、图标和界面，再在 [Xcode 工程](../../apps/mobile/ios/TermFerry.xcodeproj/project.pbxproj)中选择设备和签名团队进行真机安装。
 
@@ -96,6 +100,16 @@ apps/mobile/ios/build.sh device
 ```
 
 制品位于 `apps/mobile/ios/.build/Build/Products/Debug-iphonesimulator/TermFerry.app` 和 `Debug-iphoneos/TermFerry.app`。两个平台脚本均可设置 `TF_SKIP_UI=1` 复用已经验证的界面构建。参见[移动操作](../11-hosts/03-mobile/01-overview.md)和[回归矩阵](../05-maintenance/01-acceptance.md)。
+
+移动端 Release 与调试构建分别输出。版本来自 Cargo 工作区，构建号按主版本乘 1000000、次版本乘 1000 再加修订号计算。0.5.0 对应 5000。准备上述工具链与界面后，在对应的构建主机运行下列命令。
+
+```sh
+apps/mobile/android/build.sh --release --skip-ui
+gradle -p apps/mobile/android :app:testReleaseUnitTest :app:lintRelease
+TF_SKIP_UI=1 apps/mobile/ios/build.sh device --release
+```
+
+Android 输出到 `dist/mobile/android/`，由[校验脚本](../../apps/mobile/android/verify-unsigned.sh)检查包名、架构、调试标志、对齐、原生库及未签名状态。iOS 输出到 `dist/mobile/ios/`，Xcode 使用 Release 配置与 Rust 优化静态库，校验真机 SDK、arm64、版本号、未签名状态及 ZIP 完整性。两个移动作业都校验包内界面文件。未签名的 APK 和 .app.zip 用于交付后续签名，不能直接安装或覆盖调试版。CI 不接收发行密钥。
 
 ## 三、打包与发布边界
 
