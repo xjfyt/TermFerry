@@ -2,7 +2,7 @@ import { ArrowUp, ChevronRight, Download, Ellipsis, File, FileText, Folder, Fold
 import { identifier, request } from './bridge'
 import { button, el, field, icon, sheet, t, toast } from './ui'
 import { batchButton, type QueueStep } from './download-queue'
-import { child, fileSize, limit, message, validName, type Entry } from './file-meta'
+import { child, directoryPath, fileSize, limit, message, validName, type Entry } from './file-meta'
 import './files.css'
 
 export type FileResult = { id:string; token:string } & (
@@ -24,6 +24,34 @@ let current:Transfer|undefined
 window.termferryFileResult=result=>current?.picked(result)
 
 type Change={action:'mkdir'|'rename'|'remove';path:string;kind:'dir'|'file';name?:string}
+
+function goToFolder(dir:string,load:(path:string)=>void) {
+  const {body,foot,close,dialog}=sheet(t('前往目录','Go to folder'),'file-editor file-location')
+  const input=field('/var/log',dir,8192)
+  input.enterKeyHint='go'
+  input.dir='ltr'
+  const error=el('p','transfer-error')
+  error.role='alert'
+  const form=el('form','fields',el('label','',t('远端绝对路径','Absolute remote path'),input),error)
+  form.onsubmit=e=>{
+    e.preventDefault()
+    if (!dialog.open) return
+    const path=directoryPath(input.value)
+    if (!path) {
+      error.textContent=t('请输入以 / 开头的完整路径，不含 . 或 .. 路径段。','Start with / and omit . and .. path segments.')
+      return input.focus()
+    }
+    close()
+    load(path)
+  }
+  input.oninput=()=>{error.textContent=''}
+  body.append(form)
+  foot.append(button(t('取消','Cancel'),null,close,'subtle'),
+    button(t('前往','Go'),null,()=>form.requestSubmit(),'primary'))
+  input.focus()
+  input.select()
+  return dialog
+}
 
 // The server rechecks the canonical path, type and destination on every
 // change. The listing may be incomplete or stale when the user confirms.
@@ -274,6 +302,26 @@ class Transfer {
   }
 }
 
+// The file workspace occupies the content row. Keep the tab strip usable
+// without letting a click through to the terminal behind the file list.
+let fileRoot:HTMLElement
+let panelChanged:(visible:boolean)=>void
+export function initFilePanel(root:HTMLElement,header:HTMLElement,changed:typeof panelChanged) {
+  fileRoot=root
+  panelChanged=changed
+  header.addEventListener('click',event=>{
+    const panel=root.querySelector<HTMLDialogElement>('dialog.files[open]')
+    if (!panel || !(event.target instanceof Element) || !event.target.closest('button')) return
+    if (current) {
+      event.stopImmediatePropagation()
+      toast(t('请先完成或取消文件传输。','Finish or cancel the transfer first.'))
+      return
+    }
+    // The session picker and a cancelled close confirmation are temporary.
+    // Only actual navigation away from this workspace dismisses the panel.
+  },true)
+}
+
 export class Files {
   private dir='.'
   private token=''
@@ -283,6 +331,10 @@ export class Files {
   private readonly id:string
 
   constructor(id:string) { this.id=id }
+
+  leave() {
+    this.dialog?.close()
+  }
 
   private dismiss() {
     this.token=''
@@ -313,9 +365,13 @@ export class Files {
   open(title:string) {
     if (this.dialog?.open) return
     this.dismiss()
-    const {body,dialog}=sheet('SFTP · '+title,'files')
+    const {body,dialog}=sheet('SFTP · '+title,'files',fileRoot)
     this.dialog=dialog
-    dialog.onclose=()=>{ if (this.dialog===dialog) this.dismiss() }
+    panelChanged(true)
+    dialog.onclose=()=>{
+      if (this.dialog===dialog) this.dismiss()
+      if (!fileRoot.querySelector('dialog.files[open]')) panelChanged(false)
+    }
     let editing=false
     const send=(op:'manage'|'list'|'preview',params:{path:string}|Change)=>{
       if (this.token || !dialog.open || this.dialog!==dialog) return
@@ -362,7 +418,13 @@ export class Files {
         load(this.dir.slice(0,this.dir.lastIndexOf('/')) || '/')
       },'solo')
       parent.disabled=this.dir==='/'
-      const heading=el('div','row',parent,el('bdi','file-path',this.dir),
+      const path=button('',null,()=>{
+        if (dialog.open && !this.editor?.open) this.editor=goToFolder(this.dir,load)
+      },'file-path')
+      path.title=t('前往目录','Go to folder')
+      path.setAttribute('aria-label',path.title+' · '+this.dir)
+      path.append(el('bdi','cut',this.dir))
+      const heading=el('div','row',parent,path,
         button(t('主目录','Home'),House,home,'solo'),
         button(t('刷新','Refresh'),RefreshCw,refresh,'solo'))
       const input=field(t('筛选文件','Filter files'))

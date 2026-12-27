@@ -2,7 +2,6 @@
 // system file pickers or actual user files are used by these checks.
 import assert from 'node:assert/strict'
 import { chromium } from 'playwright'
-import { terminalAction } from './terminal-action.mjs'
 
 function install(asynchronous) {
   const state=window.fixture={events:[],calls:[],errors:[],slot:null}
@@ -99,8 +98,8 @@ try {
     await page.getByRole('button',{name:/^(仅本次|Trust once)$/}).tap()
     await page.fill('.auth input[type=password]','fixture')
     await tap('.auth .sheet-foot .primary')
-    await visible('.term-head .dot.live')
-    await terminalAction(page,'.open-files')
+    await visible('.term-head .tab-marker.live')
+    await page.locator('.tab-sftp').tap()
     await tap('.batch-open')
     await tap('.batch-visible')
     await tap('.batch-back')
@@ -182,7 +181,7 @@ try {
     await page.evaluate(()=>window.termferryBack())
     await calls('cancel',stale)
     await calls('discardFile',stale)
-    await terminalAction(page,'.open-files')
+    await page.locator('.tab-sftp').tap()
     await visible('.batch-open')
     await frame(stale,'transferred')
     await picker(stale)

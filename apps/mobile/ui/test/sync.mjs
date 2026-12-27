@@ -209,7 +209,7 @@ try {
     assert.equal((await actions('connect')).length,0)
     assert.equal((await read()).data.pins['desk.example:22'],(await read()).fingerprint)
     await tap('.auth .primary')
-    await visible('.term-head .live')
+    await visible('.term-head .tab-marker.live')
     const [{id,rows,cols,generation:version,...connection}]=await actions('connect')
     assert(id && rows>0 && cols>0)
     assert(Number.isSafeInteger(version))
@@ -227,7 +227,7 @@ try {
 
     // A failed pull keeps the durable edit and offers an explicit retry.
     await set({offline:true})
-    await tap('.host-card .card-tools button:last-child')
+    await page.locator('.host-link').press('F2')
     await page.locator('.editor input').first().fill('Edited desk')
     await tap('.editor .sheet-foot .subtle')
     await visible('.host-link:has-text("Edited desk")')
@@ -286,7 +286,8 @@ try {
     await back()
     await openLab()
     assert.equal(await page.locator('.host-link').count(),1)
-    await visible('.star[aria-pressed=true]')
+    assert.equal(await page.locator('.star,.edit-host').count(),0)
+    assert.equal((await read()).local.hosts[0].favorite,true)
     await show()
     await tap('.sync-cloud')
     await visible('.sync-cloud[aria-pressed=true]')

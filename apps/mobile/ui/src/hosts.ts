@@ -1,12 +1,12 @@
 import {
-  ArrowDownAZ, ArrowUpAZ, Check, ChevronDown, ChevronRight, Clock, Copy, Ellipsis, FileUp, FolderOpen,
-  FolderPlus, KeyRound, LayoutGrid, List, LockKeyhole, Pencil, Plus, Search, Server, SquareTerminal, Star, Tags, Terminal, X,
+  ArrowDownAZ, ArrowUpAZ, Check, ChevronDown, ChevronRight, Clock, Copy, FileUp, FolderOpen, Globe,
+  FolderPlus, KeyRound, LayoutGrid, List, LockKeyhole, ArrowRightLeft, Pencil, Plus, Search, Server, SquareTerminal, Tags, Terminal, X,
 } from 'lucide'
 import { badge } from '../../../console/src/artwork'
 import { openConfig } from './config'
 import { type Host, endpoint, matchHost, parseTarget } from './model'
 import { jumpFor } from './routes'
-import { choose, connect, sessions } from './sessions'
+import { choose, connect, openHostTool, sessions } from './sessions'
 import { exportable, formatConfig } from './ssh-config'
 import { account, edit, hostView, inCloud, prefs, setHostView, type ReadOnlyHost } from './store'
 import { readOnlyReason, showReadOnly, syncButton } from './sync'
@@ -68,16 +68,18 @@ function groups() {
   return {groups,members,summaries}
 }
 
-function options(name:string,choices:Option[],subtitle?:string) {
+function options(name:string,choices:Option[],host?:{address:string;tools:Option[]}) {
   const {body,close}=sheet(name,'host-options')
-  if (subtitle) body.append(el('bdi','host-option-address',subtitle))
-  for (const [glyph,label,run,active] of choices) {
+  function item([glyph,label,run,active]:Option) {
     const action=button('',glyph,()=>{close();run()},'host-option')
     action.append(el('bdi','cut',label))
     if (active) action.append(icon(Check,17))
     if (active!==undefined) action.setAttribute('aria-pressed',String(active))
-    body.append(action)
+    return action
   }
+  if (host) body.append(el('bdi','host-option-address',host.address),
+    el('div','host-shortcuts',...host.tools.map(item)))
+  body.append(...choices.map(item))
 }
 
 function copyText(label:string,value:string) {
@@ -113,7 +115,6 @@ function art(first:boolean) {
 export class HostDirectory {
   private group?:Group
   private tag?:string
-  private favorites=false
   private selected?:string
   private rows:Entry[]=[]
   private matchingGroups:Group[]=[]
@@ -133,7 +134,7 @@ export class HostDirectory {
   // Keep the breadcrumb and first result visible after entering a folder.
   private align() {
     const main=this.list.parentElement
-    if (main) main.scrollTop=(this.group || this.favorites || this.tag) &&
+    if (main) main.scrollTop=(this.group || this.tag) &&
       document.activeElement!==this.search?this.list.offsetTop:0
   }
 
@@ -170,7 +171,6 @@ export class HostDirectory {
     const index=groups()
     this.group=host?index.groups.get(index.members.get(host.id) ?? ''):undefined
     this.tag=this.selected=undefined
-    this.favorites=false
     this.query=''
   }
 
@@ -185,7 +185,7 @@ export class HostDirectory {
   back() {
     if (this.selected) this.selected=undefined
     else if (this.query) this.query=this.search.value=''
-    else if (this.tag || this.favorites || this.group) this.reset()
+    else if (this.tag || this.group) this.reset()
     else return false
     this.render(true)
     return true
@@ -300,18 +300,16 @@ export class HostDirectory {
   }
 
   private filters=()=>{
-    const select=(favorite=false,tag?:string)=>{
+    const select=(tag?:string)=>{
       this.group=this.selected=undefined
-      this.favorites=favorite
       this.tag=tag
       this.render(true)
     }
     const choices:Option[]=[
-      [Server,t('全部主机','All hosts'),()=>select(),!this.favorites && !this.tag],
-      [Star,t('收藏','Favorites'),()=>select(true),this.favorites],
+      [Server,t('全部主机','All hosts'),()=>select(),!this.tag],
     ]
     for (const tag of [...new Set(prefs.hosts.flatMap(tags))].sort())
-      choices.push([Tags,tag,()=>select(false,tag),this.tag===tag])
+      choices.push([Tags,tag,()=>select(tag),this.tag===tag])
     options(t('筛选主机','Filter hosts'),choices)
   }
 
@@ -336,7 +334,8 @@ export class HostDirectory {
       [Clock,t('最近连接','Recently connected'),()=>this.view(list,'recent'),sort==='recent'],
     ])
     const filter=button(t('筛选主机','Filter hosts'),Tags,this.filters,'solo host-filter')
-    filter.setAttribute('aria-pressed',String(this.favorites || !!this.tag))
+    filter.hidden=!prefs.hosts.some(h=>tags(h).length)
+    filter.setAttribute('aria-pressed',String(!!this.tag))
     this.tools.replaceChildren(create,button(more,ChevronDown,popup,'solo host-more'),
       button(group,FolderPlus,this.newGroup,'new-group'),button(importLabel,FileUp,this.import,'host-import'),
       button(list?t('卡片视图','Grid view'):t('列表视图','List view'),list?LayoutGrid:List,
@@ -351,10 +350,15 @@ export class HostDirectory {
       run()
     }
     const addr=t('复制主机地址','Copy host address')
+    const tools:Option[]=[
+      [Pencil,t('编辑主机','Edit host'),check(()=>this.editor(h))],
+      [FolderOpen,'SFTP',check(()=>openHostTool(h,'files'))],
+      [ArrowRightLeft,t('端口转发','Port forwarding'),check(()=>openHostTool(h,'forwards'))],
+      [Globe,t('浏览器','Browser'),check(()=>openHostTool(h,'browser'))],
+    ]
     const choices:Option[]=[
       [SquareTerminal,t('在新标签中连接','Open in new tab'),check(()=>connect(h))],
-      [KeyRound,t('选择登录方式','Choose sign-in method'),check(()=>connect(h,undefined,false,true))],
-      [FolderOpen,'SFTP',check(()=>connect(h,undefined,true))],
+      [KeyRound,t('选择登录方式','Choose sign-in method'),check(()=>connect(h,undefined,undefined,true))],
       [Copy,addr,check(()=>copyText(addr,h.host))],
     ]
     const active=liveSessions().reverse().find(s=>s.host.id===h.id)
@@ -366,8 +370,7 @@ export class HostDirectory {
       const label=t('复制 SSH 配置','Copy SSH config')
       choices.push([Copy,label,check(()=>copyText(label,formatConfig([h])))])
     }
-    choices.push([Pencil,t('编辑主机','Edit host'),check(()=>this.editor(h))])
-    options(title(h),choices,address(h))
+    options(title(h),choices,{address:address(h),tools})
   }
 
   private card(h:Entry,live:boolean) {
@@ -392,7 +395,7 @@ export class HostDirectory {
     if (this.query.trim() && h.group) detail.push(h.group)
     const text=labels(name,detail.join(' · '))
     if (h.jumpId) text.lastElementChild?.classList.add('route-hint')
-    start.append(symbol,text)
+    start.append(text)
     const status=live?t('已连接','Connected'):''
     const linked=inCloud && account?.identities?.[h.id]
     const login=linked==='key'?t('同步私钥','Synced key'):linked==='password'?t('同步密码','Synced password'):''
@@ -411,24 +414,23 @@ export class HostDirectory {
     }
     start.title=address(h)
     start.setAttribute('aria-label',[name,address(h),status,login,detail.join(' · ')].filter(Boolean).join(' · '))
-    const star=button(t('收藏','Favorite')+' '+name,Star,async()=>{
-      if (await edit(p=>{const item=p.hosts.find(v=>v.id===h.id);if (item) item.favorite=!item.favorite}))
-        this.render()
-    },'solo star')
-    star.setAttribute('aria-pressed',String(h.favorite))
-    const actions=button(t('更多操作','More actions')+' '+name,Ellipsis,()=>this.actions(h),'solo host-actions')
-    const editAction=button(t('编辑','Edit')+' '+name,Pencil,()=>this.editor(h),'solo edit-host')
-    const card=el('article','host-card',start,el('div','card-tools',actions,star,editAction))
+    start.setAttribute('aria-keyshortcuts','F2 Shift+F10')
+    const actions=button(t('更多操作','More actions')+' '+name,null,()=>{
+      if (!held) this.actions(h)
+    },'solo host-actions')
+    actions.setAttribute('aria-haspopup','dialog')
+    actions.append(symbol)
+    const card=el('article','host-card',actions,start)
     card.classList.toggle('selected',h.id===this.selected)
     // WKWebView does not consistently emit contextmenu for plain buttons.
     // Cancel a hold on movement and swallow the tap following a long press.
     let timer:number|undefined
     const stop=()=>clearTimeout(timer)
-    card.onpointerdown=()=>{held=false}
-    start.onpointerdown=e=>{
+    card.onpointerdown=e=>{
+      held=false
       stop()
       if (!e.isPrimary || e.pointerType==='mouse') return
-      start.onpointermove=move=>{
+      card.onpointermove=move=>{
         if (Math.hypot(move.clientX-e.clientX,move.clientY-e.clientY)>10) stop()
       }
       timer=window.setTimeout(()=>{
@@ -438,14 +440,19 @@ export class HostDirectory {
         }
       },550)
     }
-    start.onpointerup=start.onpointercancel=stop
+    card.onpointerup=card.onpointercancel=stop
     // Once a sheet opens the compatibility click is hit-tested again. It
     // could otherwise land on Connect or SFTP under the user's fingertip.
     card.addEventListener('touchend',e=>{
       if (held && e.cancelable) e.preventDefault()
     },{passive:false})
-    start.onkeydown=e=>{
+    card.onkeydown=e=>{
       held=false
+      if (e.isComposing || e.repeat) return
+      if (e.key==='F2') {
+        e.preventDefault()
+        return this.editor(h)
+      }
       if (e.key==='ContextMenu' || (e.key==='F10' && e.shiftKey)) {
         e.preventDefault()
         this.actions(h)
@@ -465,7 +472,7 @@ export class HostDirectory {
     if (this.group) this.group=all.get(this.group.id)
     if (this.tag && !prefs.hosts.some(h=>tags(h).includes(this.tag!))) this.tag=undefined
     const search=this.query.trim().toLowerCase()
-    const filtered=this.favorites || this.tag
+    const filtered=this.tag
     const folders=(this.group && !search) || filtered?[]:[...all.values()].filter(g=>g.label.toLowerCase().includes(search))
     this.matchingGroups=search?folders.filter(g=>g.label.toLowerCase()===search):[]
     const {list,sort}=hostView
@@ -481,7 +488,7 @@ export class HostDirectory {
         return [title(h),addr,groupId && all.get(groupId)?.label].filter(Boolean)
           .join(' ').toLowerCase().includes(search)
       }
-      if (this.favorites && !h.favorite || this.tag && !tags(h).includes(this.tag)) return false
+      if (filtered && !tags(h).includes(filtered)) return false
       if (search) return matchHost(h,search) || tags(h).some(tag=>tag.toLowerCase().includes(search))
       return filtered || members.get(h.id)===this.group?.id
     }).sort((a,b)=>(sort==='recent'?rank(a)-rank(b):0) || compare(title(a),title(b)))
@@ -499,7 +506,7 @@ export class HostDirectory {
     const reset=()=>{this.reset();this.search.value='';this.render(true)}
     if (this.group && !search) content.append(el('div','row host-path',
       button(t('全部主机','All hosts'),Server,reset,'host-home'),icon(ChevronRight,16),el('bdi','cut',this.group.label)))
-    if (filtered) content.append(button(this.tag || t('收藏','Favorites'),X,reset,'host-clear'))
+    if (filtered) content.append(button(filtered,X,reset,'host-clear'))
     const section=(label:string,count:number)=>{
       const heading=el('h2','host-caption',label)
       heading.append(el('small','',String(count)))

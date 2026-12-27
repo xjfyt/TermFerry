@@ -24,9 +24,22 @@ export function message(reason:string) {
 
 export function child(dir:string,name:string) { return (dir==='/'?'':dir)+'/'+name }
 
+function component(name:string) {
+  return !!name && name!=='.' && name!=='..' &&
+    !/[\\/\x00-\x1f\x7f-\x9f\u061c\u200e\u200f\u2028-\u202e\u2066-\u2069]/u.test(name)
+}
+
+export function directoryPath(input:string) {
+  // Keep whitespace and Unicode in remote names intact. Rust repeats the
+  // checks and requires the server's canonical path before listing.
+  const path=input.length>1?input.replace(/\/$/,''):input
+  if (path==='/' && input==='/') return path
+  if (path.startsWith('/') && new TextEncoder().encode(path).length<=4096 &&
+      path.slice(1).split('/').every(component)) return path
+}
+
 export function validName(dir:string,name:string) {
   const utf8=new TextEncoder()
-  return !!name.trim() && name!=='.' && name!=='..' &&
-    !/[\\/\x00-\x1f\x7f-\x9f\u061c\u200e\u200f\u2028-\u202e\u2066-\u2069]/u.test(name) &&
+  return !!name.trim() && component(name) &&
     utf8.encode(name).length<=255 && utf8.encode(child(dir,name)).length<=4096
 }

@@ -57,7 +57,7 @@ try {
     await tap('.host-link')
     await page.fill('.auth input[type=password]','fixture')
     await tap('.auth .primary')
-    await visible('.term-head .dot.live')
+    await visible('.term-head .tab-marker.live')
     await resize(320,260)
     await tap('.term-head .more-tools')
     await tap('.terminal-menu .insert-snippet')

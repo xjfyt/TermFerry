@@ -1,5 +1,5 @@
 import {
-  ArrowRight, KeyRound,
+  ArrowRight, ArrowRightLeft, Globe, KeyRound,
   Server, Settings, ShieldCheck, Trash2,
   Braces, CircleAlert,
 } from 'lucide'
@@ -9,6 +9,8 @@ import { SettingsPage } from './settings'
 import { refreshSessionTabs, sessionTabs } from './session-tabs'
 import { bindTerminalTheme, type DesktopTheme } from './terminal-options'
 import { bindingForm } from './cloud-login'
+import { ToolDirectory } from './tool-directory'
+import { initFilePanel } from './files'
 import { HostDirectory } from './hosts'
 import { describePin } from './routes'
 import { snippetPage } from './snippets'
@@ -16,14 +18,15 @@ import { identifier } from './bridge'
 import { type Host, endpoint, parseTarget, pinKey } from './model'
 import { account, inCloud, initSync, prefs, edit, load } from './store'
 import { showReadOnly, syncChanged } from './sync'
-import { active, choose, connect, initSessions, sessions, terminalTools, workspace } from './sessions'
+import { active, choose, connect, initSessions, openSessionTool, sessions, terminalTools, type HostTool, workspace } from './sessions'
 import { button, confirmAction, el, field, icon, language, sheet, t, toast } from './ui'
 import logo from '../../../../assets/TermFerry.png'
 import './style.css'
 
-type Page='hosts'|'terminal'|'snippets'|'keys'|'settings'
+type Page=HostTool|'hosts'|'terminal'|'snippets'|'keys'|'settings'
 let page:Page='hosts'
 const library=new HostDirectory(hostEditor,quickConnect)
+const tools=new ToolDirectory()
 const preferences=new SettingsPage(refresh,()=>go('keys'))
 const root=document.getElementById('app')!
 const nav=el('nav','nav')
@@ -32,8 +35,18 @@ const header=el('header','term-head',sessionTabs(()=>{if (page!=='hosts') go('ho
   if (page==='hosts') return library.focus()
   go('hosts')
   if (matchMedia('(pointer:fine)').matches) library.focus()
+},()=>{
+  if (active?.state==='live' && !filePanel) openSessionTool(active,'files')
+  else go('files')
 }),terminalTools)
 root.append(header,nav,main,workspace)
+let filePanel=false
+initFilePanel(root,header,visible=>{
+  filePanel=visible
+  for (const node of [main,workspace,nav]) node.inert=visible
+  root.toggleAttribute('data-file-panel',visible)
+  refreshSessionTabs(page!=='terminal' && page!=='files' && !visible,visible || page==='files')
+})
 initSessions(refresh,go)
 
 function go(next:Page) {
@@ -44,6 +57,7 @@ function go(next:Page) {
   root.dataset.page=page
   main.hidden=page==='terminal'
   if (page==='hosts') library.mount(main)
+  if (page==='files' || page==='forwards' || page==='browser') tools.mount(main,page,()=>go('hosts'))
   if (page==='snippets') snippetPage(main)
   if (page==='keys') identityPage(main)
   if (page==='settings') preferences.mount(main)
@@ -66,14 +80,22 @@ function refresh() {
   brand.alt=''
   const tabs={
     hosts:button(t('主机','Hosts'),Server,()=>{library.reset();go('hosts')}),
-    snippets:button(t('片段','Snippets'),Braces,()=>go('snippets'),'nav-snippets'),
     keys:button(t('密钥','Keys'),KeyRound,()=>go('keys'),'nav-keys'),
+    forwards:button(t('端口转发','Port forwarding'),ArrowRightLeft,()=>go('forwards'),'nav-forwards'),
+    browser:button(t('浏览器','Browser'),Globe,()=>go('browser'),'nav-browser'),
+    snippets:button(t('片段','Snippets'),Braces,()=>go('snippets'),'nav-snippets'),
     settings:button(t('设置','Settings'),Settings,()=>go('settings')),
   }
-  if (page!=='terminal') tabs[page].setAttribute('aria-current','page')
+  for (const [b,short] of [[tabs.forwards,t('转发','Ports')],[tabs.snippets,t('片段','Snips')]] as const) {
+    const title=b.lastChild!.textContent!
+    b.setAttribute('aria-label',title)
+    b.lastChild!.replaceWith(el('span','nav-long',title),el('span','nav-short',short))
+  }
+  if (page!=='terminal' && page!=='files') tabs[page].setAttribute('aria-current','page')
   nav.replaceChildren(el('div','nav-brand',brand,el('strong','','TermFerry')),...Object.values(tabs))
   if (page==='hosts') library.render()
-  refreshSessionTabs(page==='hosts')
+  if (page==='files' || page==='forwards' || page==='browser') tools.render()
+  refreshSessionTabs(page!=='terminal' && page!=='files' && !filePanel,page==='files' || filePanel)
 }
 
 function blank():Host {
@@ -247,7 +269,7 @@ load().then(()=>{
       cloud=inCloud
       if (switched) library.reset()
       if (page==='hosts' && !switched) refresh()
-      else if (page==='terminal') refresh()
+      else if (page==='terminal' || (!switched && (page==='forwards' || page==='browser' || page==='files'))) refresh()
       else if (page==='keys' && !switched) refreshIdentities()
       else go(page)
     }

@@ -72,10 +72,10 @@ try {
         const f=window.fixture
         f.events.push({id:f.connections.at(-1).id,type,reason:'auth'})
       },type)
-      await visible('.term-head .dot.'+(type==='ready'?'live':'closed'))
+      await visible('.term-head .tab-marker.'+(type==='ready'?'live':'closed'))
     }
     const host=label=>tap('.host-link:has-text("'+label+'")')
-    const edit=label=>tap('button[aria-label="Edit '+label+'"]')
+    const edit=label=>page.locator('.host-link:has(strong:text-is("'+label+'"))').press('F2')
     const checkbox=page.locator('.remember-login input')
     const password=page.locator('.auth input[type=password]')
     const [alpha,beta,other]=(await read('profile')).hosts.map(h=>h.id)

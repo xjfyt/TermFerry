@@ -109,7 +109,7 @@ try {
     const initial=await read()
     assert(!initial.requests.some(m=>m.op==='probe' || m.action==='connect'))
     await open('Bound')
-    await wait('.term-head .live')
+    await wait('.term-head .tab-marker.live')
     assert(!(await read()).requests.some(m=>m.op==='probe'))
     assert.equal((await actions('connect')).length,1)
     const [{id:session,cols,rows,...first}]=await actions('connect')
@@ -135,7 +135,7 @@ try {
     await page.selectOption('.auth .cloud-choice',id(6))
     await page.fill('.auth input[type=text]','reviewer')
     await tap('.auth .primary')
-    await wait('.term-head .live')
+    await wait('.term-head .tab-marker.live')
     const once=(await actions('connect')).at(-1)
     assert.equal(once.hostId,id(2))
     assert.equal(once.identityId,id(6))
@@ -145,7 +145,7 @@ try {
     await disconnect()
 
     const bind=async(identityId)=>{
-      await card('Choose').locator('.edit-host').tap()
+      await card('Choose').locator('.host-link').press('F2')
       await page.selectOption('.editor .cloud-binding',identityId ?? '')
       await tap('.editor .sheet-foot .subtle')
       await tap('.alert .danger')
@@ -156,7 +156,7 @@ try {
     const probes=async()=>(await read()).requests.filter(m=>m.op==='probe').length
     const before=await probes()
     await open('Choose')
-    await wait('.term-head .live')
+    await wait('.term-head .tab-marker.live')
     assert.equal(await probes(),before)
     assert.equal((await actions('connect')).at(-1).username,'deploy')
     await disconnect()
@@ -182,7 +182,7 @@ try {
       port:2200,fingerprint:initial.fp,generation}])
     assert.equal((await actions('connect')).length,3)
     await tap('.auth .primary')
-    await wait('.term-head .live')
+    await wait('.term-head .tab-marker.live')
     await disconnect()
 
     await open('Conflict')
@@ -199,7 +199,7 @@ try {
     })
     await page.waitForFunction(()=>window.fixture.busy)
     await open('Bound')
-    await wait('.term-head .opening')
+    await wait('.term-head .tab-marker.opening')
     await page.evaluate(()=>{
       window.fixture.generation++
       window.fixture.hold=false
@@ -225,14 +225,14 @@ try {
     })
     const forest=['rgb(17, 38, 34)','rgb(17, 38, 34)','#112622']
     await open('Bound')
-    await wait('.term-head .live')
+    await wait('.term-head .tab-marker.live')
     assert.deepEqual(await colors(),forest)
     await tap('.tab-new')
     await open('Choose')
     await tap('.auth .use-cloud')
     await page.selectOption('.auth .cloud-choice',id(6))
     await tap('.auth .primary')
-    await wait('.term-head .live')
+    await wait('.term-head .tab-marker.live')
     assert.deepEqual(await colors(),['rgb(0, 0, 0)','rgb(0, 0, 0)','#000000'])
     await tap('.tab-item:has-text("Bound") .tab-activate')
     assert.deepEqual(await colors(),forest)

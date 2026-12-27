@@ -118,7 +118,8 @@ try {
 
     // A selected identity crosses the bridge by ID only. Exercise profile persistence too.
     await tap('.nav button:first-of-type')
-    await tap('.star')
+    await tap('.host-layout')
+    await visible('.listing.list')
     await tap('.host-link')
     await tap('.auth .segmented button:last-child')
     await page.selectOption('.identity-select',imported.keyId)
@@ -126,7 +127,7 @@ try {
     assert(!await page.locator('.auth textarea').isVisible())
     assert(!await page.locator('.auth .remember-login').isVisible())
     await tap('.auth .primary')
-    await visible('.term-head .dot.live')
+    await visible('.term-head .tab-marker.live')
     const [connection]=await read('connections')
     assert.equal(connection.op,'connectIdentity')
     assert.equal(connection.keyId,imported.keyId)

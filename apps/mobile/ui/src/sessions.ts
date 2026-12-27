@@ -1,4 +1,4 @@
-import { Braces, Ellipsis, History, Search, FolderOpen, Network, ShieldCheck, RotateCw, X, ZoomIn, ZoomOut } from 'lucide'
+import { Braces, Ellipsis, History, Search, Globe, ArrowRightLeft, ShieldCheck, RotateCw, X, ZoomIn, ZoomOut } from 'lucide'
 import { chunks, decode, identifier, request, type Frame } from './bridge'
 import { type Host, endpoint, pinKey } from './model'
 import { account, changePin, connectAccount, edit, inCloud, prefs, trustedKey } from './store'
@@ -9,6 +9,7 @@ import { jumpFor, promptJump, viaLabel } from './routes'
 import { Tunnels } from './tunnels'
 import { pickSnippet } from './snippets'
 import { Files } from './files'
+import { RemoteBrowser } from './remote-browser'
 import { bindTerminalTheme, desktopTheme, type DesktopTheme } from './terminal-options'
 import { MobileTerminal } from './terminal'
 
@@ -69,6 +70,7 @@ function updateNotice() {
 }
 
 export function choose(session?:Session) {
+  active?.files.leave()
   active=session
   for (const s of sessions) {
     s.panel.hidden = s !== session
@@ -85,11 +87,11 @@ export function choose(session?:Session) {
 }
 
 function toolbar(s:Session) {
-  function files(before?:()=>void) {
-    const item=button(t('远端文件','Remote files'),FolderOpen,()=>{
+  function browser(before?:()=>void) {
+    const item=button(t('浏览器','Browser'),Globe,()=>{
       before?.()
-      if (s===active && s.state==='live') s.files.open(s.title)
-    },before?'open-files':'solo open-files')
+      if (s===active && s.state==='live') s.browser.open(s.title)
+    },before?'open-browser':'solo open-browser')
     item.disabled=s.state!=='live'
     return item
   }
@@ -122,7 +124,7 @@ function toolbar(s:Session) {
     return item
   }
   function forwards(before?:()=>void) {
-    const action=button(t('端口转发','Port forwarding'),Network,()=>{
+    const action=button(t('端口转发','Port forwarding'),ArrowRightLeft,()=>{
       before?.()
       if (s===active && s.state==='live') s.tunnels.open(s.title)
     },before?'open-tunnels':'solo open-tunnels')
@@ -133,15 +135,15 @@ function toolbar(s:Session) {
     const {body,close}=sheet(t('终端工具','Terminal tools'),'terminal-menu')
     const value=el('span','',String(s.font))
     const step=(delta:number)=>{zoom(delta);value.textContent=String(s.font)}
-    body.append(find(close),files(close))
+    body.append(find(close))
     if (s.history) body.append(history(close))
-    body.append(snippets(close),forwards(close),el('div','pref',t('终端字号','Font size'),el('div','stepper',
+    body.append(forwards(close),browser(close),snippets(close),el('div','pref',t('终端字号','Font size'),el('div','stepper',
       button(t('缩小','Zoom out'),ZoomOut,()=>step(-1),'solo'),value,
       button(t('放大','Zoom in'),ZoomIn,()=>step(1),'solo'))))
   }
   terminalTools.classList.toggle('forwarding',s.tunnels.count>0)
   terminalTools.replaceChildren(
-    find(),...(s.history?[history()]:[]),files(),snippets(),forwards(),
+    find(),...(s.history?[history()]:[]),snippets(),forwards(),browser(),
     button(t('缩小','Zoom out'),ZoomOut,()=>zoom(-1),'solo zoom'),
     button(t('放大','Zoom in'),ZoomIn,()=>zoom(1),'solo zoom'),
     button(t('终端工具','Terminal tools'),Ellipsis,more,'solo more-tools'))
@@ -193,6 +195,7 @@ async function tick() {
           if (frame.type==='output') writes.push(s.term.write(decode(frame.data)))
           if ('token' in frame) s.files.handle(frame)
           if ('rule' in frame) {
+            if (s.browser.handle(frame)) continue
             s.tunnels.handle(frame)
             if (s===active) toolbar(s)
             refresh()
@@ -237,7 +240,10 @@ function changed() {
 export class Session {
   readonly id=identifier()
   readonly files=new Files(this.id)
-  readonly tunnels=new Tunnels(this.id)
+  readonly browser=new RemoteBrowser(this.id)
+  readonly tunnels=new Tunnels(this.id,(host,port)=>{
+    if (active===this && this.state==='live') this.browser.open(this.title,{host,port})
+  })
   readonly questions:Questions
   readonly host:Host
   readonly cloud=inCloud
@@ -248,6 +254,7 @@ export class Session {
   readonly panel=el('div','session-pane')
   readonly term:MobileTerminal
   readonly theme?:DesktopTheme
+  readonly osIcon?:string
   readonly status=el('div','session-state')
   state:'opening'|'live'|'closed'='opening'
   font=prefs.font
@@ -256,9 +263,10 @@ export class Session {
   private saveCredential?: ()=>Promise<void>
 
   constructor(host:Host, readonly fingerprint:string, login:Login, readonly via?:string,
-              private afterConnect?:(session:Session)=>void, public history='',index=sessions.length) {
+              private afterConnect?:AfterConnect, public history='',index=sessions.length) {
     this.host=host
     this.current=stillCurrent(host)
+    this.osIcon=inCloud?account?.hostMeta?.[host.id]?.osIcon:undefined
     this.theme=desktopTheme(inCloud?account?.hostMeta?.[host.id]?.theme:undefined)
     if (this.theme) bindTerminalTheme(this.panel,this.theme)
     if (via) this.jumpKey=sessions.find(s=>s.id===via)?.fingerprint
@@ -340,7 +348,15 @@ export class Session {
     this.continueLogin()
   }
 
-  // A jump host or SFTP session can finish connecting in a background tab.
+  // Explicitly picking a tool supersedes a deferred tool, but never the
+  // continuation needed to authenticate a destination through a jump host.
+  openTool(tool:HostTool) {
+    if (typeof this.afterConnect==='string') this.afterConnect=undefined
+    if (active!==this) choose(this)
+    if (!document.querySelector('dialog[open]')) showTool(this,tool)
+  }
+
+  // A jump host or tool can finish connecting in a background tab.
   // Continue the original request only when its owner is in the foreground.
   continueLogin() {
     if (this!==active || document.hidden || document.querySelector('dialog[open]')) return
@@ -348,7 +364,9 @@ export class Session {
     if (this.state!=='live' || !this.afterConnect) return
     const next=this.afterConnect
     this.afterConnect=undefined
-    if (this.current()) next(this)
+    if (!this.current()) return
+    if (typeof next==='string') showTool(this,next)
+    else next(this)
   }
 
   fail() {
@@ -360,6 +378,7 @@ export class Session {
   finish(code:string) {
     const wasLive=this.state==='live'
     this.questions.clear()
+    this.browser.close()
     this.tunnels.close()
     this.files.close()
     this.afterConnect=undefined
@@ -378,7 +397,7 @@ export class Session {
   }
 
   retry() {
-    if (this.state==='closed') return connect(this.host,this,false,this.needsPrompt)
+    if (this.state==='closed') return connect(this.host,this,undefined,this.needsPrompt)
     if (!this.current()) return changed()
     if (this.hasDependents()) return
     confirmAction(t('断开并重新登录？','Disconnect and sign in again?'),this.destination+' · '+
@@ -427,6 +446,7 @@ export class Session {
     if (index<0) return
     if (this.state!=='closed') void request('close',{id:this.id}).catch(()=>{})
     this.questions.clear()
+    this.browser.close()
     this.tunnels.close()
     this.files.close()
     this.afterConnect=undefined
@@ -455,7 +475,34 @@ function limit() {
   toast(t('最多打开 8 个会话，请先关闭不需要的会话。','Close a session before opening another. The limit is eight.'))
 }
 
-export function connect(host:Host, previous=closedTab(host),openFiles=false,forcePrompt=false) {
+export type HostTool='files'|'forwards'|'browser'
+type AfterConnect=HostTool | ((session:Session)=>void)
+
+function showTool(s:Session,tool:HostTool) {
+  if (s.state!=='live' || s!==active) return
+  if (tool==='files') s.files.open(s.title)
+  if (tool==='forwards') s.tunnels.open(s.title)
+  if (tool==='browser') s.browser.open(s.title)
+}
+
+export function openSessionTool(s:Session,tool:HostTool) {
+  if (!sessions.includes(s) || s.state!=='live') return
+  s.openTool(tool)
+}
+
+export function openHostTool(host:Host,tool:HostTool) {
+  // A host may have been re-keyed while an older tab remains open. Only
+  // the explicit session picker can target a previously trusted transport.
+  const jump=jumpFor(host)
+  const key=trustedKey(pinKey(host))
+  const jumpKey=jump && trustedKey(pinKey(jump))
+  const live=key && (!host.jumpId || jumpKey) && sessions.slice().reverse().find(s=>
+    s.state==='live' && s.current() && sameLogin(s.host,host) && s.fingerprint===key && s.jumpKey===jumpKey)
+  if (live) openSessionTool(live,tool)
+  else connect(host,undefined,tool)
+}
+
+export function connect(host:Host, previous=closedTab(host),tool?:HostTool,forcePrompt=false) {
   if (pendingProbe) return
   if (previous && !previous.current()) return changed()
   const current=stillCurrent(host)
@@ -466,19 +513,18 @@ export function connect(host:Host, previous=closedTab(host),openFiles=false,forc
   const priorJump=jump && !via?closedTab(jump):undefined
   const required=(previous?0:1)+(jump && !via && !priorJump?1:0)
   if (sessions.length+required>8) return limit()
-  // SFTP is requested for the destination only, never the intermediate jump.
-  const destination=openFiles?(s:Session)=>s.files.open(s.title):undefined
+  // Only the final destination owns the requested tool, never its jump host.
   if (jump && !via) return promptJump(host,jump,()=>current()?begin(jump,priorJump,undefined,session=>{
     if (!current()) return changed()
     // Only this just-authenticated session can supply a missing jump user.
     if (sameLogin(session.host,jump.username?jump:{...jump,username:session.host.username}))
-      begin(host,previous,session,destination,forcePrompt)
+      begin(host,previous,session,tool,forcePrompt)
     else toast(t('跳板机用户名已更改，请重新选择目标。','Jump username changed. Select the target again.'))
   }):changed())
-  begin(host,previous,via,destination,forcePrompt)
+  begin(host,previous,via,tool,forcePrompt)
 }
 
-function begin(host:Host,previous?:Session,via?:Session,afterConnect?:(s:Session)=>void,forcePrompt=false) {
+function begin(host:Host,previous?:Session,via?:Session,afterConnect?:AfterConnect,forcePrompt=false) {
   if (pendingProbe) return
   const current=stillCurrent(host)
   if (host.jumpId && (via?.state!=='live' || via.host.id!==host.jumpId)) return toast(reason('route'))
@@ -504,7 +550,7 @@ function begin(host:Host,previous?:Session,via?:Session,afterConnect?:(s:Session
       close()
       if (stale()) return changed()
       if (afterConnect) begin(host,previous,via,afterConnect,forcePrompt)
-      else connect(host,previous,false,forcePrompt)
+      else connect(host,previous,undefined,forcePrompt)
     },'primary'))
   }
   function launch(target:Host,fp:string,choice:Login) {

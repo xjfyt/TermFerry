@@ -199,7 +199,11 @@ dialog.files[open]{
   border-radius:0;border-width:0 0 0 1px
 }
 dialog.files .sheet-body{min-height:0;flex:1;gap:10px;padding:8px 15px 14px}
-.files .file-path{flex:1;white-space:nowrap;overflow:auto;direction:ltr;font-family:"Source Code Pro",monospace}
+.files .file-path{
+  flex:1;min-width:44px;padding:0 9px;justify-content:flex-start;background:var(--raised);
+  direction:ltr;font:14px "Source Code Pro",monospace
+}
+.files .file-path bdi{direction:rtl;unicode-bidi:plaintext;white-space:pre}
 .files .entries,.files .file-preview{
   overflow:auto;min-height:90px;flex:1 0 90px;overscroll-behavior:contain
 }
@@ -251,12 +255,12 @@ dialog.files .sheet-body{min-height:0;flex:1;gap:10px;padding:8px 15px 14px}
 }
 .term-head .more-tools{display:none}
 @media(max-width:479px){
-  .term-head .find-output,.term-head .open-files{display:none}
+  .term-head .find-output{display:none}
 }
 @media(min-width:480px){
-  .terminal-menu .find-output,.terminal-menu .open-files{display:none}
+  .terminal-menu .find-output{display:none}
 }
-.terminal-menu :is(.insert-snippet,.find-output,.open-files){justify-content:flex-start;padding:0}
+.terminal-menu :is(.insert-snippet,.find-output,.open-browser){justify-content:flex-start;padding:0}
 .terminal-menu .pref{border-top:1px solid var(--line)}
 .terminal-menu .stepper{margin-left:auto}
 @media(max-width:959px){
@@ -284,7 +288,7 @@ dialog.files .sheet-body{min-height:0;flex:1;gap:10px;padding:8px 15px 14px}
   .nav{padding-inline:5px;gap:2px}
 }
 @media(max-width:959px){
-  .term-head .open-tunnels{display:none}
+  .term-head .open-tunnels,.term-head .open-browser{display:none}
 }
 .terminal-menu .open-tunnels{justify-content:flex-start;padding:0}
 @media(max-height:300px) and (min-width:600px){
@@ -298,4 +302,32 @@ dialog.files .sheet-body{min-height:0;flex:1;gap:10px;padding:8px 15px 14px}
 .terminal-tools.forwarding .open-tunnels,.terminal-tools.forwarding .more-tools{position:relative;color:var(--accent)}
 .terminal-tools.forwarding .open-tunnels:after,.terminal-tools.forwarding .more-tools:after{
   content:"";position:absolute;top:6px;right:6px;width:6px;height:6px;border-radius:50%;background:var(--accent)
+}
+
+.nav .nav-short{display:none}
+@media(max-width:839px){
+  .nav .nav-short{display:block}
+  .nav .nav-long{display:none}
+}
+@media(max-width:599px){
+  .nav button{font-size:clamp(10px,2.9vw,12px);min-width:44px;white-space:nowrap;width:auto}
+  .nav svg{width:21px;height:21px}
+}
+#app[data-file-panel] .terminal-tools{display:none}
+#app[data-file-panel] .term-head{
+  --bar:#282c3e;--muted:#aeb4c8;--selected:#3c4256;--hover:#34394e;--current:#fff;--highlight:#84b7ff
+}
+#app>dialog.files[open]{
+  position:relative;inset:auto;grid-area:2 / 1 / -1 / -1;z-index:8;
+  margin:0;width:100%;height:100%;max-width:none;max-height:none;border:none;
+  padding:0;border-radius:0;min-height:0;min-width:0;box-shadow:none;overflow:hidden
+}
+#app>dialog.files>.sheet-head{min-height:48px;padding-block:0}
+#app>dialog.files>.sheet-head h2{font-size:16px}
+#app>dialog.files>.sheet-body{background:var(--bg);border-radius:16px 16px 0 0;overflow:auto;min-height:0;flex:1}
+#app>dialog.files .quick{background:var(--raised)}
+#app>dialog.files .entry-row button:not(:disabled):active{background:var(--raised)}
+@media(min-width:840px){
+  #app>dialog.files>.sheet-body{padding:16px 24px}
+  #app>dialog.files .entry-row:hover{background:var(--nav);border-radius:10px}
 }

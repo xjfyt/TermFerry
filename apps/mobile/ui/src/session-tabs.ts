@@ -1,7 +1,8 @@
-import { House, Layers, Plus, SquareTerminal, X } from 'lucide'
+import { Layers, Plus, X } from 'lucide'
+import { badge, mask } from '../../../console/src/artwork'
 import { endpoint } from './model'
 import { active, choose, connect, sessions, type Session } from './sessions'
-import { edit, prefs } from './store'
+import { account, edit, inCloud, prefs } from './store'
 import { button, el, icon, sheet, t } from './ui'
 import './session-tabs.css'
 
@@ -9,6 +10,8 @@ const tabs=el('div','tf-tabs')
 let strip=el('div','tf-tabs-strip')
 let openHosts:()=>void
 let newSession:()=>void
+let openFiles:()=>void
+let filesVisible=false
 let renderPicker:(()=>void)|undefined
 let stamp=''
 let lastActive:string|undefined
@@ -18,16 +21,32 @@ function status(s:Session) {
     s.state==='live'?t('已连接','Connected'):s.state==='opening'?t('正在连接','Connecting'):t('已断开','Disconnected')
 }
 
-function marker(s:Session) {
-  const point=el('span','tab-marker'+(s===active?' dot '+s.state:''))
-  point.dataset.state=s.questions.waiting?'waiting':s.state
-  return point
+// As on desktop, use the same OS artwork as the directory. Terminal tabs
+// use the silhouette so that each session's palette can supply the ink.
+function serverIcon(os?:string,monochrome=false) {
+  const tile=badge(os)
+  tile.setAttribute('aria-hidden','true')
+  tile.classList.add('tab-marker')
+  if (monochrome) {
+    const glyph=tile.querySelector<HTMLElement>('.glyph')!
+    glyph.style.backgroundColor='currentColor'
+    tile.style.background='none'
+    tile.replaceChildren(glyph)
+  }
+  return tile
+}
+
+function marker(s:Session,monochrome=false) {
+  const tile=serverIcon(s.osIcon,monochrome)
+  tile.dataset.state=s.questions.waiting?'waiting':s.state
+  if (s===active) tile.classList.add(s.state)
+  return tile
 }
 
 function select(s:Session) {
   if (!sessions.includes(s)) return
   const typing=document.activeElement?.classList.contains('xterm-helper-textarea')
-  if (s!==active) choose(s)
+  if (s!==active || filesVisible) choose(s)
   else s.continueLogin()
   if (typing && s.state==='live' && !document.querySelector('dialog[open]')) s.term.focus()
   requestAnimationFrame(reveal)
@@ -57,7 +76,8 @@ function picker() {
     for (const id of resume) {
       const h=prefs.hosts.find(h=>h.id===id)!
       const retry=button('',null,()=>{close();connect(h)},'session-link resume-link')
-      retry.append(icon(SquareTerminal),el('span','lines',el('strong','cut',h.label || h.host),
+      retry.append(serverIcon(inCloud?account?.hostMeta?.[id]?.osIcon:undefined),
+        el('span','lines',el('strong','cut',h.label || h.host),
         el('small','cut',(h.username?h.username+'@':'')+endpoint(h)),el('small','',t('重新登录','Sign in again'))))
       body.append(el('div','session-item',retry,button(t('从列表移除 ','Dismiss ')+(h.label || h.host),X,async()=>{
         if (await edit(p=>{p.resume=p.resume.filter(v=>v!==id)})) {
@@ -86,12 +106,31 @@ function reveal() {
   if (item.left<edge.left) strip.scrollLeft+=item.left-edge.left
   else if (item.right>edge.right) strip.scrollLeft+=item.right-edge.right
 }
-const resize=new ResizeObserver(reveal)
+// Divide a crowded tablet strip into whole slots. Otherwise the previous
+// tab's close button can be the only thing visible beside the SFTP tab.
+function fitStrip() {
+  const width=strip.clientWidth
+  if (width && sessions.length>1) {
+    const visible=Math.max(1,Math.min(sessions.length,Math.round((width+5)/164)))
+    strip.style.setProperty('--visible',String(visible))
+  }
+  reveal()
+}
+const resize=new ResizeObserver(fitStrip)
 resize.observe(strip)
 
-const home=button('',House,()=>openHosts(),'tab-home')
+const home=button('',null,()=>openHosts(),'tab-fixed tab-home')
+const sftp=button('',null,()=>openFiles(),'tab-fixed tab-sftp')
 const add=button('',Plus,()=>newSession(),'solo tab-new')
 const overview=button('',Layers,picker,'tab-picker')
+
+function fixedTab(tab:HTMLButtonElement,art:string,title:string,current:boolean) {
+  tab.replaceChildren(mask(art,'currentColor'),el('span','tab-label',title))
+  tab.title=title
+  tab.setAttribute('aria-label',title)
+  if (current) tab.setAttribute('aria-current','page')
+  else tab.removeAttribute('aria-current')
+}
 
 function updateCount() {
   const open=sessions.length
@@ -125,36 +164,36 @@ function shortcut(e:KeyboardEvent) {
   if (!e.repeat) run()
 }
 
-export function sessionTabs(hosts:()=>void,create:()=>void) {
+export function sessionTabs(hosts:()=>void,create:()=>void,files:()=>void) {
   openHosts=hosts
   newSession=create
+  openFiles=files
   strip.role='group'
   overview.setAttribute('aria-haspopup','dialog')
-  tabs.append(home,strip,add,overview)
+  tabs.append(home,sftp,strip,add,overview)
   window.addEventListener('keydown',shortcut,true)
   return tabs
 }
 
-export function refreshSessionTabs(onHosts:boolean) {
-  home.replaceChildren(icon(House,18),el('span','',t('主页','Home')))
-  home.title=t('主页','Home')
-  home.setAttribute('aria-label',home.title)
-  if (onHosts) home.setAttribute('aria-current','page')
-  else home.removeAttribute('aria-current')
+export function refreshSessionTabs(onHosts:boolean,onFiles:boolean) {
+  filesVisible=onFiles
+  fixedTab(home,'connections',t('连接管理','Connections'),onHosts)
+  fixedTab(sftp,'folder','SFTP',onFiles)
+  tabs.classList.toggle('has-tabs',sessions.length>0)
   add.title=t('新建会话','New session')
   add.setAttribute('aria-label',add.title)
   if (sessions.length) add.replaceChildren(icon(Plus))
   else add.replaceChildren(icon(Plus,18),el('span','',add.title))
   updateCount()
   renderPicker?.()
-  const next=JSON.stringify([active?.id,document.documentElement.lang,sessions.map(s=>[s.id,s.state,s.questions.waiting])])
+  const next=JSON.stringify([active?.id,onFiles,document.documentElement.lang,sessions.map(s=>[s.id,s.state,s.questions.waiting])])
   if (stamp===next) return
   stamp=next
   // A WebView can keep applying the previous horizontal fling to the same
   // scroll container after the user selects a different tab. Transfer the
   // offset, but start a fresh scroll context on workspace changes.
   const offset=strip.scrollLeft
-  const switching=active?active.id!==lastActive || !strip.querySelector('.current'):!!strip.querySelector('.current')
+  const switching=active && !onFiles?active.id!==lastActive || !strip.querySelector('.current'):!!strip.querySelector('.current')
   if (switching) {
     resize.unobserve(strip)
     const previous=strip
@@ -165,10 +204,12 @@ export function refreshSessionTabs(onHosts:boolean) {
   }
   if (active || !sessions.length) lastActive=active?.id
   strip.classList.toggle('many',sessions.length>1)
+  strip.style.setProperty('--count',String(sessions.length))
+  strip.style.setProperty('--extra',active && !onFiles?'18px':'0px')
   strip.setAttribute('aria-label',t('终端会话','Terminal sessions'))
   strip.replaceChildren()
   for (const s of sessions) {
-    const selected=s===active
+    const selected=s===active && !onFiles
     const item=el('div','tab-item'+(selected?' current':''))
     if (!selected && s.id===lastActive) item.classList.add('recent')
     const action=button('',null,()=>selected?picker():select(s),'tab-activate')
@@ -178,7 +219,7 @@ export function refreshSessionTabs(onHosts:boolean) {
     const name=s.title
     action.title=name+' · '+s.destination+' · '+status(s)
     action.setAttribute('aria-label',action.title)
-    action.append(marker(s),el('bdi','cut',name))
+    action.append(marker(s,!!active && !onFiles),el('bdi','cut',name))
     if (selected) {
       action.setAttribute('aria-current','page')
       action.setAttribute('aria-haspopup','dialog')
@@ -187,5 +228,5 @@ export function refreshSessionTabs(onHosts:boolean) {
     strip.append(item)
   }
   strip.scrollLeft=offset
-  if (switching || active) reveal()
+  fitStrip()
 }

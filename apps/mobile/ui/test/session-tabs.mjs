@@ -15,7 +15,7 @@ function bridge(apple) {
   const local={version:1,font:14,language:'system',hosts,pins}
   const f=window.flow={events:[],opens:[],closes:[],input:[]}
   function request(json) {
-    const {op,id,data}=JSON.parse(json)
+    const {op,id,data,token}=JSON.parse(json)
     const response={ok:true}
     if (op==='load') response.value=JSON.stringify(local)
     if (op==='vaultInfo') response.kind='password'
@@ -27,6 +27,7 @@ function bridge(apple) {
       f.events.push({type:'ready',id},{type:'output',id,data:btoa('shell-'+f.opens.length+' $ ')})
     }
     if (op==='close') f.closes.push(id)
+    if (op==='list') f.events.push({type:'directory',token,id,path:'/demo',entries:[],truncated:false})
     if (op==='input') f.input.push([id,atob(data)])
     return JSON.stringify(response)
   }
@@ -49,14 +50,14 @@ try {
     const tabs=page.locator('#app > .term-head .tf-tabs-strip .tab-item')
     const focusShell=()=>page.locator('.session-pane:visible .xterm-helper-textarea').focus()
     const shortcut=key=>page.keyboard.press('Control+Shift+'+key)
-    const checkTabs=async(count,active)=>{
+    const checkTabs=async(count,active,files=false)=>{
       const {width,height}=page.viewportSize()
       await wait('#app > .term-head')
       await page.evaluate(()=>new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(done))))
       assert.equal(await tabs.count(),count)
       assert.equal(await page.textContent('.tab-picker .tab-count'),String(count))
-      assert.equal(await page.locator('.tab-home[aria-current=page]').count(),
-        await page.locator('#app[data-page=hosts]').count())
+      assert.equal(await page.locator('.tab-home[aria-current=page]').count(),Number(!active && !files))
+      assert.equal(await page.locator('.tab-sftp[aria-current=page]').count(),Number(files))
       assert.equal(await page.locator('.tab-item.current').count(),active?1:0)
       assert.equal(await page.locator('.session-pane:visible').count(),active?1:0)
       const bad=await page.evaluate(()=>{
@@ -67,12 +68,16 @@ try {
         const issues=[]
         if (item && (item.left<rect.left-1 || item.right>rect.right+1)) issues.push('active tab clipped')
         if (header.scrollWidth>header.clientWidth) issues.push('header overflow')
-        for (const selector of ['.tab-home','.tab-new','.tab-picker']) {
+        for (const selector of ['.tab-home','.tab-sftp','.tab-new','.tab-picker']) {
           const r=header.querySelector(selector)?.getBoundingClientRect()
           if (!r?.height || r.left< -1 || r.right>innerWidth+1) issues.push(selector+' unavailable')
         }
         for (const tab of strip.querySelectorAll('.tab-item')) {
-          if (!tab.querySelector('.tab-activate')?.offsetWidth) issues.push('hidden tab')
+          const btn=tab.querySelector('.tab-activate')
+          if (!btn?.offsetWidth) issues.push('hidden tab')
+          if (btn?.querySelector('.dot')) issues.push('unexpected status dot')
+          if (!btn?.querySelector('.tab-marker .glyph')?.offsetWidth) issues.push('missing server artwork')
+          if (btn?.querySelector('bdi')?.offsetWidth<24) issues.push('no room for the host name')
         }
         if (innerWidth<=410 && strip.childElementCount===8 &&
           (strip.scrollWidth<=strip.clientWidth || !['auto','scroll'].includes(getComputedStyle(strip).overflowX)))
@@ -90,7 +95,24 @@ try {
     }
     await page.goto(new URL(process.argv[2] || '../../dist/index.html',import.meta.url).href)
     await wait('.host-grid.hosts')
+    const home=locale==='zh-CN'?'连接管理':'Connections'
+    const artwork=selector=>page.locator(selector).first().evaluate(n=>getComputedStyle(n).maskImage)
+    const server=await artwork('.host-card .badge .glyph')
+    assert.equal(await page.textContent('.tab-home'),home)
+    assert.equal(await page.getAttribute('.tab-home','aria-label'),home)
+    assert.equal(await page.textContent('.tab-sftp'),'SFTP')
+    const icons=[server,await artwork('.tab-home .glyph'),await artwork('.tab-sftp .glyph')]
+    assert(icons.every(icon=>icon.startsWith('url(') && !icon.includes('undefined')))
+    assert.equal(new Set(icons).size,3)
     await checkTabs(0,false)
+    await page.setViewportSize({width:320,height:568})
+    await checkTabs(0,false)
+    await tap('.tab-sftp')
+    await wait('#app[data-page=files]')
+    await checkTabs(0,false,true)
+    await tap('.tab-home')
+    await wait('.host-grid.hosts')
+    await page.setViewportSize({width:1363,height:876})
     for (let i=0;i<8;i++) {
       if (i>0) {
         await tap('.tab-new')
@@ -101,9 +123,10 @@ try {
       await tap('.host-link:has-text("Node '+Math.min(i,6)+'")')
       await wait('.auth .saved-hint')
       await tap('.auth .primary')
-      await wait('.term-head .dot.live')
+      await wait('.term-head .tab-marker.live')
       await shell(i+1)
       await checkTabs(i+1,true)
+      assert.equal(await artwork('.tab-item.current .glyph'),server)
     }
     const same=tabs.filter({hasText:'Node 6'})
     assert.deepEqual(await same.locator('bdi').allTextContents(),['Node 6','Node 6'])
@@ -170,12 +193,23 @@ try {
     await same.last().locator('.tab-activate').tap()
     await shell(8)
 
-    for (const [width,height] of [[960,480],[840,480],[839,420],[600,260],[410,680],[320,240]]) {
+    for (const [width,height] of [[960,480],[840,480],[839,420],[600,260],[480,360],[428,400],[410,680],[352,600],[320,240]]) {
       await resize(width,height)
     }
+    // From SFTP, tapping the same terminal goes back to that shell directly.
+    await tap('.tab-sftp')
+    await wait('#app[data-file-panel] dialog.files[open]')
+    await wait('.tab-sftp[aria-current=page]')
+    assert.equal(await page.locator('.tab-item.current').count(),0)
+    await same.last().locator('.tab-activate').tap()
+    await wait('.tab-item.current')
+    await shell(8)
+    assert.equal(await page.locator('dialog.files[open],.tf-session-picker[open]').count(),0)
+    await checkTabs(8,true)
     await tap('.tab-picker')
     await wait('.tf-session-picker')
     assert.equal(await page.locator('.tf-session-picker .tab-destination').count(),8)
+    assert.equal(await artwork('.tab-destination .glyph'),server)
     const titles=page.locator('.tab-destination .lines bdi:first-child').filter({hasText:'Node 6'})
     assert.deepEqual(await titles.allTextContents(),['Node 6','Node 6'])
     await tap('.tab-destination:has-text("Node 0")')
@@ -187,9 +221,12 @@ try {
     const cdp=await page.context().newCDPSession(page)
     const touch=(type,dx)=>cdp.send('Input.dispatchTouchEvent',
       {type,touchPoints:dx?[{x:x+dx,y:y+height/2}]:[]})
-    await touch('touchStart',width-10)
-    await touch('touchMove',width/2)
-    await touch('touchMove',10)
+    // Give the compositor distinct move frames, even on the smallest strip.
+    await touch('touchStart',width-5)
+    for (const dx of [width*.7,width*.4,5]) {
+      await page.evaluate(()=>new Promise(done=>requestAnimationFrame(done)))
+      await touch('touchMove',dx)
+    }
     await touch('touchEnd')
     await page.waitForFunction(()=>document.querySelector('.tf-tabs-strip').scrollLeft>0)
     await cdp.detach()
@@ -208,6 +245,8 @@ try {
     await shell(2)
     await page.evaluate(()=>window.flow.events.push({id:window.flow.opens[0],type:'closed',reason:'network'}))
     await wait('.tab-item:has-text("Node 0") .tab-marker[data-state=closed]')
+    assert((await page.getAttribute('.tab-item:has-text("Node 0") .tab-activate','aria-label'))
+      .includes(locale==='zh-CN'?'已断开':'Disconnected'))
     await tap('.tab-item:has-text("Node 2") .tab-close')
     await tap('.alert .subtle')
     assert.deepEqual((await flow()).closes,[])

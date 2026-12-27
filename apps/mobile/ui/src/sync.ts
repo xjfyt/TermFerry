@@ -386,7 +386,7 @@ function openSync() {
       button(t('账号资料','Account'),Cloud,()=>void syncAction('cloud'),'sync-cloud'))
     switcher.children[Number(inCloud)].setAttribute('aria-pressed','true')
     body.append(switcher,el('p','muted',inCloud?
-      t('前台自动同步。直连主机指纹与账号共享。收藏、跳板路径指纹、会话记录和设备密钥只留在本机。','Direct host keys sync with your account in the foreground. Favorites, jump-route keys, history and device keys stay here.'):
+      t('前台自动同步。直连主机指纹与账号共享。跳板路径指纹、会话记录和设备密钥只留在本机。','Direct host keys sync with your account in the foreground. Jump-route keys, history and device keys stay here.'):
       t('正在使用本机资料，自动同步已暂停。切换到「账号资料」可查看已同步的主机。','Sync is paused for this device. Select Account to see your synced hosts.')))
     const tools=el('div','sync-tools')
     if (inCloud && (local.hosts.length || local.snippets.length)) {

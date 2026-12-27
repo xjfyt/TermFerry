@@ -47,7 +47,7 @@
 .host-tools{padding:6px 12px 8px}
 .host-tools button{height:44px;min-height:44px;min-width:44px;border-radius:10px;font-size:14px;padding:0 10px;white-space:nowrap}
 .host-tools button.solo{color:var(--ink)}
-.host-tools svg,.host-path svg,.card-tools svg{width:17px;height:17px}
+.host-tools svg,.host-path svg{width:17px;height:17px}
 .host-tools .new-host,.host-tools .host-more,.host-tools button[aria-pressed=true]{background:var(--raised)}
 .host-tools .new-host{border-radius:10px 0 0 10px}
 .host-tools .host-more{border-radius:0 10px 10px 0}
@@ -70,13 +70,16 @@
   container-type:inline-size
 }
 .listing.list :is(.host-card,.group-card){height:49px}
-.host-card.selected,.host-card:focus-within{box-shadow:inset 0 0 0 2px var(--blue)}
+.host-card.selected{box-shadow:inset 0 0 0 2px var(--blue)}
 .host-link,.group-link{
   height:100%;min-width:0;flex:1;gap:10px;text-align:left;justify-content:flex-start;
-  padding:0 0 0 12px;border-radius:15px
+  padding:0 12px;border-radius:14px
 }
-.host-link{-webkit-touch-callout:none}
-.group-link{padding-right:12px}
+/* The OS tile opens actions. Split the gutter between its hit target and
+   the connection button, leaving no dead strip between the two. */
+.host-card{-webkit-touch-callout:none}
+.host-card .host-actions{height:100%;padding:0 5px 0 12px;border-radius:14px 6px 6px 14px}
+.host-actions+.host-link{padding-left:5px;border-radius:6px 14px 14px 6px}
 .group-link>svg{color:var(--dim)}
 .host-label{flex:1;min-width:0;display:grid;gap:1px}
 .host-label strong{font-size:14px;line-height:20px;font-weight:500}
@@ -96,30 +99,33 @@
 .host-readonly .badge{background:#4b4037;color:#ffd39d}
 .host-readonly .host-link{padding-right:14px}
 .host-readonly .host-link>svg{color:var(--dim)}
-.card-tools{display:flex;align-items:center;margin:0 2px;flex-shrink:0}
-.card-tools button{width:44px;min-width:44px;min-height:44px}
-.card-tools .star[aria-pressed=true]{color:#f8c774}
-.star[aria-pressed=true] svg{fill:currentColor}
-.listing:not(.list) .host-actions{display:none}
 @container(max-width:285px){
   .host-grid .badge{width:34px;height:34px}
   .host-link,.group-link{padding-left:9px;gap:8px}
   .host-grid .host-label strong{font-size:14px}
-  .card-tools{margin:0}
+  .host-card .host-actions{padding-inline:9px 4px}
+  .host-actions+.host-link{padding-left:4px}
 }
 @container(max-width:547px){
   .list .host-card:not(.host-readonly) .host-label bdi.cut:not(.route-hint){display:none}
   .compact-address{display:flex;min-width:0}
-  .list .card-tools .edit-host{display:none}
 }
 @container(min-width:548px){
   .host-column{display:grid}
   .host-status{display:none}
 }
 @container(min-width:680px){.host-status{display:grid}}
+dialog.host-options{--panel:#282c3e;--line:#3c4256;--dim:#aeb4c8;--accent:#84b7ff;--green:#3c4256}
 .host-options .sheet-body{gap:3px;padding:8px}
-.host-option-address{padding:6px 16px;font-size:13px;color:var(--dim);overflow-wrap:anywhere}
-.host-options .host-option{justify-content:flex-start}
+.host-option-address{padding:4px 12px;font-size:13px;color:var(--dim);overflow-wrap:anywhere}
+.host-options .host-option{justify-content:flex-start;padding-inline:12px;font-size:14px;gap:10px}
+.host-option svg{width:18px;height:18px;color:var(--dim)}
+.host-shortcuts{
+  display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:7px;padding:4px 6px 8px
+}
+.host-shortcuts .host-option{min-width:0;gap:8px;padding-inline:10px;background:var(--green)}
+.host-shortcuts .host-option svg{color:var(--accent)}
+.host-shortcuts .host-option bdi{white-space:normal;text-align:left;overflow-wrap:anywhere;line-height:1.25}
 .host-option bdi{margin-right:auto}
 .host-option[aria-pressed=true]{color:var(--accent);background:var(--green)}
 .host-group label.fields{gap:6px}
@@ -152,7 +158,8 @@
   background:#7692ba;box-shadow:9px 0 #6081ac,18px 0 #536e96
 }
 @media(hover:hover){
-  .host-tools button:hover,.host-card:hover,.group-card:hover,.card-tools button:hover,.host-option:hover{background:#32384d}
+  .host-actions:hover .badge{box-shadow:0 0 0 2px var(--accent)}
+  .host-tools button:hover,.host-card:hover,.group-card:hover,.host-option:hover{background:#32384d}
 }
 @media(max-width:740px){.host-tools .host-import{display:none}}
 @media(max-width:599px){

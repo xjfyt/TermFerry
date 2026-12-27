@@ -105,7 +105,7 @@ try {
 
     // A real editor still blocks automatic pulls, including the timer that
     // is queued on resume. No draft may be replaced by a remote result.
-    await tap('.host-card .card-tools button:last-child')
+    await page.locator('.host-link').press('F2')
     const name=page.locator('.editor input').first()
     await name.fill('Unsaved draft')
     await signal()

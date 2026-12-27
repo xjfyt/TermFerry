@@ -21,7 +21,8 @@ function installBridge(cloud) {
     local:cloud?{...profile,hosts:[],resume:[],accountView:true}:profile,
     account:{busy:false,loggedIn:true,approved:true,managed:true,server:'https://sync.example',
       name:'Tablet',deviceId:id(200),generation:1,data:profile,groups,hostMeta,
-      identities:{[hosts[0].id]:'key',[hosts[5].id]:'password'},accountPins:{'node-5.example:22':'SHA256:'+'A'.repeat(43)},
+      identities:{[hosts[0].id]:'key',[hosts[5].id]:'password',[hosts[6].id]:'key',[hosts[7].id]:'password'},
+      accountPins:Object.fromEntries([5,6,7].map(i=>['node-'+i+'.example:22','SHA256:'+'A'.repeat(43)])),
       lastSync:1730000000,pending:0,conflicts:0,skipped:0},
     probes:[],events:[],lists:[],connections:0,saves:0,
   }
@@ -108,7 +109,11 @@ try {
     assert.match(await groups.filter({hasText:'Zone 0'}).innerText(),/6/)
     assert.match(await hosts.first().innerText(),/Alpha/)
     assert.match(await alpha.innerText(),/2222/)
-    const masks=await hosts.evaluateAll(links=>links.map(link=>getComputedStyle(link.querySelector('.badge .glyph')).maskImage))
+    const icons=page.locator('.host-card .host-actions[aria-haspopup=dialog] .badge .glyph')
+    assert.equal(await icons.count(),4)
+    const masks=await icons.evaluateAll(glyphs=>glyphs.map(glyph=>getComputedStyle(glyph).maskImage))
+    assert.equal(await page.locator('.star,.edit-host,.card-tools').count(),0)
+    assert.equal(await page.locator('.host-filter').isVisible(),cloud)
     assert(masks.every(mask=>mask.startsWith('url(') && !mask.includes('undefined')))
     assert.equal(new Set(masks).size,cloud?2:1)
     const columns=()=>hosts.evaluateAll(links=>new Set(links.map(el=>el.getBoundingClientRect().left)).size)
@@ -119,6 +124,21 @@ try {
     assert.match(await alpha.innerText(),/node-0\.example/)
     if (cloud) assert.equal(await alpha.locator('.host-status').innerText(),'同步私钥')
     await resize(320,568)
+    assert.equal(await alpha.locator('button').count(),2)
+    const tile=alpha.locator('.host-actions')
+    const actionRect=await tile.boundingBox()
+    const linkRect=await alpha.locator('.host-link').boundingBox()
+    assert(Math.abs(actionRect.x+actionRect.width-linkRect.x)<1,'Adjacent tap targets')
+    await tile.tap()
+    await visible('.host-options[open]')
+    const edit=t('编辑主机','Edit host')
+    for (const label of ['SFTP',t('端口转发','Port forwarding'),t('浏览器','Browser')]) {
+      assert.equal(await page.locator('.host-options .host-option').filter({hasText:label}).count(),1)
+    }
+    await page.locator('.host-options .host-option').filter({hasText:edit}).tap()
+    assert.equal(await page.locator('.editor input').first().inputValue(),'Alpha')
+    await back()
+    assert.deepEqual(await page.evaluate(()=>window.fixture.probes),[])
     assert(await alpha.locator('.compact-address').isVisible())
     assert.equal(await alpha.locator('.compact-address').textContent(),'demo@node-0.example:2222')
     await resize(1363,876)
@@ -161,7 +181,9 @@ try {
       assert.equal(await hosts.count(),6)
       assert((await hosts.allTextContents()).every(name=>!first.includes(name)))
       await tap('.host-home')
-      await choose('.host-filter','quartz')
+      await tap('.host-filter')
+      assert.equal(await page.locator('.host-options .host-option').filter({hasText:t('收藏','Favorites')}).count(),0)
+      await page.locator('.host-options .host-option').filter({hasText:'quartz'}).tap()
       assert.equal(await hosts.count(),1)
       assert.match(await hosts.first().innerText(),/Node 4/)
       await choose('.host-filter',t('全部主机','All hosts'))
@@ -208,27 +230,26 @@ try {
     // A touch hold may also generate a platform contextmenu and trailing tap.
     // Keep just one sheet open and never launch an automatic login.
     const touch=await page.context().newCDPSession(page)
-    const bounds=await alpha.locator('.host-link').boundingBox()
-    const point={x:bounds.x+bounds.width/2,y:bounds.y+bounds.height/2}
-    await touch.send('Input.dispatchTouchEvent',{type:'touchStart',touchPoints:[point]})
-    await visible('.host-options[open] .host-option:has-text("'+prompt+'")')
-    await touch.send('Input.dispatchTouchEvent',{type:'touchEnd',touchPoints:[]})
+    for (const target of [alpha.locator('.host-link'),tile]) {
+      const bounds=await target.boundingBox()
+      const point={x:bounds.x+bounds.width/2,y:bounds.y+bounds.height/2}
+      await touch.send('Input.dispatchTouchEvent',{type:'touchStart',touchPoints:[point]})
+      await visible('.host-options[open] .host-option:has-text("'+prompt+'")')
+      await touch.send('Input.dispatchTouchEvent',{type:'touchEnd',touchPoints:[]})
+      assert.equal(await page.locator('dialog[open]').count(),1)
+      assert.equal(await page.locator('.host-options[open]').count(),1)
+      assert.deepEqual(await page.evaluate(()=>window.fixture.probes),[])
+      await back()
+    }
     await touch.detach()
-    assert.equal(await page.locator('.host-options[open]').count(),1)
-    assert.deepEqual(await page.evaluate(()=>window.fixture.probes),[])
-    await back()
-    await alpha.locator('.star').tap()
-    await alpha.locator('.star[aria-pressed=true]').waitFor()
-    await choose('.host-filter',t('收藏','Favorites'))
-    assert.equal(await hosts.count(),1)
-    await alpha.locator('.card-tools .edit-host').tap()
+    await alpha.locator('.host-actions .badge').tap()
+    await page.locator('.host-options .host-option').filter({hasText:edit}).tap()
     assert.equal(await page.locator('.editor input').first().inputValue(),'Alpha')
     await back()
     assert.deepEqual(await page.evaluate(()=>window.fixture.probes),[])
-    await hosts.first().tap()
+    await alpha.locator('.host-link').tap()
     await visible('.auth .fingerprint')
     await back()
-    await choose('.host-filter',t('全部主机','All hosts'))
     await search('guest@quick.example:2200')
     await tap('.quick button')
     await visible('.auth .fingerprint')
@@ -284,24 +305,28 @@ try {
 
       // Returning to a connected group member must reuse the live terminal.
       await search('node-5.example')
+      const glyph=await icons.first().evaluate(el=>getComputedStyle(el).maskImage)
       await hosts.first().tap()
-      await visible('.term-head .live')
+      await visible('.term-head .tab-marker.live')
+      const tabIcon=page.locator('.tab-item.current .tab-marker .glyph').first()
+      assert.equal(await tabIcon.evaluate(el=>getComputedStyle(el).maskImage),glyph)
       await back()
       assert.equal(await page.inputValue('.quick input'),'node-5.example')
       await tap('.nav button:first-of-type')
       await zone.locator('.dot.live').waitFor()
       await zone.tap()
-      const linked=page.locator('.host-link:has(.dot.live)')
+      const linked=page.locator('.host-card:has(.dot.live) .host-link')
       await linked.dispatchEvent('contextmenu')
       await tap('.host-options[open] .host-option:has-text("返回已连接的会话")')
-      await visible('.term-head .live')
+      await visible('.term-head .tab-marker.live')
       assert.equal(await page.evaluate(()=>window.fixture.connections),1)
 
-      // A second tab for this host can finish opening in the background.
+      // A different host can finish opening in the background.
       // Its SFTP request must wait for that tab and run just once.
       await tap('.tab-home')
       await page.evaluate(()=>{window.fixture.paused=true})
-      await linked.dispatchEvent('contextmenu')
+      const node=i=>page.locator('.host-card').filter({hasText:'Node '+i})
+      await node(6).locator('.host-link').dispatchEvent('contextmenu')
       await tap('.host-options[open] .host-option:has-text("SFTP")')
       await page.waitForFunction(()=>window.fixture.connections===2)
       const owner=await page.evaluate(()=>window.fixture.events.find(e=>e.type==='ready').id)
@@ -319,6 +344,33 @@ try {
       await tabs.last().tap()
       assert.equal(await page.locator('.files[open]').count(),0)
       assert.deepEqual(await page.evaluate(()=>window.fixture.lists),[owner])
+
+      // Opening tools from the tile reuses a live terminal for that host.
+      const calls=await activity()
+      for (const [name,dialog] of [['SFTP','.files'],['端口转发','.tunnels'],['浏览器','.browser-sheet']]) {
+        await tap('.tab-home')
+        await node(6).locator('.host-actions').tap()
+        await tap('.host-shortcuts .host-option:has-text("'+name+'")')
+        await visible(dialog+'[open]')
+        await back()
+        assert.equal(await page.evaluate(()=>window.fixture.connections),2)
+        assert.deepEqual(await activity(),calls)
+      }
+
+      // Picking another tool explicitly replaces a background request.
+      await tap('.tab-home')
+      await page.evaluate(()=>{window.fixture.paused=true})
+      await node(7).locator('.host-actions').tap()
+      await tap('.host-shortcuts .host-option:has-text("浏览器")')
+      await page.waitForFunction(()=>window.fixture.connections===3)
+      await tap('.tab-home')
+      await page.evaluate(()=>{window.fixture.paused=false})
+      await page.waitForFunction(()=>document.querySelectorAll('.tab-marker[data-state=live]').length===3)
+      await tap('.tab-sftp')
+      await tap('.tool-session:has-text("Node 7")')
+      await visible('.files[open] .entries')
+      assert.equal(await page.locator('.browser-sheet[open]').count(),0)
+      await back()
     }
     assert.deepEqual(errors,[])
     await page.close()

@@ -61,10 +61,9 @@ try {
           if (quick && top.id==='app' && r(quick).bottom>r(q('.main')).bottom+1) bad.push('quick connect obscured')
           const screen=q('.xterm-screen')
           if (screen && screen.offsetHeight && top.id==='app') {
-            for (const action of ['.find-output','.open-files']) {
-              if (!!q('.term-head '+action)?.offsetHeight!==(innerWidth>=480)) bad.push(action+' visibility')
-            }
-            if (innerWidth<480 && !q('.term-head .more-tools')?.offsetHeight) bad.push('tools unavailable')
+            if (!q('.term-head .tab-sftp')?.offsetHeight) bad.push('SFTP unavailable')
+            if (!!q('.term-head .find-output')?.offsetHeight!==(innerWidth>=480)) bad.push('find visibility')
+            if (!!q('.term-head .more-tools')?.offsetHeight!==(innerWidth<960)) bad.push('tools visibility')
             const view=r(screen.closest('.tf-term-view'))
             if (r(screen).bottom>view.bottom+1 || r(screen).right>view.right+1) bad.push('grid overflow')
           }
@@ -81,7 +80,8 @@ try {
     await check('draft')
     assert.deepEqual(await page.locator('dialog.editor input').evaluateAll(fields=>fields.map(f=>f.value)),values)
     await tap('.editor .sheet-foot .subtle')
-    await tap('.star')
+    assert.equal(await page.locator('.host-card .star,.host-card .edit-host').count(),0)
+    await visible('.host-card .host-actions .badge')
     await check('directory')
     await tap('.host-link')
     await visible('.fingerprint')
@@ -90,7 +90,7 @@ try {
     await page.locator('.auth input[type=password]').fill('temporary-only')
     await check('login')
     await tap('.auth .primary')
-    await visible('.term-head .dot.live')
+    await visible('.term-head .tab-marker.live')
     await check('terminal')
     await tap('.tf-term-tools > button')
     await tap('.tf-term-keys button:text-is("Ctrl")')
@@ -103,7 +103,7 @@ try {
     })
     await visible('.tf-term-dialog')
     await back()
-    await tap('.term-head .open-files')
+    await tap('.term-head .tab-sftp')
     await visible('.entry')
     await check('files')
     await tap('.entry')

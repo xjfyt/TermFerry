@@ -1,7 +1,6 @@
 // Only the fake bridge handles changes. This test never writes to a real host.
 import assert from 'node:assert/strict'
 import { chromium } from 'playwright'
-import { terminalAction } from './terminal-action.mjs'
 
 const browser=await chromium.launch()
 try {
@@ -21,6 +20,7 @@ try {
         if (op==='connect') emit('ready')
         if (op==='list') {
           mock.lists++
+          mock.lastPath=msg.path
           emit('directory',{path:'/work',truncated:true,entries:[
             {kind:'file',name:'<b>  two spaces.txt',size:1048576},
             {kind:'dir',name:'测试'.repeat(40),size:0},
@@ -50,8 +50,8 @@ try {
     await page.getByRole('button',{name:/^(仅本次|Trust once)$/}).tap()
     await page.fill('.auth input[type=password]','fixture')
     await tap('.auth .sheet-foot .primary')
-    await visible('.term-head .dot.live')
-    await terminalAction(page,'.open-files')
+    await visible('.term-head .tab-marker.live')
+    await page.locator('.tab-sftp').tap()
     await visible('.files .new-folder')
     assert.equal(await page.locator('.manage-entry').count(),2)
     assert(await page.locator('.entry-row').filter({hasText:'link'}).locator('.entry').isDisabled())
@@ -94,12 +94,24 @@ try {
     // Closing a busy drawer does not undo a request that reached the server.
     // A late reply may not change the new drawer or trigger another write.
     await back()
-    await terminalAction(page,'.open-files')
+    await page.locator('.tab-sftp').tap()
     await visible('.new-folder')
     await respond(remove,'fileError','timeout')
     await page.waitForFunction(()=>!window.mock.events.length)
     await visible('.new-folder')
     assert.deepEqual(await page.evaluate(()=>window.mock.changes),[])
+    await tap('.file-path')
+    assert.equal(await page.inputValue('.file-location input'),'/work')
+    for (const value of ['.', 'local', '/a/../b', '//', '/a//b','/a\\b','/\u202etest','/'+'路'.repeat(1366)]) {
+      await page.fill('.file-location input',value)
+      await tap('.file-location .primary')
+      await visible('.file-location .transfer-error')
+    }
+    assert.equal(await page.evaluate(()=>window.mock.lastPath),'/work')
+    await page.fill('.file-location input','/测试/one  two/')
+    await page.press('.file-location input','Enter')
+    await visible('.new-folder')
+    assert.equal(await page.evaluate(()=>window.mock.lastPath),'/测试/one  two')
     await entry('dir').tap()
     await tap('.remove-entry')
     await page.evaluate(id=>window.mock.events.push({type:'closed',id,reason:'closed'}),remove.id)

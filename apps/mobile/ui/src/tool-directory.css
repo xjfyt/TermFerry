@@ -1,0 +1,44 @@
+#app:is([data-page=files],[data-page=forwards],[data-page=browser]),#app>dialog.files{
+  --bg:#1c2031;--nav:#282c3e;--raised:#3c4256;--dim:#aeb4c8;--line:#3a4055;
+  --ink:#fff;--accent:#84b7ff;--green:#3c4256;
+  color:var(--ink);background:var(--nav)
+}
+#app:is([data-page=files],[data-page=forwards],[data-page=browser]) .main{
+  padding:0;overflow:hidden;min-width:0
+}
+#app .main>.tool-head,#app .main>.tool-intro,#app .main>.tool-list{max-width:none}
+.tool-head,.tool-head h1,.tool-search,.tool-list h2{display:flex;align-items:center;gap:10px}
+.tool-head{padding:8px 15px 0;justify-content:space-between;flex-wrap:wrap}
+.tool-head h1{font-weight:600;font-size:19px;letter-spacing:0}
+.tool-head h1 svg{color:var(--accent)}
+.tool-intro{padding:10px 16px 14px;color:var(--dim);font-size:14px}
+.tool-search{flex:1;max-width:560px;min-width:min(245px,100%);padding-left:12px;border-radius:11px;background:var(--raised);color:var(--dim)}
+.tool-search input[type=search]{height:44px;background:none;border:0;outline:0;padding:0 8px 0 0;color:var(--ink)}
+.tool-search:focus-within{box-shadow:inset 0 0 0 1px var(--accent)}
+.tool-search input::placeholder{color:var(--dim)}
+.tool-list{flex:1;min-height:0;overflow:auto;border-radius:16px 0 0;background:var(--bg);padding:16px}
+.tool-list h2{font-size:14px;font-weight:550;margin:0 0 10px 4px}
+.tool-list h2 small{font-size:12px;color:var(--dim)}
+.tool-grid+h2{margin-top:22px}
+.tool-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(265px,100%),1fr));gap:10px}
+.tool-grid button{min-width:0;min-height:66px;gap:12px;padding:10px 12px;text-align:left;background:var(--nav)}
+.tool-grid .lines{gap:2px}
+.tool-grid .lines bdi:first-child{font-size:15px;font-weight:550;color:var(--ink)}
+.tool-session small{color:var(--accent)}
+.tool-grid .badge{display:grid;place-items:center;width:36px;height:36px;border-radius:11px;flex:none}
+.tool-grid .glyph{grid-area:1/1;width:var(--scale);height:var(--scale)}
+.tool-grid svg{color:var(--dim)}
+.browser-sheet .browser-error:empty,.browser-sheet .browser-target:empty{display:none}
+.browser-target{font:14px/1.5 "Source Code Pro",monospace;overflow-wrap:anywhere;color:var(--accent)}
+@media(hover:hover){.tool-grid button:hover{background:var(--raised)}}
+@media(max-width:599px){
+  .tool-list{border-radius:16px 16px 0 0;padding:14px 12px}
+  .tool-head{padding-inline:12px}
+  .tool-head h1{width:100%}
+  .tool-intro{font-size:13px}
+}
+@media(max-height:400px){
+  .main>.tool-intro,.tool-head h1{display:none}
+  .tool-head{padding-block:4px}
+  .tool-list{padding-block:8px}
+}

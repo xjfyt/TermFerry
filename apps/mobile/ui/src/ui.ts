@@ -45,7 +45,7 @@ export function field(placeholder:string, value='', length=96, type='text') {
   return input
 }
 
-export function sheet(title:string, cls='') {
+export function sheet(title:string, cls='',inline?:HTMLElement) {
   const dialog=el('dialog',cls)
   dialog.setAttribute('aria-label',title)
   const body=el('div','sheet-body')
@@ -54,8 +54,8 @@ export function sheet(title:string, cls='') {
   dialog.append(el('header','sheet-head',el('h2','cut',title),
     button(t('关闭','Close'),X,close,'solo')),body,foot)
   dialog.addEventListener('close',()=>dialog.remove())
-  document.body.append(dialog)
-  dialog.showModal()
+  if (inline) { inline.append(dialog);dialog.show() }
+  else { document.body.append(dialog);dialog.showModal() }
   return {dialog,body,foot,close}
 }
 
