@@ -3,7 +3,7 @@
 > **对应代码** — [API 路由](../../apps/server/src/main.rs)、[设备](../../apps/server/src/devices.rs)、[同步](../../apps/server/src/sync.rs)、[网关授权](../../crates/web/src/api.rs)
 >
 > **维护提示** — 路由、字段、权限、错误和兼容规则变化时更新
-> **最后验证** — 2026-12-27（移动服务切换、同步身份与指纹、终端偏好）
+> **最后验证** — 2026-12-27（移动主机专属配色与终端偏好）
 
 **CURRENT**。下表使用绝对路由。身份来自服务端验证的会话。所有设备、库与操作 ID 使用 UUID，记录 ID 使用不透明字符串。请求的 JSON 体上限为 1 MiB。
 
@@ -97,7 +97,7 @@ Web 使用 HttpOnly、SameSite=Lax 的 `tf_session` Cookie，HTTPS 时设置 Sec
 | `upload`、`download`、`cancel` | 传入会话 `id`、`token`，前两者另带远端绝对路径 `path`。宿主拒绝页面提供的 `local`，自行传入私有文件路径。上限 128 MiB。Rust 回报 `progress`、`transferred` 的 `bytes`、`total` 或 `fileError.reason`。取消以最终事件为准 |
 | `poll`、`close`、`reset` | `events` 按会话 ID 分发，`output.data` 保留原始字节的 Base64。终止时 `closed.reason` 区分正常结束、认证、密钥变化和网络等。关闭单页取消对应任务，页面重载和销毁清理 SSH 任务。账号任务使用独立的 `sync` 操作取消 |
 
-可选的[本机终端偏好](../../apps/mobile/ui/src/terminal-options.ts)存于 `terminalPrefs`。配色 `theme` 取 `default`、`black`、`dusk`、`paper`，光标 `cursor` 取 `block`、`bar`、`underline`，`blink` 为布尔值，回滚行数 `scrollback` 取 1000、3000、5000 或 10000。辅助栏优先键组 `toolbar` 取 `standard`、`shell`、`navigation` 或 `function`。缺省值依次为 `default`、`block`、`true`、3000、`standard`。不写入账号的 `save.data`。
+可选的[本机终端偏好](../../apps/mobile/ui/src/terminal-options.ts)存于 `terminalPrefs`。配色 `theme` 可取 `default`（桌面默认 Homebrew）、`desk-<id>`（[其他桌面预设](../../apps/mobile/ui/src/terminal-palettes.json)）或移动配色 `ocean`、`black`、`dusk`、`paper`。未知值回退到默认。光标 `cursor` 取 `block`、`bar`、`underline`，`blink` 为布尔值，回滚行数 `scrollback` 取 1000、3000、5000 或 10000。辅助栏优先键组 `toolbar` 取 `standard`、`shell`、`navigation` 或 `function`。缺省值依次为 `default`、`block`、`true`、3000、`standard`。不写入账号的 `save.data`。
 
 [主机](../../apps/mobile/ui/src/model.ts)可带 `jumpId`，引用已保存的直连主机。跳板目标的信任键使用 `via/<jumpId>/<endpoint>`，直连键保持原格式。恢复列表 `resume` 最多 8 个已保存的主机 ID，仅用于显示重新登录入口。
 
@@ -131,7 +131,7 @@ Web 使用 HttpOnly、SameSite=Lax 的 `tf_session` Cookie，HTTPS 时设置 Sec
 
 - [身份列表](../../apps/mobile/core/src/sync/projection/identities.rs) `identityList` 中每项含 `id`、`label`、`username`、`kind`、`available`、`hostIds`，可带 `reason`、`publicKey`、`fingerprint`。类型为 `password`、`key`、`keyFile` 或 `interactive`。与设备密钥的独立 `op=identityList` 分开处理。有效用户名以主机为先，留空则使用关联身份用户名。两者均空时先向用户询问。
 - [账号信任](../../apps/mobile/core/src/sync/projection/trust.rs) `knownHosts` 含 `host`、`port`、`fingerprint` 和 `conflict`。`accountPins` 按端点列出可用的无冲突指纹，`pinConflicts` 列出被阻止的端点。端点格式为 `host:port`，IPv6 带方括号。
-- `groups[{id,label}]`、按主机标识索引的 `hostMeta`（可选 `groupId`、`tags`、`osIcon`、`identityId`）、`skippedHosts` 和 `skippedSnippets`。`readOnlyHosts` 与 `skippedHosts` 一一对应，含安全显示名 `label`、`reason` 和可选的 `groupId`、`host`、`port`。总主机数等于 `data.hosts` 和 `readOnlyHosts` 两个数组的长度之和。只读摘要不含记录标识、用户名、凭据或路径。
+- `groups[{id,label}]`、按主机标识索引的 `hostMeta`（可选 `groupId`、`tags`、`osIcon`、`identityId`、`theme`）、`skippedHosts` 和 `skippedSnippets`。`readOnlyHosts` 与 `skippedHosts` 一一对应，含安全显示名 `label`、`reason` 和可选的 `groupId`、`host`、`port`。总主机数等于 `data.hosts` 和 `readOnlyHosts` 两个数组的长度之和。只读摘要不含记录标识、用户名、凭据或路径。可连接主机的 `hostMeta.theme` 仅返回有效桌面预设原始标识，如 `forest`。旧值 `Homebrew` 规范为 `homebrew`。该字段只读，不参与移动端 `save.data`，缺失时采用本机终端偏好。
 
 `deviceFault` 单独报告设备管理异常。`fault` 区分连接中断 `network`、超时 `networkTimeout`、安全连接 `tls`、限流 `serverBusy`、服务错误 `serverError`、响应异常 `serverResponse`、记录异常 `records` 与并发重试 `concurrent`。成功同步会清除上次同步故障。
 

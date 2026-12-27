@@ -6,7 +6,7 @@
 > - [双栏文件管理](../../crates/files/src/lib.rs)、[传输](../../crates/files/src/transfer.rs)
 >
 > **维护提示** — 会话模型、输入输出、传输与转发行为变化时更新
-> **最后验证** — 2026-12-27（移动登录、触摸输入与会话标签）
+> **最后验证** — 2026-12-27（常驻主页、后台会话与桌面配色）
 
 **CURRENT · 实现范围**。桌面、移动宿主和 Web 网关共用 Rust SSH 层。桌面在本机选择身份和信任策略。Web 网关只接收服务端预先授权的目标和独立凭据。
 
@@ -47,7 +47,7 @@
 - 网络和绘制之间使用有界队列。关闭视图时取消接收或待发送任务，单通道拥塞仍可能影响同一 SSH 连接上的吞吐量。大输出与 SFTP 并行要做独立压力测试。
 - 本地终端使用 portable-pty，和 SSH 通道共用输入输出适配。调整尺寸通过 PTY 更新，不需要重新认证。
 - Web 浏览器使用 xterm.js 处理终端字节。Web 与桌面不共享私钥，也不共享活动 shell 进程。
-- [移动终端](../../apps/mobile/ui/src/terminal.ts)按会话保留独立的 xterm.js 实例。[切换标签](../../apps/mobile/ui/src/session-tabs.ts)复用已有会话。长按复制按[可见网格](../../apps/mobile/ui/src/terminal-touch.ts)合并折行，支持双指调整字号。辅助栏的方向键支持按住连发，组合键单次生效。配色、光标和回滚行数由[本机偏好](../../apps/mobile/ui/src/terminal-options.ts)控制。
+- [移动终端](../../apps/mobile/ui/src/terminal.ts)按会话保留独立的 xterm.js 实例。[标签栏](../../apps/mobile/ui/src/session-tabs.ts)挂在应用根节点。主页与管理页仍显示后台标签，切换时保留每个终端的通道和输出。跳板登录或 SFTP 准备完成时若标签在后台，重回前台且弹窗关闭后再执行下一步。长按复制按[可见网格](../../apps/mobile/ui/src/terminal-touch.ts)合并折行，支持双指调整字号。辅助栏的方向键支持按住连发，组合键单次生效。[终端偏好](../../apps/mobile/ui/src/terminal-options.ts)控制本机配色、光标和回滚行数。桌面预设由[共享模型](../../crates/model/src/presets.rs)生成[离线色表](../../apps/mobile/ui/src/terminal-palettes.json)，含普通与高亮 ANSI、光标及选区。账号主机指定的有效主题固定到本次会话，标题栏随当前标签切换。
 
 ## 三、文件与转发
 
