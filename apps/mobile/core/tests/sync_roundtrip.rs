@@ -22,13 +22,16 @@ use base64::{
 };
 use russh::{
     Channel, ChannelId,
-    keys::{HashAlg, PrivateKey, ssh_key::private::Ed25519Keypair},
+    keys::{
+        HashAlg, PrivateKey,
+        ssh_key::{LineEnding, private::Ed25519Keypair},
+    },
     server::{self, Auth, ChannelOpenHandle, Msg, Session},
 };
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use termferry_mobile::{tf_free, tf_request, tf_sync};
-use termferry_model::{Group, Host, Identity, KnownHost, Record, RecordData, Snippet};
+use termferry_model::{AuthKind, Group, Host, Identity, KnownHost, Record, RecordData, Snippet};
 use termferry_vault::Store;
 use tokio::{
     net::TcpListener,
@@ -40,6 +43,8 @@ const VAULT: &str = "cca8eddb-6831-47e6-a1e0-7b0b6daaa734";
 const EPOCH: &str = "b35153f3-db1b-4d10-96ae-220849b51d0e";
 const KEY: [u8; 32] = [7; 32];
 const PASSWORD: &str = "test-only-password-marker";
+const PASSPHRASE: &str = "fixture-only-key-passphrase";
+const KEY_HEADER: &str = "BEGIN OPENSSH PRIVATE KEY";
 const NOTE: &str = "desktop-only-note-marker";
 
 #[derive(Default)]
@@ -104,6 +109,9 @@ async fn api(
         return Ok(Json(device));
     }
     let own = peer.devices.get(token).ok_or(StatusCode::UNAUTHORIZED)?;
+    if method == Method::POST && path == "/v1/logout" {
+        return Ok(Json(Value::Null));
+    }
     if method == Method::GET && path == "/v1/devices/me" {
         return Ok(Json(own.clone()));
     }
@@ -163,7 +171,14 @@ async fn api(
     assert_eq!(method, Method::POST);
     assert_eq!(q["epoch"], EPOCH);
     assert!(!q["ciphertext"].as_str().unwrap().is_empty());
-    for marker in [NOTE, PASSWORD, "127.0.0.1", "hostname -s"] {
+    for marker in [
+        NOTE,
+        PASSWORD,
+        PASSPHRASE,
+        KEY_HEADER,
+        "127.0.0.1",
+        "hostname -s",
+    ] {
         assert!(!q.to_string().contains(marker));
     }
     let previous = peer
@@ -213,7 +228,14 @@ fn bridge(message: Value, call: unsafe extern "C" fn(*const c_char) -> *mut c_ch
         tf_free(result);
         bytes
     };
-    for marker in [PASSWORD, NOTE, "session-test-", "TF1-"] {
+    for marker in [
+        PASSWORD,
+        PASSPHRASE,
+        KEY_HEADER,
+        NOTE,
+        "session-test-",
+        "TF1-",
+    ] {
         assert!(!String::from_utf8_lossy(&raw).contains(marker));
     }
     serde_json::from_slice(&raw).unwrap()
@@ -238,7 +260,9 @@ async fn mobile(path: &Path, action: Value) -> Value {
     .expect("mobile sync did not complete")
 }
 
-struct Shell;
+struct Shell {
+    authorized_key: String,
+}
 
 impl server::Handler for Shell {
     type Error = russh::Error;
@@ -249,6 +273,21 @@ impl server::Handler for Shell {
         } else {
             Auth::reject()
         })
+    }
+
+    async fn auth_publickey(
+        &mut self,
+        user: &str,
+        key: server::VerifiedPublicKey<'_>,
+    ) -> Result<Auth, Self::Error> {
+        // Distinct users rule out an unnoticed fallback to the linked password.
+        Ok(
+            if user == "deploy" && key.public_key.to_openssh().unwrap() == self.authorized_key {
+                Auth::Accept
+            } else {
+                Auth::reject()
+            },
+        )
     }
 
     async fn channel_open_session(
@@ -284,31 +323,51 @@ impl server::Handler for Shell {
     }
 }
 
-async fn ssh_peer() -> anyhow::Result<(u16, String)> {
+fn generate() -> PrivateKey {
+    let mut seed = Zeroizing::new([0; 32]);
+    getrandom::fill(seed.as_mut()).unwrap();
+    Ed25519Keypair::from_seed(&seed).into()
+}
+
+async fn ssh_peer(authorized_key: String) -> anyhow::Result<(u16, String)> {
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
     let port = listener.local_addr()?.port();
-    let mut seed = [0; 32];
-    getrandom::fill(&mut seed).unwrap();
-    let key: PrivateKey = Ed25519Keypair::from_seed(&seed).into();
+    let key = generate();
     let fingerprint = key.public_key().fingerprint(HashAlg::Sha256).to_string();
     let config = Arc::new(server::Config {
         keys: vec![key],
         ..Default::default()
     });
     tokio::spawn(async move {
-        let (socket, _) = listener.accept().await.unwrap();
-        let _ = server::run_stream(config, socket, Shell)
-            .await
-            .unwrap()
-            .await;
+        while let Ok((socket, _)) = listener.accept().await {
+            let shell = Shell {
+                authorized_key: authorized_key.clone(),
+            };
+            let config = config.clone();
+            tokio::spawn(async move {
+                let _ = server::run_stream(config, socket, shell)
+                    .await
+                    .unwrap()
+                    .await;
+            });
+        }
     });
     Ok((port, fingerprint))
 }
 
 async fn login_with_identity(path: &Path, connect: &Value) {
     for (field, value) in [
-        ("username", json!("other")),
+        (
+            "username",
+            if connect["identityId"].is_null() {
+                json!("other")
+            } else {
+                json!("")
+            },
+        ),
         ("via", Value::Null),
+        ("identityId", Value::Null),
+        ("port", json!(0)),
         ("fingerprint", json!(format!("SHA256:{}", "A".repeat(43)))),
     ] {
         let mut wrong = connect.clone();
@@ -329,6 +388,147 @@ async fn login_with_identity(path: &Path, connect: &Value) {
     .await
     .expect("account SSH login did not finish");
     assert_eq!(bridge(json!({"op":"reset"}), tf_request)["ok"], true);
+}
+
+async fn reuse_encrypted_key(
+    path: &Path,
+    desktop: &Store,
+    connect: &Value,
+    synced_key: &Record,
+) -> anyhow::Result<Value> {
+    // The key has no default user. It can be explicitly selected for this
+    // host and user once, or bound to the host for the next connection.
+    let state = mobile(path, json!({"action":"status"})).await;
+    let key_id = synced_key.id.replace('-', "");
+    let mut once = connect.clone();
+    once["username"] = "deploy".into();
+    once["identityId"] = key_id.clone().into();
+    assert_eq!(
+        request(path, once.clone())["ok"],
+        false,
+        "missing generation"
+    );
+    once["generation"] = state["generation"].clone();
+    login_with_identity(path, &once).await;
+
+    let mut data = state["data"].clone();
+    assert_eq!(data["hosts"][0]["username"], "demo");
+    data["hosts"][0]["username"] = "deploy".into();
+    let host_id = connect["hostId"].as_str().unwrap();
+    let linked = mobile(
+        path,
+        json!({
+            "action":"save", "generation":state["generation"], "data":data,
+            "binding":{"hostId":host_id,"identityId":key_id}
+        }),
+    )
+    .await;
+    assert_eq!(linked["hostMeta"][host_id]["identityId"], key_id);
+    assert_eq!(linked["identities"][host_id], "key");
+    assert_eq!(request(path, once)["error"], "stale", "stale key selection");
+    assert_eq!(request(path, connect.clone())["ok"], false, "previous user");
+    let mut bound = connect.clone();
+    bound["username"] = "deploy".into();
+    login_with_identity(path, &bound).await;
+    assert_eq!(mobile(path, json!({"action":"run"})).await["pending"], 0);
+    desktop.sync().await?;
+    let records = desktop.list()?;
+    assert!(records.contains(synced_key));
+    assert!(records.iter().any(|r| r.id.replace('-', "") == host_id
+        && matches!(&r.data, RecordData::Host(h)
+            if h.identity_id.as_ref() == Some(&synced_key.id) && h.username == "deploy")));
+    Ok(bound)
+}
+
+async fn sync_trust(path: &Path, desktop: &Store, connect: &Value) -> anyhow::Result<()> {
+    let run = json!({"action":"run"});
+    let state = mobile(path, json!({"action":"status"})).await;
+    let mut change = json!({
+        "action":"forgetPin", "generation":state["generation"], "host":connect["host"],
+        "port":connect["port"], "fingerprint":connect["fingerprint"],
+    });
+    let mut wrong = change.clone();
+    wrong["fingerprint"] = format!("SHA256:{}", "A".repeat(43)).into();
+    assert_eq!(request(path, wrong)["ok"], false, "wrong pin");
+    let forgotten = mobile(path, change.clone()).await;
+    assert_eq!(forgotten["accountPins"], json!({}));
+    assert_eq!(forgotten["knownHosts"], json!([]));
+    assert_eq!(request(path, connect.clone())["ok"], false, "forgotten pin");
+    let mut profile = forgotten["data"].clone();
+    let endpoint = format!("127.0.0.1:{}", connect["port"]);
+    profile["pins"][endpoint] = connect["fingerprint"].clone();
+    let bypass = json!({"action":"save","generation":forgotten["generation"],"data":profile});
+    assert_eq!(
+        request(path, bypass)["ok"],
+        false,
+        "explicit trust required"
+    );
+    assert_eq!(request(path, connect.clone())["ok"], false);
+    assert_eq!(mobile(path, run.clone()).await["pending"], 0);
+    desktop.sync().await?;
+    // A peer must explicitly review removal of its own anchor.
+    let conflicts = desktop.conflicts()?;
+    assert_eq!(conflicts.len(), 1);
+    assert!(conflicts[0].remote.is_none());
+    desktop.resolve(&conflicts[0].id, false)?;
+    assert!(
+        !desktop
+            .list()?
+            .iter()
+            .any(|r| matches!(r.data, RecordData::KnownHost(_)))
+    );
+
+    change["action"] = "trust".into();
+    assert_eq!(request(path, change.clone())["error"], "stale");
+    let state = mobile(path, json!({"action":"status"})).await;
+    change["generation"] = state["generation"].clone();
+    let trusted = mobile(path, change).await;
+    assert_eq!(
+        trusted["knownHosts"][0]["fingerprint"],
+        connect["fingerprint"]
+    );
+    assert_eq!(trusted["data"]["pins"], json!({}));
+    assert_eq!(mobile(path, run.clone()).await["pending"], 0);
+    desktop.sync().await?;
+    let pin = desktop
+        .list()?
+        .into_iter()
+        .find(|r| matches!(r.data, RecordData::KnownHost(_)))
+        .expect("mobile trust is available on desktop");
+    if let RecordData::KnownHost(k) = pin.data {
+        assert_eq!(connect["host"], k.host);
+        assert_eq!(connect["port"], k.port);
+        assert_eq!(connect["fingerprint"], k.fingerprint);
+    }
+    assert!(desktop.conflicts()?.is_empty());
+
+    // If desktop removes this key again, the previous value is still in
+    // the vault pending review, but must no longer authorize sign-in.
+    desktop.delete(&pin.id)?;
+    desktop.sync().await?;
+    let conflict = mobile(path, run).await;
+    assert_eq!(conflict["accountPins"], json!({}));
+    assert_eq!(conflict["pinConflicts"].as_array().unwrap().len(), 1);
+    assert_eq!(request(path, connect.clone())["ok"], false, "disputed pin");
+    // Restore a valid login before revocation, so denial after revocation
+    // cannot be attributed to the previous key conflict.
+    let removed = mobile(
+        path,
+        json!({"action":"acceptRemote","generation":conflict["generation"],"id":pin.id}),
+    )
+    .await;
+    assert_eq!(removed["conflicts"], 0);
+    mobile(
+        path,
+        json!({
+            "action":"trust","generation":removed["generation"],"host":connect["host"],
+            "port":connect["port"],"fingerprint":connect["fingerprint"],
+        }),
+    )
+    .await;
+    assert_eq!(mobile(path, json!({"action":"run"})).await["pending"], 0);
+    login_with_identity(path, connect).await;
+    Ok(())
 }
 
 #[tokio::test]
@@ -360,7 +560,21 @@ async fn mobile_and_desktop_pair_sync_and_revoke() -> anyhow::Result<()> {
         label: "Name".into(),
         command: "hostname -s".into(),
     }));
-    let (port, fingerprint) = ssh_peer().await?;
+    let key = generate();
+    let public = key.public_key().to_openssh()?;
+    let key_fingerprint = key.public_key().fingerprint(HashAlg::Sha256).to_string();
+    let (port, fingerprint) = ssh_peer(public.clone()).await?;
+    let synced_key = Record::new(RecordData::Identity(Identity {
+        label: "Deploy key".into(),
+        kind: AuthKind::Key,
+        private_key: key
+            .encrypt(&mut getrandom::SysRng, PASSPHRASE)?
+            .to_openssh(LineEnding::LF)?
+            .to_string(),
+        public_key: format!("{public} {NOTE}"),
+        passphrase: PASSPHRASE.into(),
+        ..Default::default()
+    }));
     let mut host = Record::new(RecordData::Host(Host {
         label: "Original".into(),
         host: "127.0.0.1".into(),
@@ -373,7 +587,13 @@ async fn mobile_and_desktop_pair_sync_and_revoke() -> anyhow::Result<()> {
         note: NOTE.into(),
         ..Default::default()
     }));
-    desktop.put_many(&[group, identity.clone(), snippet.clone(), host.clone()])?;
+    desktop.put_many(&[
+        group,
+        identity.clone(),
+        snippet.clone(),
+        host.clone(),
+        synced_key.clone(),
+    ])?;
     assert!(desktop.trust_host(KnownHost {
         host: "127.0.0.1".into(),
         port,
@@ -389,6 +609,7 @@ async fn mobile_and_desktop_pair_sync_and_revoke() -> anyhow::Result<()> {
     assert_eq!(login["loggedIn"], true);
     assert_eq!(login["approved"], false);
     assert!(login["data"].is_null());
+    assert!(login["identityList"].is_null() && login["knownHosts"].is_null());
     let pending = desktop
         .devices()
         .await?
@@ -413,21 +634,33 @@ async fn mobile_and_desktop_pair_sync_and_revoke() -> anyhow::Result<()> {
     assert!(data["hosts"][0].get("tags").is_none());
     assert_eq!(data["snippets"][0]["command"], "hostname -s");
     assert_eq!(state["identities"][&id], "password");
+    let password_id = identity.id.replace('-', "");
+    assert_eq!(state["hostMeta"][&id]["identityId"], password_id);
+    let identities = state["identityList"].as_array().unwrap();
+    assert_eq!(identities.len(), 2);
+    let password = identities.iter().find(|v| v["kind"] == "password").unwrap();
+    assert_eq!(password["id"], password_id);
+    assert_eq!(password["username"], "demo");
+    assert_eq!(password["available"], true);
+    assert_eq!(password["hostIds"], json!([id]));
+    let key = identities.iter().find(|v| v["kind"] == "key").unwrap();
+    assert_eq!(key["id"], synced_key.id.replace('-', ""));
+    assert_eq!(key["available"], true);
+    assert_eq!(key["hostIds"], json!([]));
+    assert_eq!(key["publicKey"], public, "no comment from desktop");
+    assert_eq!(key["fingerprint"], key_fingerprint);
+    assert_eq!(data["pins"], json!({}), "account trust is not a device pin");
+    assert_eq!(state["knownHosts"][0]["fingerprint"], fingerprint);
+    assert_eq!(state["knownHosts"][0]["conflict"], false);
     assert_eq!(
-        data["pins"],
-        json!({}),
-        "desktop trust does not approve this device"
+        state["accountPins"][format!("127.0.0.1:{port}")],
+        fingerprint
     );
     let connect = json!({
         "action":"connect","id":"terminal","hostId":id,"username":"demo",
         "host":"127.0.0.1","port":port,"fingerprint":fingerprint,"cols":80,"rows":24,
     });
-    assert_eq!(
-        request(path, connect.clone())["ok"],
-        false,
-        "not yet pinned"
-    );
-    data["pins"][format!("127.0.0.1:{port}")] = fingerprint.into();
+    login_with_identity(path, &connect).await;
     data["hosts"][0]["label"] = "Tablet edit".into();
     let edit = json!({"action":"save","generation":state["generation"],"data":data});
     mobile(path, edit.clone()).await;
@@ -471,7 +704,7 @@ async fn mobile_and_desktop_pair_sync_and_revoke() -> anyhow::Result<()> {
     assert_eq!(recovered["pending"], 0);
     desktop.sync().await?;
     let items = desktop.list()?;
-    assert_eq!(items.len(), 5, "mobile trust pins stay local");
+    assert_eq!(items.len(), 6, "no duplicate identities or host keys");
     assert!(items.contains(&host));
     assert!(items.contains(&identity));
 
@@ -479,16 +712,54 @@ async fn mobile_and_desktop_pair_sync_and_revoke() -> anyhow::Result<()> {
     desktop.sync().await?;
     let updated = mobile(path, run.clone()).await;
     assert_eq!(updated["data"]["snippets"], json!([]));
+    let connect = reuse_encrypted_key(path, &desktop, &connect, &synced_key).await?;
+    sync_trust(path, &desktop, &connect).await?;
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
+    let other = format!("http://{}", listener.local_addr()?);
+    let switch = json!({"action":"switchServer","server":other});
+    assert_eq!(request(path, switch.clone())["error"], "account");
     desktop.revoke(&pending.id).await?;
     let revoked = mobile(path, run).await;
     assert_eq!(revoked["loggedIn"], false);
     assert_eq!(revoked["fault"], "revoked");
     assert!(revoked["data"].is_null());
+    assert!(revoked["identityList"].is_null() && revoked["knownHosts"].is_null());
     assert_eq!(request(path, connect)["ok"], false, "revoked account");
     assert!(
         !Store::open_mobile(path, Zeroizing::new(KEY))?
             .status()
             .logged_in
+    );
+    http.abort();
+
+    // A second server intentionally uses the same subject, vault ID and epoch.
+    // Its registration must still use a different device, with no cached records.
+    let peer = Arc::new(Mutex::new(Peer::default()));
+    let app = Router::new().fallback(api).with_state(peer.clone());
+    let http = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let login = json!({"action":"login","server":other,"name":"Second"});
+    assert_eq!(request(path, login.clone())["error"], "account");
+    let selected = mobile(path, switch).await;
+    assert_eq!(selected["server"], other);
+    assert_ne!(selected["deviceId"], pending.id);
+    assert_eq!(selected["loggedIn"], false);
+    let signed_in = mobile(path, login).await;
+    assert_eq!(signed_in["approved"], true);
+    assert_eq!(signed_in["deviceId"], selected["deviceId"]);
+    assert_eq!(signed_in["data"]["hosts"], json!([]));
+    assert_eq!(signed_in["identityList"], json!([]));
+    assert_eq!(signed_in["knownHosts"], json!([]));
+    assert!(peer.lock().unwrap().log.is_empty());
+    mobile(path, json!({"action":"logout"})).await;
+    let restored = mobile(path, json!({"action":"switchServer","server":server})).await;
+    assert_eq!(restored["server"], server);
+    assert_eq!(restored["deviceId"], pending.id);
+    assert_eq!(restored["loggedIn"], false);
+    assert!(restored["data"].is_null());
+    assert!(
+        !Store::open_mobile(path, Zeroizing::new(KEY))?
+            .list()?
+            .is_empty()
     );
     http.abort();
     Ok(())
