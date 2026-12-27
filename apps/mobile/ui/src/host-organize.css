@@ -1,0 +1,59 @@
+.editor :is(.organize-group,.pick-tags){
+  display:flex;align-items:center;min-height:52px;gap:10px;
+  min-width:0;width:100%;padding:0;font-size:14px;font-weight:450
+}
+.editor .organize-group label{
+  display:flex;align-items:center;min-width:0;gap:10px;flex:1;color:var(--ink)
+}
+.editor :is(.organize-group label,.pick-tags)>span:first-child{flex-shrink:0}
+.editor .organize-group input.edit-group{
+  flex:1;min-width:0;text-align:right;text-overflow:ellipsis;
+  padding:0 4px;border:0;background:none;color:var(--ink)
+}
+.editor .organize-group .pick-group{
+  margin-left:-14px;margin-right:-12px;min-width:44px;min-height:48px
+}
+.editor .pick-tags>svg{color:var(--dim)}
+.editor .tag-summary{
+  display:flex;align-items:center;justify-content:flex-end;flex:1;
+  min-width:0;gap:5px;color:var(--dim);font-size:13px;text-align:right
+}
+.editor .host-tag{
+  display:inline-flex;align-items:center;gap:5px;padding:5px 9px;
+  max-width:100%;border-radius:8px;background:#2c4362;
+  color:#bad9ff;font-size:13px;font-weight:500
+}
+.editor .tag-summary .host-tag{display:block}
+.editor .organize-query{
+  display:flex;align-items:center;gap:6px;min-width:0;
+  padding-left:12px;color:var(--dim);background:var(--raised);border-radius:12px;
+  position:sticky;top:0;z-index:1;box-shadow:0 -14px 0 6px var(--bg)
+}
+.editor .organize-query:focus-within{outline:1px solid var(--accent)}
+.editor .organize-query input[type=search]{
+  min-width:0;flex:1;background:none;border:0;outline:none;
+  padding:0 4px;height:46px;color:var(--ink);text-overflow:ellipsis
+}
+.editor .organize-query input::placeholder{color:var(--dim)}
+.editor button.tags-apply{padding:0 12px;color:#a9d1ff;font-size:14px}
+.editor .tag-selected{display:flex;flex-wrap:wrap;gap:0 6px;padding-top:6px}
+.editor .tag-selected:empty{display:none}
+.editor .tag-selected button{
+  padding:0;min-height:44px;max-width:100%;min-width:0
+}
+.editor .organize-list{background:var(--nav);border-radius:14px;margin-top:10px}
+.editor .organize-list>p{padding:14px}
+.editor .organize-list button{
+  justify-content:start;width:100%;min-height:50px;gap:12px;
+  text-align:left;padding:10px 14px;font-size:14px;font-weight:500
+}
+.editor .organize-list button+button{border-top:1px solid var(--raised);border-radius:0}
+.editor .organize-list bdi{flex:1;min-width:0;overflow-wrap:anywhere}
+.editor .organize-list :is(svg,small){color:var(--dim)}
+.editor .organize-list :is(.group-create,.tag-add,[aria-pressed=true]),
+.editor .organize-list :is(.group-create,.tag-add,[aria-pressed=true]) svg{color:var(--accent)}
+.editor .organize-list button:active{background:var(--raised)}
+@media(hover:hover){
+  .editor .organize-list button:hover{background:#32384d}
+  .editor .tag-remove:hover .host-tag{background:#384e6e}
+}
