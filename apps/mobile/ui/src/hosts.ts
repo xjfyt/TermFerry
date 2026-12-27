@@ -8,7 +8,7 @@ import { type Host, endpoint, matchHost, parseTarget } from './model'
 import { jumpFor } from './routes'
 import { choose, connect, openHostTool, sessions } from './sessions'
 import { exportable, formatConfig } from './ssh-config'
-import { account, edit, hostView, inCloud, prefs, setHostView, type ReadOnlyHost } from './store'
+import { account, edit, hostMetadata, hostView, inCloud, prefs, setHostView, type ReadOnlyHost } from './store'
 import { readOnlyReason, showReadOnly, syncButton } from './sync'
 import { button, el, field, icon, sheet, t, toast } from './ui'
 import { HostSelection } from './host-selection'
@@ -23,7 +23,7 @@ type Target=NonNullable<ReturnType<typeof parseTarget>>
 type Option=[Parameters<typeof icon>[0],string,()=>void,boolean?]
 const title=(h:Entry)=>'summary' in h?h.summary.label || h.summary.host || t('只读主机','Read-only host'):h.label || h.host
 const address=(h:Host)=>(h.username?h.username+'@':'')+endpoint(h)
-const metadata=(h:Host)=>inCloud?account?.hostMeta?.[h.id]:undefined
+const metadata=hostMetadata
 const tags=(h:Host)=>metadata(h)?.tags ?? []
 const liveSessions=()=>sessions.filter(s=>s.state==='live' && s.current())
 
@@ -127,7 +127,7 @@ export class HostDirectory {
   private launch!:HTMLButtonElement
   query=''
 
-  constructor(private editor:(h?:Host,group?:string)=>void,private quick:(target:Target)=>void) {
+  constructor(private editor:(h?:Host,group?:string,groupId?:string)=>void,private quick:(target:Target)=>void) {
     const phone=matchMedia('(max-width:480px)')
     phone.addEventListener('change',()=>{if (this.search) this.search.placeholder=this.hint()})
     matchMedia('(max-height:330px)').addEventListener('change',()=>this.align())
@@ -141,7 +141,17 @@ export class HostDirectory {
       document.activeElement!==this.search?this.list.offsetTop:0
   }
 
+  editing?:string
+
+  setEditor(id?:string) {
+    this.editing=id
+    this.search.placeholder=this.hint()
+    this.render()
+    if (id) this.list.querySelector('.editing-host')?.scrollIntoView({block:'nearest'})
+  }
+
   private hint() {
+    if (this.editing) return t('查找要编辑的主机','Find a host to edit')
     return matchMedia('(max-width:480px)').matches?t('搜索或输入地址','Search or connect'):
       t('搜索主机或输入 user@host:port','Search or type user@host:port')
   }
@@ -238,6 +248,12 @@ export class HostDirectory {
       if (this.selection.active) return
       const input=this.query.trim()
       const selected=this.rows.find(h=>h.id===this.selected)
+      if (this.editing) {
+        if (!selected && this.matchingGroups.length===1) return this.openGroup(this.matchingGroups[0])
+        const row=selected ?? (this.rows.length===1 ? this.rows[0]:undefined)
+        if (row && !('summary' in row)) this.editor(row)
+        return
+      }
       if (selected) return 'summary' in selected?showReadOnly(selected.summary):connect(selected)
       if (!input) return
       // A group label can look like a DNS name, even for an empty folder.
@@ -267,7 +283,7 @@ export class HostDirectory {
     main.replaceChildren(el('header','host-heading',form,syncButton(true)),this.tools,this.selection.bar,this.list)
   }
 
-  private create=()=>this.editor(undefined,this.group?.label)
+  private create=()=>this.editor(undefined,this.group?.label,this.group?.id)
   private import=()=>openConfig(()=>{this.reset();this.search.value='';this.render(true)})
 
   private newGroup=()=>{
@@ -440,7 +456,14 @@ export class HostDirectory {
     start.setAttribute('aria-description',t('点图标或长按选择主机','Tap the icon or hold to select'))
     const card=el('article','host-card',start)
     card.classList.toggle('selected',h.id===this.selected)
-    this.selection.bind(card,start,[h],()=>connect(h),()=>this.actions(h))
+    if (this.editing) {
+      // While a draft is visible the directory switches editors, never logs in.
+      card.classList.toggle('editing-host',this.editing===h.id)
+      start.setAttribute('aria-description',t('编辑主机','Edit host'))
+      start.removeAttribute('aria-keyshortcuts')
+      start.onclick=()=>this.editor(h)
+      start.onkeydown=e=>{if (e.key==='F2') {e.preventDefault();this.editor(h)}}
+    } else this.selection.bind(card,start,[h],()=>connect(h),()=>this.actions(h))
     return card
   }
 
@@ -524,7 +547,8 @@ export class HostDirectory {
         }
         open.append(symbol,labels(folder.label,detail),icon(ChevronRight,16))
         const card=el('article','group-card',open)
-        this.selection.bind(card,open,contained.get(folder.id) ?? [],()=>this.openGroup(folder))
+        if (this.editing) open.onclick=()=>this.openGroup(folder)
+        else this.selection.bind(card,open,contained.get(folder.id) ?? [],()=>this.openGroup(folder))
         grid.append(card)
       }
     }
@@ -549,6 +573,13 @@ export class HostDirectory {
     this.list.classList.toggle('list',list)
     this.list.replaceChildren(content)
     this.selection.paint()
+    if (this.editing) {
+      this.launch.firstElementChild!.textContent=folder?t('打开','Open'):t('编辑','Edit')
+      this.launch.title=folder?t('打开分组','Open group'):t('编辑主机','Edit host')
+      this.launch.setAttribute('aria-label',this.launch.title)
+      this.launch.disabled=!folder && (!candidate || !!locked)
+      for (const row of this.list.querySelectorAll<HTMLButtonElement>('.host-readonly button')) row.disabled=true
+    }
     if (resetScroll) {
       this.list.scrollTop=0
       this.align()
