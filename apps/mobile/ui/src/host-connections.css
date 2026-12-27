@@ -1,0 +1,6 @@
+.batch-connections p:empty{display:none}
+.connection-plan{padding-left:22px;color:var(--dim);font-variant-numeric:tabular-nums}
+.connection-plan li{padding:7px 0;overflow-wrap:anywhere}
+.connection-plan strong{color:var(--ink);font-size:15px}
+.connection-plan bdi{display:block;font-size:13px;margin-top:3px}
+.session-state .batch-stop{color:inherit;padding:0 12px}

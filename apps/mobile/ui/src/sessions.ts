@@ -23,6 +23,17 @@ notice.role='status'
 const stage=el('div','stage')
 workspace.append(notice,stage)
 export let active: Session | undefined
+// A batch may continue only while its own tab stays in the foreground.
+// Leaving and returning before a slow login completes also invalidates it.
+let foreground=0
+interface BatchStep {
+  progress:string
+  current:()=>boolean
+  next:()=>void
+}
+function allowed(step:BatchStep|undefined,epoch:number) {
+  return !step || (foreground===epoch && !document.hidden && step.current())
+}
 let refresh:()=>void
 let navigate:(page:'hosts'|'terminal')=>void
 
@@ -34,7 +45,7 @@ export function initSessions(changed:typeof refresh, go:typeof navigate) {
   document.addEventListener('close',()=>queueMicrotask(()=>active?.continueLogin()),true)
   let hiddenAt=0
   document.addEventListener('visibilitychange',()=>{
-    if (document.hidden) { hiddenAt=Date.now(); return }
+    if (document.hidden) { foreground++; hiddenAt=Date.now(); return }
     if (hiddenAt && Date.now()-hiddenAt>=30000) interrupted()
     hiddenAt=0
     active?.continueLogin()
@@ -70,6 +81,7 @@ function updateNotice() {
 }
 
 export function choose(session?:Session) {
+  if (active!==session) foreground++
   active?.files.leave()
   active=session
   for (const s of sessions) {
@@ -261,9 +273,10 @@ export class Session {
   interrupted=false
   private needsPrompt=false
   private saveCredential?: ()=>Promise<void>
+  private epoch=0
 
   constructor(host:Host, readonly fingerprint:string, login:Login, readonly via?:string,
-              private afterConnect?:AfterConnect, public history='',index=sessions.length) {
+              private afterConnect?:AfterConnect, public history='',index=sessions.length,private batch?:BatchStep) {
     this.host=host
     this.current=stillCurrent(host)
     this.osIcon=inCloud?account?.hostMeta?.[host.id]?.osIcon:undefined
@@ -281,6 +294,8 @@ export class Session {
       this.finish('cancelled')
     })
     this.status.append(el('span','spinner'),t('正在连接…','Connecting…'))
+    if (batch) this.status.append(batch.progress,
+      button(t('停止','Stop'),null,()=>this.close(),'subtle batch-stop'))
     this.panel.append(this.status)
     // Mount in the final layout before xterm measures the initial PTY.
     workspace.hidden=false
@@ -290,12 +305,14 @@ export class Session {
       (cols,rows)=>this.resize(cols,rows),zh,this.font,px=>{this.font=px},this.theme)
     sessions.splice(index,0,this)
     choose(this)
+    this.epoch=foreground
     void this.start(fingerprint,login)
   }
 
   private async start(fingerprint:string,login:Login) {
     await document.fonts.load(this.font+'px "Source Code Pro"').catch(()=>{})
     if (this.state!=='opening') return
+    if (!allowed(this.batch,this.epoch)) return this.finish('cancelled')
     if (!this.current()) return this.finish('stale')
     const {host,port,username}=this.host
     this.term.fitNow()
@@ -305,7 +322,8 @@ export class Session {
     if (this.host.jumpId && !this.via) return this.finish('route')
     const fields={id:this.id,host,port,username,via:this.via,fingerprint,...auth,...this.term.size()}
     const sent=login.mode==='cloud'?connectAccount(fields,login.generation,
-      ()=>this.state==='opening' && this.current() && trustedKey(pinKey(this.host))===fingerprint):request(op,fields)
+      ()=>this.state==='opening' && this.current() && allowed(this.batch,this.epoch) &&
+        trustedKey(pinKey(this.host))===fingerprint):request(op,fields)
     void sent.then(poll).catch(error=>{
         if (this.state!=='opening') return
       this.finish(['route','busy','stale'].includes(error.message)?error.message:op==='connect'?'network':'vault')
@@ -332,8 +350,9 @@ export class Session {
     if (this===active) updateNotice()
     this.questions.clear()
     // Store identifiers only. Process eviction never replays commands or signs in.
+    let saved:Promise<boolean>|undefined
     if (this.current() && prefs.hosts.some(h=>sameLogin(h,this.host))) {
-      void edit(p=>{
+      saved=edit(p=>{
         if (p.hosts.some(h=>sameLogin(h,this.host)))
           p.resume=[this.host.id,...p.resume.filter(id=>id!==this.host.id)].slice(0,8)
       })
@@ -345,7 +364,19 @@ export class Session {
     this.resize(cols,rows)
     if (this===active) toolbar(this)
     refresh()
-    this.continueLogin()
+    if (!this.batch) return this.continueLogin()
+    // Account edits can advance the generation required for the next
+    // synced login. Leave any pending SFTP view on this tab until selected.
+    void Promise.resolve(saved).then(ok=>{
+      const step=this.batch
+      this.batch=undefined
+      if (!step || this.state!=='live') return
+      const jump=typeof this.afterConnect==='function'
+      if (ok===false || this!==active || !allowed(step,this.epoch) || document.querySelector('dialog[open]')) {
+        if (jump) this.afterConnect=undefined
+      } else if (!jump) step.next()
+      this.continueLogin()
+    })
   }
 
   // Explicitly picking a tool supersedes a deferred tool, but never the
@@ -361,7 +392,7 @@ export class Session {
   continueLogin() {
     if (this!==active || document.hidden || document.querySelector('dialog[open]')) return
     this.questions.show()
-    if (this.state!=='live' || !this.afterConnect) return
+    if (this.batch || this.state!=='live' || !this.afterConnect) return
     const next=this.afterConnect
     this.afterConnect=undefined
     if (!this.current()) return
@@ -377,6 +408,7 @@ export class Session {
 
   finish(code:string) {
     const wasLive=this.state==='live'
+    this.batch=undefined
     this.questions.clear()
     this.browser.close()
     this.tunnels.close()
@@ -444,6 +476,7 @@ export class Session {
   remove(retrying=false) {
     const index=sessions.indexOf(this)
     if (index<0) return
+    this.batch=undefined
     if (this.state!=='closed') void request('close',{id:this.id}).catch(()=>{})
     this.questions.clear()
     this.browser.close()
@@ -502,36 +535,52 @@ export function openHostTool(host:Host,tool:HostTool) {
   else connect(host,undefined,tool)
 }
 
-export function connect(host:Host, previous=closedTab(host),tool?:HostTool,forcePrompt=false) {
+function liveJump(jump:Host) {
+  return sessions.find(s=>s.state==='live' && s.current() && sameLogin(s.host,jump) &&
+    trustedKey(pinKey(jump))===s.fingerprint)
+}
+
+export function batchSlots(hosts:Host[]) {
+  const required=new Map(hosts.map(h=>[h.id,h]))
+  for (const host of hosts) {
+    const jump=jumpFor(host)
+    if (jump && !liveJump(jump)) required.set(jump.id,jump)
+  }
+  return [...required.values()].filter(h=>!closedTab(h)).length
+}
+
+export function connect(host:Host, previous=closedTab(host),tool?:HostTool,forcePrompt=false,batch?:BatchStep) {
   if (pendingProbe) return
   if (previous && !previous.current()) return changed()
   const current=stillCurrent(host)
   const jump=jumpFor(host)
   if (host.jumpId && !jump) return toast(reason('route'))
-  const via=jump && sessions.find(s=>s.state==='live' && s.current() && sameLogin(s.host,jump) &&
-    trustedKey(pinKey(jump))===s.fingerprint)
+  const via=jump && liveJump(jump)
   const priorJump=jump && !via?closedTab(jump):undefined
   const required=(previous?0:1)+(jump && !via && !priorJump?1:0)
   if (sessions.length+required>8) return limit()
   // Only the final destination owns the requested tool, never its jump host.
-  if (jump && !via) return promptJump(host,jump,()=>current()?begin(jump,priorJump,undefined,session=>{
+  const epoch=foreground
+  if (jump && !via) return promptJump(host,jump,()=>current() && allowed(batch,epoch)?begin(jump,priorJump,undefined,session=>{
     if (!current()) return changed()
     // Only this just-authenticated session can supply a missing jump user.
     if (sameLogin(session.host,jump.username?jump:{...jump,username:session.host.username}))
-      begin(host,previous,session,tool,forcePrompt)
+      begin(host,previous,session,tool,forcePrompt,batch)
     else toast(t('跳板机用户名已更改，请重新选择目标。','Jump username changed. Select the target again.'))
-  }):changed())
-  begin(host,previous,via,tool,forcePrompt)
+  },false,batch):changed())
+  begin(host,previous,via,tool,forcePrompt,batch)
 }
 
-function begin(host:Host,previous?:Session,via?:Session,afterConnect?:AfterConnect,forcePrompt=false) {
+function begin(host:Host,previous?:Session,via?:Session,afterConnect?:AfterConnect,forcePrompt=false,batch?:BatchStep) {
   if (pendingProbe) return
   const current=stillCurrent(host)
   if (host.jumpId && (via?.state!=='live' || via.host.id!==host.jumpId)) return toast(reason('route'))
   const addr=via?viaLabel(endpoint(host),via.host):endpoint(host)
   const key=pinKey(host)
-  const {dialog,body,foot,close}=sheet(host.label || host.host,'auth')
-  const stale=()=>dialog.dataset.stale || !current() || (previous && !previous.current())
+  const epoch=foreground
+  const title=(batch?batch.progress+' · ':'')+(host.label || host.host)
+  const {dialog,body,foot,close}=sheet(title,'auth')
+  const stale=()=>dialog.dataset.stale || !current() || !allowed(batch,epoch) || (previous && !previous.current())
   const id=identifier()
   body.append(el('bdi','endpoint',addr),el('div','working',el('span','spinner'),
     t('正在核验主机指纹…','Checking host key…')))
@@ -549,8 +598,8 @@ function begin(host:Host,previous?:Session,via?:Session,afterConnect?:AfterConne
     if (code!=='changed' && code!=='conflict') foot.append(button(t('重试','Retry'),RotateCw,()=>{
       close()
       if (stale()) return changed()
-      if (afterConnect) begin(host,previous,via,afterConnect,forcePrompt)
-      else connect(host,previous,undefined,forcePrompt)
+      if (afterConnect) begin(host,previous,via,afterConnect,forcePrompt,batch)
+      else connect(host,previous,undefined,forcePrompt,batch)
     },'primary'))
   }
   function launch(target:Host,fp:string,choice:Login) {
@@ -563,7 +612,7 @@ function begin(host:Host,previous?:Session,via?:Session,afterConnect?:AfterConne
     const history=reuse?previous.term.history(previous.history):''
     const index=reuse?sessions.indexOf(previous):sessions.length
     if (reuse) previous.remove(true)
-    new Session(target,fp,choice,via?.id,afterConnect,history,index)
+    new Session(target,fp,choice,via?.id,afterConnect,history,index,batch)
   }
   if (inCloud && account?.pinConflicts?.includes(key)) return failed('conflict')
   // A tap on a saved, linked account host is the login gesture. The SSH
