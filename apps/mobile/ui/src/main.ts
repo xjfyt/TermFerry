@@ -20,8 +20,9 @@ import { account, inCloud, initSync, prefs, edit, load } from './store'
 import { showReadOnly, syncChanged } from './sync'
 import { active, choose, connect, initSessions, openSessionTool, sessions, terminalTools, type HostTool, workspace } from './sessions'
 import { button, confirmAction, el, field, icon, language, sheet, t, toast } from './ui'
-import logo from '../../../../assets/TermFerry.png'
+import { enterPage, stopPage } from './motion'
 import './style.css'
+import './motion.css'
 
 type Page=HostTool|'hosts'|'terminal'|'snippets'|'keys'|'settings'
 let page:Page='hosts'
@@ -50,6 +51,8 @@ initFilePanel(root,header,visible=>{
 initSessions(refresh,go)
 
 function go(next:Page) {
+  const changed=page!==next
+  if (changed) stopPage()
   if (page==='hosts' && next!=='hosts') library.leave()
   if (next!=='terminal' && active) choose()
   if (next==='terminal' && page!=='terminal') main.replaceChildren()
@@ -64,20 +67,15 @@ function go(next:Page) {
   main.scrollTop=0
   refresh()
   if (page==='hosts') library.restorePosition()
+  if (changed && !main.hidden) enterPage(main,page==='hosts')
 }
 
 let theme:DesktopTheme|undefined
 let unbindTheme=bindTerminalTheme(document.documentElement)
+let navigation:ReturnType<typeof mountNavigation>|undefined
+let navLanguage=''
 
-function refresh() {
-  if (theme!==active?.theme) {
-    theme=active?.theme
-    unbindTheme()
-    unbindTheme=bindTerminalTheme(document.documentElement,theme)
-  }
-  const brand=el('img','mark')
-  brand.src=logo
-  brand.alt=''
+function mountNavigation() {
   const tabs={
     hosts:button(t('主机','Hosts'),Server,()=>{library.reset();go('hosts')}),
     keys:button(t('密钥','Keys'),KeyRound,()=>go('keys'),'nav-keys'),
@@ -91,8 +89,25 @@ function refresh() {
     b.setAttribute('aria-label',title)
     b.lastChild!.replaceWith(el('span','nav-long',title),el('span','nav-short',short))
   }
-  if (page!=='terminal' && page!=='files') tabs[page].setAttribute('aria-current','page')
-  nav.replaceChildren(el('div','nav-brand',brand,el('strong','','TermFerry')),...Object.values(tabs))
+  navLanguage=document.documentElement.lang
+  nav.replaceChildren(...Object.values(tabs))
+  return tabs
+}
+
+function refresh() {
+  if (theme!==active?.theme) {
+    theme=active?.theme
+    unbindTheme()
+    unbindTheme=bindTerminalTheme(document.documentElement,theme)
+  }
+  // Keep the navigation's focus and scroll position through sync and SSH updates.
+  if (!navigation || navLanguage!==document.documentElement.lang) navigation=mountNavigation()
+  const next=page==='terminal' || page==='files'?null:navigation[page]
+  const previous=nav.querySelector('button[aria-current]')
+  if (previous!==next) {
+    previous?.removeAttribute('aria-current')
+    next?.setAttribute('aria-current','page')
+  }
   if (page==='hosts') library.render()
   if (page==='files' || page==='forwards' || page==='browser') tools.render()
   refreshSessionTabs(page!=='terminal' && page!=='files' && !filePanel,page==='files' || filePanel)
@@ -241,7 +256,11 @@ function hostEditor(existing?:Host,initialGroup='') {
 
 function back() {
   const dialogs=document.querySelectorAll<HTMLDialogElement>('dialog[open]')
-  if (dialogs.length) { dialogs[dialogs.length-1].close();return true }
+  if (dialogs.length) {
+    const top=dialogs[dialogs.length-1]
+    if (!top.matches('.host-batch[aria-busy=true]')) top.close()
+    return true
+  }
   if (page==='settings' && preferences.back()) return true
   if (page==='terminal' && active?.term.closeSearch()) return true
   if (page!=='hosts') {go('hosts');return true}
@@ -250,7 +269,7 @@ function back() {
 
 window.termferryBack=back
 window.addEventListener('keydown',e=>{
-  if (e.isComposing || document.querySelector('dialog[open]')) return
+  if (e.isComposing || e.keyCode===229 || e.defaultPrevented || document.querySelector('dialog[open]')) return
   if (page==='terminal') return // let the remote shell own Esc and Ctrl shortcuts
   if (e.key==='Escape' && back()) e.preventDefault()
   if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase()==='k') {
@@ -267,11 +286,13 @@ load().then(()=>{
     if (changed) {
       const switched=cloud!==inCloud
       cloud=inCloud
+      const selecting=switched && page==='hosts' && library.selecting
       if (switched) library.reset()
       if (page==='hosts' && !switched) refresh()
       else if (page==='terminal' || (!switched && (page==='forwards' || page==='browser' || page==='files'))) refresh()
       else if (page==='keys' && !switched) refreshIdentities()
       else go(page)
+      if (selecting) library.reselect()
     }
     syncChanged()
     if (page==='settings') preferences.statusChanged()

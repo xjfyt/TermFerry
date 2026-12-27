@@ -125,9 +125,11 @@ const add=button('',Plus,()=>newSession(),'solo tab-new')
 const overview=button('',Layers,picker,'tab-picker')
 
 function fixedTab(tab:HTMLButtonElement,art:string,title:string,current:boolean) {
-  tab.replaceChildren(mask(art,'currentColor'),el('span','tab-label',title))
-  tab.title=title
-  tab.setAttribute('aria-label',title)
+  if (tab.title!==title) {
+    tab.replaceChildren(mask(art,'currentColor'),el('span','tab-label',title))
+    tab.title=title
+    tab.setAttribute('aria-label',title)
+  }
   if (current) tab.setAttribute('aria-current','page')
   else tab.removeAttribute('aria-current')
 }
@@ -136,8 +138,10 @@ function updateCount() {
   const open=sessions.length
   const recent=open?0:resumeIds().length
   const label=recent?t('上次打开','Previously open'):t('全部会话','All sessions')
+  const caption=label+' '+(open || recent)
+  if (overview.getAttribute('aria-label')===caption) return
   overview.title=label
-  overview.setAttribute('aria-label',label+' '+(open || recent))
+  overview.setAttribute('aria-label',caption)
   overview.replaceChildren(icon(Layers,18),el('span','',label),
     el('small',recent?'tab-count recover-count':'tab-count',String(open || recent)))
 }
@@ -179,11 +183,14 @@ export function refreshSessionTabs(onHosts:boolean,onFiles:boolean) {
   filesVisible=onFiles
   fixedTab(home,'connections',t('连接管理','Connections'),onHosts)
   fixedTab(sftp,'folder','SFTP',onFiles)
-  tabs.classList.toggle('has-tabs',sessions.length>0)
-  add.title=t('新建会话','New session')
-  add.setAttribute('aria-label',add.title)
-  if (sessions.length) add.replaceChildren(icon(Plus))
-  else add.replaceChildren(icon(Plus,18),el('span','',add.title))
+  const addLabel=t('新建会话','New session')
+  if (add.title!==addLabel || tabs.classList.contains('has-tabs')!==!!sessions.length) {
+    tabs.classList.toggle('has-tabs',!!sessions.length)
+    add.title=addLabel
+    add.setAttribute('aria-label',addLabel)
+    if (sessions.length) add.replaceChildren(icon(Plus))
+    else add.replaceChildren(icon(Plus,18),el('span','',addLabel))
+  }
   updateCount()
   renderPicker?.()
   const next=JSON.stringify([active?.id,onFiles,document.documentElement.lang,sessions.map(s=>[s.id,s.state,s.questions.waiting])])
@@ -221,6 +228,7 @@ export function refreshSessionTabs(onHosts:boolean,onFiles:boolean) {
     action.setAttribute('aria-label',action.title)
     action.append(marker(s,!!active && !onFiles),el('bdi','cut',name))
     if (selected) {
+      if (switching) item.classList.add('tab-enter')
       action.setAttribute('aria-current','page')
       action.setAttribute('aria-haspopup','dialog')
     }

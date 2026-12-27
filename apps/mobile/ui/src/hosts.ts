@@ -1,6 +1,6 @@
 import {
-  ArrowDownAZ, ArrowUpAZ, Check, ChevronDown, ChevronRight, Clock, Copy, FileUp, FolderOpen, Globe,
-  FolderPlus, KeyRound, LayoutGrid, List, LockKeyhole, ArrowRightLeft, Pencil, Plus, Search, Server, SquareTerminal, Tags, Terminal, X,
+  ArrowDownAZ, ArrowUpAZ, ArrowRightLeft, Check, ChevronDown, ChevronRight, Clock, Copy, FileUp, FolderOpen, Globe,
+  FolderPlus, KeyRound, LayoutGrid, List, LockKeyhole, ListChecks, Pencil, Plus, Search, Server, SquareTerminal, Tags, Terminal, X,
 } from 'lucide'
 import { badge } from '../../../console/src/artwork'
 import { openConfig } from './config'
@@ -11,6 +11,8 @@ import { exportable, formatConfig } from './ssh-config'
 import { account, edit, hostView, inCloud, prefs, setHostView, type ReadOnlyHost } from './store'
 import { readOnlyReason, showReadOnly, syncButton } from './sync'
 import { button, el, field, icon, sheet, t, toast } from './ui'
+import { HostSelection } from './host-selection'
+import { enterPage } from './motion'
 import './hosts.css'
 
 type Group={id:string;label:string}
@@ -113,6 +115,7 @@ function art(first:boolean) {
 }
 
 export class HostDirectory {
+  private selection=new HostSelection(h=>this.editor(h),()=>this.render(),()=>{this.selected=undefined})
   private group?:Group
   private tag?:string
   private selected?:string
@@ -144,6 +147,7 @@ export class HostDirectory {
   }
 
   focus() {
+    this.selection.clear()
     this.search.focus()
     this.search.select()
   }
@@ -152,9 +156,17 @@ export class HostDirectory {
     return new Set([...groups().groups.values()].map(g=>g.label))
   }
 
+  get selecting() {return this.selection.active}
+
+  reselect() {
+    this.selection.select()
+    toast(t('资料库已切换，请重新选择主机。','Library switched. Select hosts again.'))
+  }
+
   private position={main:0,list:0}
 
   leave() {
+    this.selection.clear()
     if (!this.list.isConnected) return
     this.position={main:this.list.parentElement?.scrollTop ?? 0,list:this.list.scrollTop}
   }
@@ -167,6 +179,7 @@ export class HostDirectory {
   }
 
   reset(host?:Host) {
+    this.selection.clear()
     this.position={main:0,list:0}
     const index=groups()
     this.group=host?index.groups.get(index.members.get(host.id) ?? ''):undefined
@@ -180,14 +193,18 @@ export class HostDirectory {
     this.search.blur()
     this.group=folder
     this.render(true)
+    enterPage(this.list)
   }
 
   back() {
+    if (this.selection.active) { this.selection.clear(true);return true }
+    const folder=this.group && !this.selected && !this.query
     if (this.selected) this.selected=undefined
     else if (this.query) this.query=this.search.value=''
     else if (this.tag || this.group) this.reset()
     else return false
     this.render(true)
+    if (folder) enterPage(this.list,true)
     return true
   }
 
@@ -197,7 +214,7 @@ export class HostDirectory {
     search.enterKeyHint='go'
     search.oninput=()=>{this.query=search.value;this.selected=undefined;this.render(true)}
     search.onkeydown=e=>{
-      if (e.isComposing || !this.rows.length) return
+      if (this.selection.active || e.isComposing || !this.rows.length) return
       const idx=this.rows.findIndex(h=>h.id===this.selected)
       if (e.key==='F2' && idx>=0) {
         e.preventDefault()
@@ -218,6 +235,7 @@ export class HostDirectory {
     form.append(this.launch)
     form.onsubmit=e=>{
       e.preventDefault()
+      if (this.selection.active) return
       const input=this.query.trim()
       const selected=this.rows.find(h=>h.id===this.selected)
       if (selected) return 'summary' in selected?showReadOnly(selected.summary):connect(selected)
@@ -246,7 +264,7 @@ export class HostDirectory {
       toast(t('请输入主机名或 user@host:port','Enter a hostname or user@host:port'))
     }
     this.list.scrollTop=0
-    main.replaceChildren(el('header','host-heading',form,syncButton(true)),this.tools,this.list)
+    main.replaceChildren(el('header','host-heading',form,syncButton(true)),this.tools,this.selection.bar,this.list)
   }
 
   private create=()=>this.editor(undefined,this.group?.label)
@@ -327,7 +345,11 @@ export class HostDirectory {
     const create=button(add,Plus,this.create,'new-host')
     create.lastChild?.replaceWith(el('span','',add))
     create.setAttribute('aria-label',add)
-    const popup=()=>options(more,[[Plus,add,this.create],[FolderPlus,group,this.newGroup],[FileUp,importLabel,this.import]])
+    const popup=()=>{
+      const items:Option[]=[[Plus,add,this.create],[FolderPlus,group,this.newGroup],[FileUp,importLabel,this.import]]
+      if (this.selection.available) items.push([ListChecks,t('选择主机','Select hosts'),()=>this.selection.select()])
+      options(more,items)
+    }
     const sortMenu=()=>options(sortBy,[
       [ArrowDownAZ,t('名称升序','Name · A to Z'),()=>this.view(list,'asc'),sort==='asc'],
       [ArrowUpAZ,t('名称降序','Name · Z to A'),()=>this.view(list,'desc'),sort==='desc'],
@@ -383,8 +405,8 @@ export class HostDirectory {
       card.classList.toggle('selected',h.id===this.selected)
       return card
     }
-    let held=false
-    const start=button('',null,()=>{if (!held) connect(h)},'host-link')
+    const start=el('button','host-link')
+    start.type='button'
     const symbol=badge(metadata(h)?.osIcon)
     if (live) symbol.append(el('span','dot live'))
     const detail=[h.port!==22?(h.username || 'ssh')+' · '+h.port:'ssh'+(h.username?', '+h.username:'')]
@@ -395,7 +417,7 @@ export class HostDirectory {
     if (this.query.trim() && h.group) detail.push(h.group)
     const text=labels(name,detail.join(' · '))
     if (h.jumpId) text.lastElementChild?.classList.add('route-hint')
-    start.append(text)
+    start.append(symbol,text)
     const status=live?t('已连接','Connected'):''
     const linked=inCloud && account?.identities?.[h.id]
     const login=linked==='key'?t('同步私钥','Synced key'):linked==='password'?t('同步密码','Synced password'):''
@@ -414,55 +436,11 @@ export class HostDirectory {
     }
     start.title=address(h)
     start.setAttribute('aria-label',[name,address(h),status,login,detail.join(' · ')].filter(Boolean).join(' · '))
-    start.setAttribute('aria-keyshortcuts','F2 Shift+F10')
-    const actions=button(t('更多操作','More actions')+' '+name,null,()=>{
-      if (!held) this.actions(h)
-    },'solo host-actions')
-    actions.setAttribute('aria-haspopup','dialog')
-    actions.append(symbol)
-    const card=el('article','host-card',actions,start)
+    start.setAttribute('aria-keyshortcuts','F2 Shift+F10 Shift+Space')
+    start.setAttribute('aria-description',t('点图标或长按选择主机','Tap the icon or hold to select'))
+    const card=el('article','host-card',start)
     card.classList.toggle('selected',h.id===this.selected)
-    // WKWebView does not consistently emit contextmenu for plain buttons.
-    // Cancel a hold on movement and swallow the tap following a long press.
-    let timer:number|undefined
-    const stop=()=>clearTimeout(timer)
-    card.onpointerdown=e=>{
-      held=false
-      stop()
-      if (!e.isPrimary || e.pointerType==='mouse') return
-      card.onpointermove=move=>{
-        if (Math.hypot(move.clientX-e.clientX,move.clientY-e.clientY)>10) stop()
-      }
-      timer=window.setTimeout(()=>{
-        if (card.isConnected && !document.querySelector('dialog[open]')) {
-          held=true
-          this.actions(h)
-        }
-      },550)
-    }
-    card.onpointerup=card.onpointercancel=stop
-    // Once a sheet opens the compatibility click is hit-tested again. It
-    // could otherwise land on Connect or SFTP under the user's fingertip.
-    card.addEventListener('touchend',e=>{
-      if (held && e.cancelable) e.preventDefault()
-    },{passive:false})
-    card.onkeydown=e=>{
-      held=false
-      if (e.isComposing || e.repeat) return
-      if (e.key==='F2') {
-        e.preventDefault()
-        return this.editor(h)
-      }
-      if (e.key==='ContextMenu' || (e.key==='F10' && e.shiftKey)) {
-        e.preventDefault()
-        this.actions(h)
-      }
-    }
-    card.oncontextmenu=e=>{
-      e.preventDefault()
-      stop()
-      if (!document.querySelector('dialog[open]')) {held=true;this.actions(h)}
-    }
+    this.selection.bind(card,start,[h],()=>connect(h),()=>this.actions(h))
     return card
   }
 
@@ -492,6 +470,10 @@ export class HostDirectory {
       if (search) return matchHost(h,search) || tags(h).some(tag=>tag.toLowerCase().includes(search))
       return filtered || members.get(h.id)===this.group?.id
     }).sort((a,b)=>(sort==='recent'?rank(a)-rank(b):0) || compare(title(a),title(b)))
+    // In a folder or a search, Select all applies only to those results.
+    // At the root every editable host is represented, including group tiles.
+    const scope=!this.group && !search && !filtered?prefs.hosts:rows.filter((h):h is Host=>!('summary' in h))
+    this.selection.resetRows(scope)
     const selected=rows.find(h=>h.id===this.selected)
     if (!selected) this.selected=undefined
     this.launch.disabled=!search && !this.selected
@@ -503,7 +485,7 @@ export class HostDirectory {
     this.launch.setAttribute('aria-label',this.launch.title)
     this.toolbar()
     const content=document.createDocumentFragment()
-    const reset=()=>{this.reset();this.search.value='';this.render(true)}
+    const reset=()=>{this.reset();this.search.value='';this.render(true);enterPage(this.list,true)}
     if (this.group && !search) content.append(el('div','row host-path',
       button(t('全部主机','All hosts'),Server,reset,'host-home'),icon(ChevronRight,16),el('bdi','cut',this.group.label)))
     if (filtered) content.append(button(filtered,X,reset,'host-clear'))
@@ -517,13 +499,22 @@ export class HostDirectory {
     const live=new Set(liveSessions().map(s=>s.host.id))
     if (folders.length) {
       const grid=section(t('分组','Groups'),folders.length)
+      const contained=new Map<string,Host[]>()
+      for (const host of scope) {
+        const id=members.get(host.id)
+        if (id) {
+          if (!contained.has(id)) contained.set(id,[])
+          contained.get(id)!.push(host)
+        }
+      }
       const connected=new Map<string,number>()
       for (const id of live) {
         const group=members.get(id)
         if (group) connected.set(group,(connected.get(group) ?? 0)+1)
       }
       for (const folder of folders) {
-        const open=button('',null,()=>this.openGroup(folder),'group-link')
+        const open=el('button','group-link')
+        open.type='button'
         const symbol=badge('group')
         const count=connected.get(folder.id)
         let detail=String(folder.count)+t(' 台主机',folder.count===1?' host':' hosts')
@@ -532,7 +523,9 @@ export class HostDirectory {
           detail+=' · '+t('已连接 '+count+' 台',count+' connected')
         }
         open.append(symbol,labels(folder.label,detail),icon(ChevronRight,16))
-        grid.append(el('article','group-card',open))
+        const card=el('article','group-card',open)
+        this.selection.bind(card,open,contained.get(folder.id) ?? [],()=>this.openGroup(folder))
+        grid.append(card)
       }
     }
     if (rows.length) {
@@ -555,6 +548,7 @@ export class HostDirectory {
     }
     this.list.classList.toggle('list',list)
     this.list.replaceChildren(content)
+    this.selection.paint()
     if (resetScroll) {
       this.list.scrollTop=0
       this.align()

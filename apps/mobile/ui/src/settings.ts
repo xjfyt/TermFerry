@@ -6,6 +6,7 @@ import {
 import { configAction } from './config'
 import { forget } from './credentials'
 import { endpoint, pinKey } from './model'
+import { enterPage } from './motion'
 import { describePin } from './routes'
 import { sessions } from './sessions'
 import {
@@ -427,6 +428,15 @@ export class SettingsPage {
         if (editing && !document.querySelector('dialog[open]')) search.focus({preventScroll:true})
       }
       panel.scrollTop=scroll
+    }
+    if (same && previous) {
+      // Preserve stillness while editing a preference, opening the keyboard
+      // or receiving fresh sync status for the panel already on screen.
+      const narrow=matchMedia('(max-width:719px)').matches
+      if (narrow && previous.hasAttribute('data-open')!==!!this.page) {
+        if (this.page) enterPage(detail)
+        else enterPage(nav,true)
+      } else if (previous.dataset.section!==active) enterPage(detail)
     }
   }
 

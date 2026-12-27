@@ -71,9 +71,11 @@ export function toast(message:string) {
   clearTimeout(toastTimer)
   document.querySelector('.toast')?.remove()
   const notice=el('div','toast',message)
+  const lifetime=3500
+  notice.style.setProperty('--lifetime',lifetime+'ms')
   notice.role='alert'
   const dialogs=document.querySelectorAll('dialog[open]')
   const parent=dialogs.item(dialogs.length-1) ?? document.body
   parent.append(notice)
-  toastTimer=window.setTimeout(()=>notice.remove(),3500)
+  toastTimer=window.setTimeout(()=>notice.remove(),lifetime)
 }

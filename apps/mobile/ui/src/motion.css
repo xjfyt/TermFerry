@@ -1,0 +1,43 @@
+.toast{pointer-events:none}
+@media(prefers-reduced-motion:no-preference){
+  :root{--ease-out:cubic-bezier(.2,.75,.2,1)}
+
+  /* Keep touch rectangles fixed, particularly the 44px buttons in short windows. */
+  :is(.nav,.term-head,.host-tools,.settings,.tool-grid,dialog) button{
+    transition:opacity 110ms ease-out
+  }
+  .nav button{transition:background-color 155ms ease-out,color 130ms ease-out,opacity 110ms ease-out}
+  :is(.nav,.term-head,.host-tools,.settings,.tool-grid,dialog) button:active{
+    transition-duration:35ms
+  }
+  .nav button[aria-current] svg{animation:nav-icon 180ms var(--ease-out)}
+  @keyframes nav-icon{from{transform:scale(.86)}}
+  .prefs-switch::before{transition:background-color 150ms ease-out}
+  .prefs-switch::after{transition:transform 160ms var(--ease-out)}
+  .settings .prefs-switch[aria-checked=true]::after{left:3px;transform:translateX(18px)}
+
+  /* Play the accent on a new selection, never on a status-only repaint. */
+  .term-head .tab-fixed[aria-current],.tf-tabs .tab-item.current{position:relative;box-shadow:none}
+  .term-head .tab-fixed[aria-current]::after,.tf-tabs .tab-item.current::after{
+    content:"";position:absolute;inset:auto 5px 0;pointer-events:none;
+    height:2px;border-radius:2px;background:var(--highlight)
+  }
+  .term-head .tab-fixed[aria-current]::after,.tf-tabs .tab-item.tab-enter::after{
+    animation:tab-indicator 175ms var(--ease-out)
+  }
+  @keyframes tab-indicator{from{transform:scaleX(.26);opacity:.4}}
+
+  /* A closing dialog must yield focus immediately to the next prompt.
+     SFTP is an inline workspace and never slides over the terminal. */
+  /* One keyframe name prevents replay when a pane crosses the phone breakpoint. */
+  body>dialog[open]{--shift:6px;animation:panel-in 175ms var(--ease-out)}
+  body>dialog[open]::backdrop{animation:shade-in 135ms ease-out}
+  @keyframes shade-in{from{opacity:0}}
+  @keyframes panel-in{from{opacity:.44;transform:translateY(var(--shift))}}
+  @media(max-width:599px){
+    body>dialog[open]:not(.alert):not(.tf-term-dialog){--shift:min(26px,7vh)}
+  }
+  .toast{animation:notice-in 170ms var(--ease-out),notice-out 160ms ease-in calc(var(--lifetime) - 160ms)}
+  @keyframes notice-in{from{opacity:0;transform:translate(-50%,-6px)}}
+  @keyframes notice-out{to{opacity:0}}
+}
