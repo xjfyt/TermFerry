@@ -210,8 +210,9 @@ try {
     assert.equal((await read()).data.pins['desk.example:22'],(await read()).fingerprint)
     await tap('.auth .primary')
     await visible('.term-head .live')
-    const [{id,rows,cols,...connection}]=await actions('connect')
+    const [{id,rows,cols,generation:version,...connection}]=await actions('connect')
     assert(id && rows>0 && cols>0)
+    assert(Number.isSafeInteger(version))
     assert.deepEqual(connection,{op:'sync',action:'connect',hostId:'1'.repeat(32),host:'desk.example',
       username:'demo',port:22,fingerprint:(await read()).fingerprint})
     await tap('.term-head .red')

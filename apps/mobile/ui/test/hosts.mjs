@@ -21,8 +21,9 @@ function installBridge(cloud) {
     local:cloud?{...profile,hosts:[],resume:[],accountView:true}:profile,
     account:{busy:false,loggedIn:true,approved:true,managed:true,server:'https://sync.example',
       name:'Tablet',deviceId:id(200),generation:1,data:profile,groups,hostMeta,
-      identities:{},lastSync:1730000000,pending:0,conflicts:0,skipped:0},
-    probes:[],events:[],saves:0,
+      identities:{[hosts[0].id]:'key',[hosts[5].id]:'password'},accountPins:{'node-5.example:22':'SHA256:'+'A'.repeat(43)},
+      lastSync:1730000000,pending:0,conflicts:0,skipped:0},
+    probes:[],events:[],connections:0,saves:0,
   }
   const request=json=>{
     const m=JSON.parse(json)
@@ -32,6 +33,11 @@ function installBridge(cloud) {
     if (m.op==='save') state.local=JSON.parse(m.value)
     if (m.op==='sync') {
       const a=state.account
+      if (m.action==='connect') {
+        state.connections++
+        state.events.push({id:m.id,type:'ready'})
+        return reply()
+      }
       if (m.action==='save') {
         if (m.generation!==a.generation) return reply({ok:false,error:'stale'})
         a.data=m.data
@@ -102,11 +108,16 @@ try {
     assert(masks.every(mask=>mask.startsWith('url(') && !mask.includes('undefined')))
     assert.equal(new Set(masks).size,cloud?2:1)
     const columns=()=>hosts.evaluateAll(links=>new Set(links.map(el=>el.getBoundingClientRect().left)).size)
-    assert(await columns()>=3)
+    assert.equal(await columns(),4)
     await tap('.host-layout')
     await visible('.listing.list')
     assert.equal(await columns(),1)
     assert.match(await alpha.innerText(),/node-0\.example/)
+    if (cloud) assert.equal(await alpha.locator('.host-status').innerText(),'同步私钥')
+    await resize(320,568)
+    assert(await alpha.locator('.compact-address').isVisible())
+    assert.equal(await alpha.locator('.compact-address').textContent(),'demo@node-0.example:2222')
+    await resize(1363,876)
     await choose('.host-sort',t('名称降序','Name · Z to A'))
     assert.match(await hosts.first().innerText(),/Delta/)
     await choose('.host-sort',t('最近连接','Recently connected'))
@@ -115,8 +126,9 @@ try {
     assert.deepEqual(saved.hostView,{list:true,sort:'recent'})
     if (cloud) assert.deepEqual(saved.hosts,[])
     await tap('.host-layout')
-    for (const [w,h] of [[1363,876],[1024,768],[840,480],[664,610],[600,260],[412,672],[320,568],[320,240]]) {
+    for (const [w,h,n] of [[1363,876,4],[1024,768,3],[840,480,2],[664,610,2],[600,260,2],[412,672,1],[320,568,1],[320,240,1]]) {
       await resize(w,h)
+      assert.equal(await columns(),n,locale+' grid width '+w)
     }
     assert.equal(await columns(),1)
     await groups.filter({hasText:'Zone 0'}).tap()
@@ -126,6 +138,8 @@ try {
     await search('node-13.example')
     assert.equal(await hosts.count(),1)
     assert.match(await hosts.first().innerText(),/Node 13/)
+    assert.match(await hosts.first().innerText(),/Zone 1/)
+    assert.equal(await page.locator('.host-home').count(),0)
     await resize(1363,876)
     assert.equal(await page.inputValue('.quick input'),'node-13.example')
     await search('')
@@ -154,8 +168,12 @@ try {
       await tap('.sync-run')
       await visible('.sync-numbers')
       await back()
-      await groups.filter({hasText:'Empty'}).tap()
+      await search('Empty')
+      await page.keyboard.press('Enter')
+      await visible('.host-home')
+      await visible('.welcome .primary')
       assert.equal(await hosts.count(),0)
+      assert.deepEqual(await page.evaluate(()=>window.fixture.probes),[])
       await tap('.host-home')
     } else {
       await tap('.new-group')
@@ -178,6 +196,22 @@ try {
     await search('')
     await alpha.dispatchEvent('contextmenu')
     await visible('.host-options .host-option:has-text("SFTP")')
+    await back()
+    const prompt=t('选择登录方式','Choose sign-in method')
+    await alpha.locator('.host-link').press('Shift+F10')
+    await visible('.host-options[open] .host-option:has-text("'+prompt+'")')
+    await back()
+    // A touch hold may also generate a platform contextmenu and trailing tap.
+    // Keep just one sheet open and never launch an automatic login.
+    const touch=await page.context().newCDPSession(page)
+    const bounds=await alpha.locator('.host-link').boundingBox()
+    const point={x:bounds.x+bounds.width/2,y:bounds.y+bounds.height/2}
+    await touch.send('Input.dispatchTouchEvent',{type:'touchStart',touchPoints:[point]})
+    await visible('.host-options[open] .host-option:has-text("'+prompt+'")')
+    await touch.send('Input.dispatchTouchEvent',{type:'touchEnd',touchPoints:[]})
+    await touch.detach()
+    assert.equal(await page.locator('.host-options[open]').count(),1)
+    assert.deepEqual(await page.evaluate(()=>window.fixture.probes),[])
     await back()
     await alpha.locator('.star').tap()
     await alpha.locator('.star[aria-pressed=true]').waitFor()
@@ -243,6 +277,21 @@ try {
       await search('guest@legacy.example')
       await tap('.quick button')
       await unavailable()
+
+      // Returning to a connected group member must reuse the live terminal.
+      await search('node-5.example')
+      await hosts.first().tap()
+      await visible('.term-head .live')
+      await back()
+      await back()
+      await tap('.nav button:first-of-type')
+      await zone.locator('.dot.live').waitFor()
+      await zone.tap()
+      const linked=page.locator('.host-link:has(.dot.live)')
+      await linked.dispatchEvent('contextmenu')
+      await tap('.host-options[open] .host-option:has-text("返回已连接的会话")')
+      await visible('.term-head .live')
+      assert.equal(await page.evaluate(()=>window.fixture.connections),1)
     }
     assert.deepEqual(errors,[])
     await page.close()

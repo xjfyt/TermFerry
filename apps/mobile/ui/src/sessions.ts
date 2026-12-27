@@ -1,7 +1,8 @@
 import { ArrowLeft, Braces, CircleStop, Ellipsis, History, Search, FolderOpen, Network, PanelLeftClose, PanelLeftOpen, ShieldCheck, RotateCw, X, ZoomIn, ZoomOut } from 'lucide'
 import { chunks, decode, identifier, request, type Frame } from './bridge'
 import { type Host, endpoint, pinKey } from './model'
-import { edit, inCloud, prefs } from './store'
+import { account, changePin, connectAccount, edit, inCloud, prefs, trustedKey } from './store'
+import { sessionTabs } from './session-tabs'
 import { button, confirmAction, el, icon, sheet, t, toast, zh } from './ui'
 import { type Login, promptLogin, saveAfterLogin, sameLogin } from './credentials'
 import { Questions } from './challenge'
@@ -130,7 +131,7 @@ function toolbar(s:Session) {
   header.classList.toggle('forwarding',s.tunnels.count>0)
   header.replaceChildren(
     button(t('全部会话','All sessions'),ArrowLeft,()=>navigate('sessions'),'solo back'),toggle,
-    el('span','dot '+s.state),el('strong','cut',s.title), el('span','remote cut',s.destination),
+    sessionTabs(s,()=>navigate('hosts')),
     find,...(s.history?[history()]:[]),files,snippets(),forwards(),
     button(t('缩小','Zoom out'),ZoomOut,()=>zoom(-1),'solo zoom'),
     button(t('放大','Zoom in'),ZoomIn,()=>zoom(1),'solo zoom'),
@@ -148,6 +149,7 @@ function reason(code:string) {
     case 'auth': return t('登录失败，请检查用户名和认证信息','Login failed. Check your username and credentials.')
     case 'key': return t('无法解锁私钥，请检查格式和口令','Check your private key format and passphrase.')
     case 'changed': return t('主机指纹已变化，已阻止连接。请先独立核实，再到设置中管理指纹。','Host key changed. Connection blocked. Verify independently before managing keys in Settings.')
+    case 'conflict': return t('已保存的指纹有冲突。请先在「设置 → 已信任的主机」核对指纹。','Conflicting host keys. Review Trusted hosts in Settings before connecting.')
     case 'timeout': return t('连接超时','Connection timed out')
     case 'busy': return t('会话或输入过多，请稍后重试','Session or input limit reached. Try again later.')
     default: return t('无法连接，请检查网络、地址和端口','Connection failed. Check the network, address and port.')
@@ -241,6 +243,7 @@ export class Session {
   state:'opening'|'live'|'closed'='opening'
   font=prefs.font
   interrupted=false
+  private needsPrompt=false
   private saveCredential?: ()=>Promise<void>
 
   constructor(host:Host, readonly fingerprint:string, login:Login, readonly via?:string,
@@ -266,7 +269,7 @@ export class Session {
     toolbar(this)
     stage.append(this.panel)
     this.term=new MobileTerminal(this.panel,bytes=>this.send(bytes),
-      (cols,rows)=>this.resize(cols,rows),zh,this.font)
+      (cols,rows)=>this.resize(cols,rows),zh,this.font,px=>{this.font=px})
     sessions.push(this)
     choose(this)
     void this.start(fingerprint,login)
@@ -280,12 +283,14 @@ export class Session {
     this.term.fitNow()
     const op=login.mode==='saved'?'connectSaved':login.mode==='identity'?'connectIdentity':login.mode==='cloud'?'sync':'connect'
     const auth=login.mode==='saved'?{slot:this.host.id}:login.mode==='interactive'?{interactive:true}:
-      login.mode==='identity'?{keyId:login.keyId}:login.mode==='cloud'?{action:'connect',hostId:login.hostId}:login.secret
+      login.mode==='identity'?{keyId:login.keyId}:login.mode==='cloud'?{hostId:login.hostId,identityId:login.identityId}:login.secret
     if (this.host.jumpId && !this.via) return this.finish('route')
-    void request(op,{id:this.id,host,port,username,via:this.via,
-      fingerprint,...auth,...this.term.size()}).then(poll).catch(error=>{
+    const fields={id:this.id,host,port,username,via:this.via,fingerprint,...auth,...this.term.size()}
+    const sent=login.mode==='cloud'?connectAccount(fields,login.generation,
+      ()=>this.state==='opening' && this.current() && trustedKey(pinKey(this.host))===fingerprint):request(op,fields)
+    void sent.then(poll).catch(error=>{
         if (this.state!=='opening') return
-        this.finish(error.message==='route'?'route':error.message==='busy'?'busy':op==='connect'?'network':'vault')
+      this.finish(['route','busy','stale'].includes(error.message)?error.message:op==='connect'?'network':'vault')
       })
   }
 
@@ -341,6 +346,7 @@ export class Session {
     this.afterConnect=undefined
     this.saveCredential=undefined
     this.state='closed'
+    this.needsPrompt=['auth','key','vault','changed'].includes(code)
     this.term.readOnly()
     this.status.hidden=false
     const message=wasLive && (code==='network' || code==='timeout')?
@@ -353,7 +359,7 @@ export class Session {
   }
 
   retry() {
-    if (this.state==='closed') return connect(this.host,this)
+    if (this.state==='closed') return connect(this.host,this,false,this.needsPrompt)
     if (!this.current()) return changed()
     if (this.hasDependents()) return
     confirmAction(t('断开并重新登录？','Disconnect and sign in again?'),this.destination+' · '+
@@ -430,14 +436,14 @@ function limit() {
   toast(t('最多打开 8 个会话，请先关闭不需要的会话。','Close a session before opening another. The limit is eight.'))
 }
 
-export function connect(host:Host, previous=closedTab(host),openFiles=false) {
+export function connect(host:Host, previous=closedTab(host),openFiles=false,forcePrompt=false) {
   if (pendingProbe) return
   if (previous && !previous.current()) return changed()
   const current=stillCurrent(host)
   const jump=jumpFor(host)
   if (host.jumpId && !jump) return toast(reason('route'))
   const via=jump && sessions.find(s=>s.state==='live' && s.current() && sameLogin(s.host,jump) &&
-    prefs.pins[pinKey(jump)]===s.fingerprint)
+    trustedKey(pinKey(jump))===s.fingerprint)
   const priorJump=jump && !via?closedTab(jump):undefined
   const required=(previous?0:1)+(jump && !via && !priorJump?1:0)
   if (sessions.length+required>8) return limit()
@@ -447,13 +453,13 @@ export function connect(host:Host, previous=closedTab(host),openFiles=false) {
     if (!current()) return changed()
     // Only this just-authenticated session can supply a missing jump user.
     if (sameLogin(session.host,jump.username?jump:{...jump,username:session.host.username}))
-      begin(host,previous,session,destination)
+      begin(host,previous,session,destination,forcePrompt)
     else toast(t('跳板机用户名已更改，请重新选择目标。','Jump username changed. Select the target again.'))
   }):changed())
-  begin(host,previous,via,destination)
+  begin(host,previous,via,destination,forcePrompt)
 }
 
-function begin(host:Host,previous?:Session,via?:Session,afterConnect?:(s:Session)=>void) {
+function begin(host:Host,previous?:Session,via?:Session,afterConnect?:(s:Session)=>void,forcePrompt=false) {
   if (pendingProbe) return
   const current=stillCurrent(host)
   if (host.jumpId && (via?.state!=='live' || via.host.id!==host.jumpId)) return toast(reason('route'))
@@ -475,12 +481,32 @@ function begin(host:Host,previous?:Session,via?:Session,afterConnect?:(s:Session
   const failed=(code:string)=>{
     body.replaceChildren(el('bdi','endpoint',addr),el('p','red',reason(code)))
     foot.replaceChildren(cancel)
-    if (code!=='changed') foot.append(button(t('重试','Retry'),RotateCw,()=>{
+    if (code!=='changed' && code!=='conflict') foot.append(button(t('重试','Retry'),RotateCw,()=>{
       close()
       if (stale()) return changed()
-      if (afterConnect) begin(host,previous,via,afterConnect)
-      else connect(host,previous)
+      if (afterConnect) begin(host,previous,via,afterConnect,forcePrompt)
+      else connect(host,previous,false,forcePrompt)
     },'primary'))
+  }
+  function launch(target:Host,fp:string,choice:Login) {
+    if (stale()) return changed()
+    if (via && via.state!=='live') return toast(reason('route'))
+    // Never carry terminal state across accounts, different keys or routes.
+    const reuse=previous && sessions.includes(previous) && previous.state==='closed' &&
+      sameLogin(previous.host,target) && previous.fingerprint===fp && previous.jumpKey===via?.fingerprint
+    if (!reuse && sessions.length>=8) return limit()
+    const history=reuse?previous.term.history(previous.history):''
+    if (reuse) previous.remove(true)
+    new Session(target,fp,choice,via?.id,afterConnect,history)
+  }
+  if (inCloud && account?.pinConflicts?.includes(key)) return failed('conflict')
+  // A tap on a saved, linked account host is the login gesture. The SSH
+  // handshake still checks the exact pinned key before any credential use.
+  const known=inCloud && account?.accountPins?.[key]
+  if (!forcePrompt && known && !via && host.username && account?.identities?.[host.id] &&
+      prefs.hosts.some(row=>sameLogin(row,host))) {
+    close()
+    return launch(host,known,{mode:'cloud',hostId:host.id,generation:account.generation})
   }
   const done=(frame:Frame)=>{
     if (pendingProbe?.id!==id) return
@@ -489,30 +515,23 @@ function begin(host:Host,previous?:Session,via?:Session,afterConnect?:(s:Session
     if (stale()) {close();return changed()}
     if (frame.type!=='fingerprint') return failed(frame.type==='closed'?frame.reason:'network')
     const fp=frame.fingerprint
-    const pin=prefs.pins[key]
+    if (inCloud && account?.pinConflicts?.includes(key)) return failed('conflict')
+    const pin=trustedKey(key)
     if (pin && pin!==fp) return failed('changed')
-    const login=()=>void promptLogin({dialog,body,foot,cancel,host,route:addr,fingerprint:fp,start:(target,choice)=>{
-      if (stale()) return changed()
-      if (via && via.state!=='live') return toast(reason('route'))
-      // Never carry terminal state across accounts, different keys or routes.
-      const reuse=previous && sessions.includes(previous) && previous.state==='closed' &&
-        sameLogin(previous.host,target) && previous.fingerprint===fp && previous.jumpKey===via?.fingerprint
-      if (!reuse && sessions.length>=8) return limit()
-      const history=reuse?previous.term.history(previous.history):''
-      if (reuse) previous.remove(true)
-      new Session(target,fp,choice,via?.id,afterConnect,history)
-    }})
+    const login=()=>void promptLogin({dialog,body,foot,cancel,host,route:addr,fingerprint:fp,
+      start:(target,choice)=>launch(target,fp,choice)})
     if (pin) return login()
     body.replaceChildren(el('bdi','endpoint',addr),el('h3','row',icon(ShieldCheck),t('首次连接，核对指纹','Verify this host key')),
       el('code','fingerprint',fp),el('p','muted',t('请通过可信渠道核对指纹。无法确认时请取消连接。','Verify the fingerprint through a trusted source. Cancel if unsure.')))
-    const remember=button(t('信任并保存','Trust and save'),null,async()=>{
+    const shared=inCloud && !via && !!account?.accountPins
+    const remember=button(shared?t('信任并同步','Trust & sync'):t('信任并保存','Trust and save'),null,async()=>{
       if (stale()) {close();return changed()}
       remember.disabled=true
       once.disabled=true
-      const saved=await edit(p=>{ p.pins[key]=fp })
+      const saved=shared?await changePin('trust',host.host,host.port,fp):await edit(p=>{ p.pins[key]=fp })
       remember.disabled=false
       once.disabled=false
-      if (saved) login()
+      if (saved && dialog.open && !stale() && trustedKey(key)===fp) login()
     },'primary')
     const once=button(t('仅本次','Trust once'),null,login,'subtle')
     foot.replaceChildren(cancel,once,remember)

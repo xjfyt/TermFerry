@@ -1,12 +1,12 @@
 import {
   ArrowDownAZ, ArrowUpAZ, Check, ChevronDown, ChevronRight, Clock, Copy, Ellipsis, FileUp, FolderOpen,
-  FolderPlus, LayoutGrid, List, LockKeyhole, Pencil, Plus, Search, Server, SquareTerminal, Star, Tags, Terminal, X,
+  FolderPlus, KeyRound, LayoutGrid, List, LockKeyhole, Pencil, Plus, Search, Server, SquareTerminal, Star, Tags, Terminal, X,
 } from 'lucide'
 import { badge } from '../../../console/src/artwork'
 import { openConfig } from './config'
 import { type Host, endpoint, matchHost, parseTarget } from './model'
 import { jumpFor } from './routes'
-import { connect, sessions } from './sessions'
+import { choose, connect, sessions } from './sessions'
 import { exportable, formatConfig } from './ssh-config'
 import { account, edit, hostView, inCloud, prefs, setHostView, type ReadOnlyHost } from './store'
 import { readOnlyReason, showReadOnly, syncButton } from './sync'
@@ -23,6 +23,7 @@ const title=(h:Entry)=>'summary' in h?h.summary.label || h.summary.host || t('�
 const address=(h:Host)=>(h.username?h.username+'@':'')+endpoint(h)
 const metadata=(h:Host)=>inCloud?account?.hostMeta?.[h.id]:undefined
 const tags=(h:Host)=>metadata(h)?.tags ?? []
+const liveSessions=()=>sessions.filter(s=>s.state==='live' && s.current())
 
 // Rust compares valid UTF-8 lexically. Compare Unicode scalar values so the
 // order of Chinese labels and supplementary characters matches on every OS.
@@ -67,8 +68,9 @@ function groups() {
   return {groups,members,summaries}
 }
 
-function options(name:string,choices:Option[]) {
+function options(name:string,choices:Option[],subtitle?:string) {
   const {body,close}=sheet(name,'host-options')
+  if (subtitle) body.append(el('bdi','host-option-address',subtitle))
   for (const [glyph,label,run,active] of choices) {
     const action=button('',glyph,()=>{close();run()},'host-option')
     action.append(el('bdi','cut',label))
@@ -114,6 +116,7 @@ export class HostDirectory {
   private favorites=false
   private selected?:string
   private rows:Entry[]=[]
+  private matchingGroups:Group[]=[]
   private list=el('div','listing')
   private tools=el('div','host-tools')
   private search!:HTMLInputElement
@@ -156,6 +159,14 @@ export class HostDirectory {
     this.query=''
   }
 
+  private openGroup(folder:Group) {
+    this.reset()
+    this.search.value=''
+    this.search.blur()
+    this.group=folder
+    this.render(true)
+  }
+
   back() {
     if (this.selected) this.selected=undefined
     else if (this.query) this.query=this.search.value=''
@@ -196,6 +207,10 @@ export class HostDirectory {
       const selected=this.rows.find(h=>h.id===this.selected)
       if (selected) return 'summary' in selected?showReadOnly(selected.summary):connect(selected)
       if (!input) return
+      // A group label can look like a DNS name, even for an empty folder.
+      // Never send a group's name to the resolver when navigating by search.
+      if (this.matchingGroups.length===1) return this.openGroup(this.matchingGroups[0])
+      if (this.matchingGroups.length>1) return toast(t('请选择要打开的分组','Select a group to open'))
       // Never reinterpret a matching read-only label as a network address,
       // even when a desktop label happens to contain an account and '@'.
       if (this.rows.some(h=>'summary' in h)) {
@@ -323,18 +338,24 @@ export class HostDirectory {
     const addr=t('复制主机地址','Copy host address')
     const choices:Option[]=[
       [SquareTerminal,t('在新标签中连接','Open in new tab'),check(()=>connect(h))],
+      [KeyRound,t('选择登录方式','Choose sign-in method'),check(()=>connect(h,undefined,false,true))],
       [FolderOpen,'SFTP',check(()=>connect(h,undefined,true))],
       [Copy,addr,check(()=>copyText(addr,h.host))],
     ]
+    const active=liveSessions().reverse().find(s=>s.host.id===h.id)
+    if (active) choices.unshift([Terminal,t('返回已连接的会话','Return to session'),check(()=>{
+      if (liveSessions().includes(active)) choose(active)
+      else toast(t('会话已断开','Session ended'))
+    })])
     if (exportable([h]).length) {
       const label=t('复制 SSH 配置','Copy SSH config')
       choices.push([Copy,label,check(()=>copyText(label,formatConfig([h])))])
     }
     choices.push([Pencil,t('编辑主机','Edit host'),check(()=>this.editor(h))])
-    options(title(h),choices)
+    options(title(h),choices,address(h))
   }
 
-  private card(h:Entry) {
+  private card(h:Entry,live:boolean) {
     const name=title(h)
     if ('summary' in h) {
       const details=button('',null,()=>showReadOnly(h.summary),'host-link')
@@ -347,20 +368,34 @@ export class HostDirectory {
     let held=false
     const start=button('',null,()=>{if (!held) connect(h)},'host-link')
     const symbol=badge(metadata(h)?.osIcon)
-    if (sessions.some(s=>s.current() && s.host.id===h.id && s.state==='live')) symbol.append(el('span','dot live'))
-    const detail=['ssh'+(h.username?', '+h.username:'')]
-    if (h.port!==22) detail.push(String(h.port))
-    if (hostView.list && h.host!==name) detail.push(h.host)
+    if (live) symbol.append(el('span','dot live'))
+    const detail=[h.port!==22?(h.username || 'ssh')+' · '+h.port:'ssh'+(h.username?', '+h.username:'')]
     if (h.jumpId) {
       const jump=jumpFor(h)
       detail.push(t('经由 ','via ')+(jump?.label || jump?.host || '…'))
     }
-    if (hostView.list && tags(h).length) detail.push(tags(h).join('  '))
+    if (this.query.trim() && h.group) detail.push(h.group)
     const text=labels(name,detail.join(' · '))
     if (h.jumpId) text.lastElementChild?.classList.add('route-hint')
     start.append(symbol,text)
+    const status=live?t('已连接','Connected'):''
+    const linked=inCloud && account?.identities?.[h.id]
+    const login=linked==='key'?t('同步私钥','Synced key'):linked==='password'?t('同步密码','Synced password'):''
+    if (hostView.list) {
+      const extra=[h.group,...tags(h)].filter(Boolean).join(' · ')
+      const line=el('span','host-column',el('bdi','cut',endpoint(h)),el('bdi','cut',extra))
+      const info=el('span','host-column host-status',el('span','cut',status),el('span','cut',login))
+      start.append(line,info)
+      if (!h.jumpId) {
+        // Preserve the port even when a long address is truncated.
+        const destination=h.host.includes(':')?'['+h.host+']':h.host
+        const compact=el('bdi','compact-address',el('span','cut',(h.username?h.username+'@':'')+destination))
+        if (h.port!==22) compact.append(el('span','',':'+h.port))
+        text.append(compact)
+      }
+    }
     start.title=address(h)
-    start.setAttribute('aria-label',[name,address(h),detail.join(' · ')].join(' · '))
+    start.setAttribute('aria-label',[name,address(h),status,login,detail.join(' · ')].filter(Boolean).join(' · '))
     const star=button(t('收藏','Favorite')+' '+name,Star,async()=>{
       if (await edit(p=>{const item=p.hosts.find(v=>v.id===h.id);if (item) item.favorite=!item.favorite}))
         this.render()
@@ -374,8 +409,8 @@ export class HostDirectory {
     // Cancel a hold on movement and swallow the tap following a long press.
     let timer:number|undefined
     const stop=()=>clearTimeout(timer)
+    card.onpointerdown=()=>{held=false}
     start.onpointerdown=e=>{
-      held=false
       stop()
       if (!e.isPrimary || e.pointerType==='mouse') return
       start.onpointermove=move=>{
@@ -389,11 +424,22 @@ export class HostDirectory {
       },550)
     }
     start.onpointerup=start.onpointercancel=stop
-    start.onkeydown=()=>{held=false}
+    // Once a sheet opens the compatibility click is hit-tested again. It
+    // could otherwise land on Connect or SFTP under the user's fingertip.
+    card.addEventListener('touchend',e=>{
+      if (held && e.cancelable) e.preventDefault()
+    },{passive:false})
+    start.onkeydown=e=>{
+      held=false
+      if (e.key==='ContextMenu' || (e.key==='F10' && e.shiftKey)) {
+        e.preventDefault()
+        this.actions(h)
+      }
+    }
     card.oncontextmenu=e=>{
       e.preventDefault()
       stop()
-      if (!held) {held=true;this.actions(h)}
+      if (!document.querySelector('dialog[open]')) {held=true;this.actions(h)}
     }
     return card
   }
@@ -405,7 +451,8 @@ export class HostDirectory {
     if (this.tag && !prefs.hosts.some(h=>tags(h).includes(this.tag!))) this.tag=undefined
     const search=this.query.trim().toLowerCase()
     const filtered=this.favorites || this.tag
-    const folders=this.group || filtered?[]:[...all.values()].filter(g=>g.label.toLowerCase().includes(search))
+    const folders=(this.group && !search) || filtered?[]:[...all.values()].filter(g=>g.label.toLowerCase().includes(search))
+    this.matchingGroups=search?folders.filter(g=>g.label.toLowerCase()===search):[]
     const {list,sort}=hostView
     const compare=(a:string,b:string)=>compareNames(a,b)*(sort==='desc'?-1:1)
     folders.sort((a,b)=>compare(a.label,b.label))
@@ -428,49 +475,60 @@ export class HostDirectory {
     this.launch.disabled=!search && !this.selected
     const candidate=selected ?? (search && rows.length===1?rows[0]:undefined)
     const locked=candidate && 'summary' in candidate
-    this.launch.firstElementChild!.textContent=locked?t('查看','Details'):t('连接','Connect')
-    this.launch.title=locked?t('查看只读原因','View read-only details'):t('快速连接','Quick connect')
+    const folder=!selected && this.matchingGroups.length
+    this.launch.firstElementChild!.textContent=folder?t('打开','Open'):locked?t('查看','Details'):t('连接','Connect')
+    this.launch.title=folder?t('打开分组','Open group'):locked?t('查看只读原因','View read-only details'):t('快速连接','Quick connect')
     this.launch.setAttribute('aria-label',this.launch.title)
     this.toolbar()
     const content=document.createDocumentFragment()
     const reset=()=>{this.reset();this.search.value='';this.render(true)}
-    if (this.group) content.append(el('div','row host-path',
+    if (this.group && !search) content.append(el('div','row host-path',
       button(t('全部主机','All hosts'),Server,reset,'host-home'),icon(ChevronRight,16),el('bdi','cut',this.group.label)))
     if (filtered) content.append(button(this.tag || t('收藏','Favorites'),X,reset,'host-clear'))
     const section=(label:string,count:number)=>{
       const heading=el('h2','host-caption',label)
-      if (list) heading.append(el('small','',String(count)))
+      heading.append(el('small','',String(count)))
       const grid=el('div','host-grid')
       content.append(heading,grid)
       return grid
     }
+    const live=new Set(liveSessions().map(s=>s.host.id))
     if (folders.length) {
       const grid=section(t('分组','Groups'),folders.length)
+      const connected=new Map<string,number>()
+      for (const id of live) {
+        const group=members.get(id)
+        if (group) connected.set(group,(connected.get(group) ?? 0)+1)
+      }
       for (const folder of folders) {
-        const open=button('',null,()=>{
-          this.reset()
-          this.search.value=''
-          this.group=folder
-          this.render(true)
-        },'group-link')
-        open.append(badge('group'),labels(folder.label,String(folder.count)+t(' 台主机',folder.count===1?' host':' hosts')))
+        const open=button('',null,()=>this.openGroup(folder),'group-link')
+        const symbol=badge('group')
+        const count=connected.get(folder.id)
+        let detail=String(folder.count)+t(' 台主机',folder.count===1?' host':' hosts')
+        if (count) {
+          symbol.append(el('span','dot live'))
+          detail+=' · '+t('已连接 '+count+' 台',count+' connected')
+        }
+        open.append(symbol,labels(folder.label,detail),icon(ChevronRight,16))
         grid.append(el('article','group-card',open))
       }
     }
     if (rows.length) {
       const grid=section(t('主机','Hosts'),rows.length)
       grid.classList.add('hosts')
-      for (const h of rows) grid.append(this.card(h))
+      for (const h of rows) grid.append(this.card(h,live.has(h.id)))
     } else if (!folders.length) {
       const first=!filtered && !search
-      const empty=el('section','welcome',art(first),el('h2','',first?
+      const empty=el('section','welcome',art(first),el('h2','',first && this.group?t('此组还没有主机','No hosts in this group'):first?
         t('添加第一台主机','Add your first host'):t('未找到主机','No results found')),
-        el('p','muted',first?t('新建 SSH 连接，或导入已有的 SSH 配置。','Save an SSH connection or import an existing configuration.'):
+        el('p','muted',first && this.group?t('新建主机时会自动选择当前分组。','New hosts will use this group.'):first?
+          t('新建 SSH 连接，或导入已有的 SSH 配置。','Save an SSH connection or import an existing configuration.'):
           t('调整搜索条件，或直接输入 SSH 地址。','Adjust your search or enter an SSH address.')))
-      if (first) empty.append(el('div','row',
-        button(t('新建主机','New host'),Plus,this.create,'primary'),
-        button(t('导入配置','Import'),FileUp,this.import,'subtle')))
-      else empty.append(button(t('清除筛选','Clear filters'),X,reset,'subtle'))
+      if (first) {
+        const actions=el('div','row',button(t('新建主机','New host'),Plus,this.create,'primary'))
+        if (!this.group) actions.append(button(t('导入配置','Import'),FileUp,this.import,'subtle'))
+        empty.append(actions)
+      } else empty.append(button(t('清除筛选','Clear filters'),X,reset,'subtle'))
       content.append(empty)
     }
     this.list.classList.toggle('list',list)

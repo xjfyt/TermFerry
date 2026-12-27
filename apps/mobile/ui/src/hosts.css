@@ -54,34 +54,45 @@
 .host-tools .host-layout{margin-left:auto}
 #app[data-page=hosts] .listing{
   min-height:0;flex:1;overflow:auto;overscroll-behavior:contain;scrollbar-width:thin;
-  scrollbar-color:#555b70 transparent;padding:25px 30px 30px;border-radius:16px 0 0;background:var(--bg)
+  scrollbar-color:#555b70 transparent;padding:18px clamp(12px,2vw,30px) 28px;border-radius:16px 0 0;background:var(--bg)
 }
-.listing>*+*{margin-top:13px}
+.listing>*+*{margin-top:10px}
+.host-grid+.host-caption{margin-top:21px}
 .host-path button{flex-shrink:0;color:var(--accent);padding:0 8px;font-size:14px}
 .host-path bdi,.host-clear{font-size:14px}
 .host-clear{background:var(--raised);max-width:100%;overflow-wrap:anywhere}
 .host-caption{font-size:14px;line-height:22px;font-weight:600;letter-spacing:normal}
-.host-caption small{margin-left:9px;color:var(--dim)}
-.host-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(272px,100%),1fr));gap:13px 12px}
+.host-caption small{margin-left:8px;color:var(--dim);font-weight:500;font-variant-numeric:tabular-nums}
+.host-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(240px,100%),1fr));gap:10px}
 .listing.list .host-grid{grid-template-columns:minmax(0,1fr);gap:5px}
-.host-card,.group-card{display:flex;min-width:0;align-items:center;height:60px;border-radius:15px;background:var(--nav)}
+.host-card,.group-card{
+  display:flex;min-width:0;align-items:center;height:60px;border-radius:14px;background:var(--nav);
+  container-type:inline-size
+}
 .listing.list :is(.host-card,.group-card){height:49px}
 .host-card.selected,.host-card:focus-within{box-shadow:inset 0 0 0 2px var(--blue)}
 .host-link,.group-link{
   height:100%;min-width:0;flex:1;gap:10px;text-align:left;justify-content:flex-start;
   padding:0 0 0 12px;border-radius:15px
 }
+.host-link{-webkit-touch-callout:none}
 .group-link{padding-right:12px}
+.group-link>svg{color:var(--dim)}
 .host-label{flex:1;min-width:0;display:grid;gap:1px}
 .host-label strong{font-size:14px;line-height:20px;font-weight:500}
 .host-label bdi{font-size:12px;line-height:16px;font-weight:400;color:var(--dim)}
+.host-column{display:none;min-width:0;flex:1;font-size:13px;font-weight:450;gap:1px}
+.host-column>:empty{display:none}
+.host-column>:last-child{font-size:12px;color:var(--dim)}
+.host-status{color:#83ddc1;flex:0 0 20%}
+.compact-address{display:none}
 .host-grid .badge{
   width:40px;height:40px;display:grid;place-items:center;flex-shrink:0;position:relative;
   border-radius:30%;overflow:visible
 }
 .list .badge{width:30px;height:30px}
 .host-grid .glyph{grid-area:1/1;width:var(--scale);height:var(--scale)}
-.host-grid .dot{position:absolute;right:0;bottom:0;box-shadow:0 0 0 2px var(--nav);background:#83ddc1}
+.host-grid .dot{position:absolute;right:0;bottom:0;width:10px;height:10px;box-shadow:0 0 0 2px var(--nav);background:#83ddc1}
 .host-readonly .badge{background:#4b4037;color:#ffd39d}
 .host-readonly .host-link{padding-right:14px}
 .host-readonly .host-link>svg{color:var(--dim)}
@@ -90,7 +101,24 @@
 .card-tools .star[aria-pressed=true]{color:#f8c774}
 .star[aria-pressed=true] svg{fill:currentColor}
 .listing:not(.list) .host-actions{display:none}
+@container(max-width:285px){
+  .host-grid .badge{width:34px;height:34px}
+  .host-link,.group-link{padding-left:9px;gap:8px}
+  .host-grid .host-label strong{font-size:14px}
+  .card-tools{margin:0}
+}
+@container(max-width:547px){
+  .list .host-card:not(.host-readonly) .host-label bdi.cut:not(.route-hint){display:none}
+  .compact-address{display:flex;min-width:0}
+  .list .card-tools .edit-host{display:none}
+}
+@container(min-width:548px){
+  .host-column{display:grid}
+  .host-status{display:none}
+}
+@container(min-width:680px){.host-status{display:grid}}
 .host-options .sheet-body{gap:3px;padding:8px}
+.host-option-address{padding:6px 16px;font-size:13px;color:var(--dim);overflow-wrap:anywhere}
 .host-options .host-option{justify-content:flex-start}
 .host-option bdi{margin-right:auto}
 .host-option[aria-pressed=true]{color:var(--accent);background:var(--green)}
